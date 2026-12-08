@@ -21,9 +21,9 @@ import sqlite3
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 from app.chanmama.rankings import video_query_options
+from app.config import settings
 from app.workflow.inputs import normalize_category, normalize_target_categories
 
 from app.chanmama.client import (
@@ -82,8 +82,6 @@ RANKING_CAVEAT = (
     "视频所带商品与已选商品无对应关系，其品名、价格、功效与销量数值不得带入最终产出；"
     "未获取到视频则明确标注未获取，按共性拆解，不得编造。"
 )
-SEEDS_DIR = Path(__file__).resolve().parents[1] / "seeds"
-SAMPLE_VIDEO_FILE = SEEDS_DIR / "sample_videos.json"
 SAMPLE_NOTE = "测试样例视频数据（非实时，仅用于离线演练，禁止当作真实结果）"
 UNAVAILABLE_NOTE = "本次未获取到蝉妈妈爆款视频数据（详见 note），方法拆解不得编造视频或指标"
 
@@ -591,7 +589,7 @@ def format_evidence(videos: list[dict], note: str, stat_window: str = "") -> str
 def sample_videos() -> VideoBenchmarkResult:
     """样例模式：只用明确标注的非实时样例文件。"""
     try:
-        videos = json.loads(SAMPLE_VIDEO_FILE.read_text(encoding="utf-8"))
+        videos = json.loads(settings.sample_file("sample_videos.json").read_text(encoding="utf-8"))
     except Exception:
         videos = []
     return VideoBenchmarkResult(

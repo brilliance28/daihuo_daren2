@@ -273,9 +273,6 @@ async def parse_request(text: str, chat_fn=None) -> dict:
             raise ValueError("提取结果全空")
         return {"params": merged, "source": "llm",
                 "note": "已用当前模型提取参数，请核对后点“生成内容”。"}
-    except Exception as exc:  # noqa: BLE001 - 任何模型问题都降级，不挡路
-        # 超时/网络类异常的 str 常为空（如 httpx.ReadTimeout），带类名才有可诊断信息。
-        detail = str(exc).strip()
-        label = type(exc).__name__ + (f"：{detail}" if detail else "")
+    except Exception as exc:  # Keep the class for support, not the provider's error text.
         return {"params": rules, "source": "rules",
-                "note": f"模型调用失败（{label}），已改用本地规则提取，请核对。"}
+                "note": f"模型暂不可用（{type(exc).__name__}），已改用本地规则提取，请核对。"}

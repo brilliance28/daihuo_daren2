@@ -15,8 +15,8 @@ from pydantic import BaseModel, Field
 from app import deps
 from app.llm import client as llm_client
 from app.llm.providers import PRESETS
+from app.workflow.run import get_lockable_model, get_model_lock
 from app.security import (
-    create_token,
     decrypt_secret,
     encrypt_secret,
     hash_password,
@@ -44,21 +44,30 @@ class LoginIn(BaseModel):
 
 @auth_router.post("/auth/login")
 def login(body: LoginIn, conn: sqlite3.Connection = Depends(deps.get_db)):
+    conn.execute("BEGIN IMMEDIATE")
     row = conn.execute(
         "SELECT id, username, password_hash, role, is_active, must_change_password"
         " FROM users WHERE username = ?",
         (body.username,),
     ).fetchone()
     if not row or not row["is_active"] or not verify_password(body.password, row["password_hash"]):
-        raise HTTPException(status_code=401, detail="用户名或密码错误")
+        raise deps.api_error(401, "INVALID_CREDENTIALS", "用户名或密码错误")
     conn.execute("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", (row["id"],))
+    token = deps.issue_session(conn, row["id"])
     _audit(conn, row["id"], "login", f"用户 {row['username']} 登录")
     return {
-        "token": create_token(row["id"], row["username"], row["role"]),
+        "token": token,
         "username": row["username"],
         "role": row["role"],
         "must_change_password": bool(row["must_change_password"]),
     }
+
+
+@auth_router.post("/auth/logout")
+def logout(user: dict = Depends(deps.get_current_user), conn=Depends(deps.get_db)):
+    conn.execute("DELETE FROM user_sessions WHERE token_digest = ?", (user["session_digest"],))
+    conn.commit()
+    return {"ok": True}
 
 
 class ChangePasswordIn(BaseModel):
@@ -72,17 +81,26 @@ def change_password(
     user: dict = Depends(deps.get_current_user),
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
+    conn.execute("BEGIN IMMEDIATE")
     row = conn.execute(
-        "SELECT password_hash FROM users WHERE id = ?", (user["id"],)
+        "SELECT u.password_hash FROM users u JOIN user_sessions s ON s.user_id = u.id"
+        " WHERE s.token_digest = ? AND u.is_active = 1 AND s.expires_at > ?",
+        (user["session_digest"], int(time.time())),
     ).fetchone()
-    if not row or not verify_password(body.old_password, row["password_hash"]):
-        raise HTTPException(status_code=400, detail="原密码不正确")
+    if not row:
+        raise deps.api_error(401, "INVALID_SESSION", "登录已失效，请重新登录")
+    if not verify_password(body.old_password, row["password_hash"]):
+        raise deps.api_error(400, "INVALID_OLD_PASSWORD", "原密码不正确")
+    if body.new_password == body.old_password:
+        raise deps.api_error(400, "PASSWORD_UNCHANGED", "新密码不能与原密码相同")
     conn.execute(
         "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
         (hash_password(body.new_password), user["id"]),
     )
+    conn.execute("DELETE FROM user_sessions WHERE user_id = ? AND token_digest <> ?",
+                 (user["id"], user["session_digest"]))
     _audit(conn, user["id"], "change_password", "用户修改了密码")
-    return {"ok": True}
+    return {"ok": True, "must_change_password": False}
 
 
 @auth_router.get("/auth/me")
@@ -111,7 +129,8 @@ def list_users(
         "SELECT id, username, role, is_active, must_change_password, created_at, last_login_at"
         " FROM users ORDER BY id"
     ).fetchall()
-    return [dict(r) for r in rows]
+    return [{**dict(r), "is_active": bool(r["is_active"]),
+             "must_change_password": bool(r["must_change_password"])} for r in rows]
 
 
 @router.post("/admin/users")
@@ -121,18 +140,21 @@ def create_user(
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
     if body.role not in ("admin", "staff"):
-        raise HTTPException(status_code=400, detail="角色只能是 admin 或 staff")
+        raise deps.api_error(400, "INVALID_ROLE", "角色只能是 admin 或 staff")
+    username = body.username.strip()
+    if len(username) < 2:
+        raise deps.api_error(400, "INVALID_USERNAME", "用户名至少需要 2 个字符")
     try:
         cur = conn.execute(
-            "INSERT INTO users (username, password_hash, role, must_change_password)"
-            " VALUES (?, ?, ?, 1)",
-            (body.username, hash_password(body.password), body.role),
+            "INSERT INTO users (username, password_hash, role, must_change_password, created_at)"
+            " VALUES (?, ?, ?, 1, datetime('now'))",
+            (username, hash_password(body.password), body.role),
         )
-        conn.commit()
-    except sqlite3.IntegrityError:
-        raise HTTPException(status_code=400, detail="用户名已存在")
-    _audit(conn, admin["id"], "create_user", f"新增账号 {body.username}（{body.role}）")
-    return {"id": cur.lastrowid, "username": body.username, "role": body.role}
+    except sqlite3.IntegrityError as exc:
+        raise deps.api_error(400, "USERNAME_EXISTS", "用户名已存在") from exc
+    _audit(conn, admin["id"], "create_user", f"新增账号 {username}（{body.role}）")
+    return {"id": cur.lastrowid, "username": username, "role": body.role,
+            "is_active": True, "must_change_password": True}
 
 
 class UserPatchIn(BaseModel):
@@ -146,15 +168,24 @@ def patch_user(
     admin: dict = Depends(deps.require_admin),
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
-    if user_id == admin["id"] and body.is_active is False:
-        raise HTTPException(status_code=400, detail="不能停用自己的账号")
+    conn.execute("BEGIN IMMEDIATE")
+    row = conn.execute("SELECT role, is_active FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row:
+        raise deps.api_error(404, "USER_NOT_FOUND", "账号不存在")
+    if body.is_active is False:
+        if user_id == admin["id"]:
+            raise deps.api_error(400, "CANNOT_DISABLE_SELF", "不能停用自己的账号")
+        if row["role"] == "admin" and row["is_active"] and not conn.execute(
+            "SELECT 1 FROM users WHERE id <> ? AND role = 'admin' AND is_active = 1 LIMIT 1",
+            (user_id,),
+        ).fetchone():
+            raise deps.api_error(409, "LAST_ACTIVE_ADMIN", "不能停用最后一个活跃管理员")
     if body.is_active is not None:
-        conn.execute(
-            "UPDATE users SET is_active = ? WHERE id = ?", (1 if body.is_active else 0, user_id)
-        )
-        conn.commit()
+        conn.execute("UPDATE users SET is_active = ? WHERE id = ?", (int(body.is_active), user_id))
+        if not body.is_active:
+            conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
         _audit(conn, admin["id"], "toggle_user", f"账号 {user_id} 启停 -> {body.is_active}")
-    return {"ok": True}
+    return {"ok": True, "is_active": bool(row["is_active"]) if body.is_active is None else body.is_active}
 
 
 class ResetPasswordIn(BaseModel):
@@ -168,11 +199,13 @@ def reset_password(
     admin: dict = Depends(deps.require_admin),
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
-    conn.execute(
+    cur = conn.execute(
         "UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?",
         (hash_password(body.new_password), user_id),
     )
-    conn.commit()
+    if not cur.rowcount:
+        raise deps.api_error(404, "USER_NOT_FOUND", "账号不存在")
+    conn.execute("DELETE FROM user_sessions WHERE user_id = ?", (user_id,))
     _audit(conn, admin["id"], "reset_password", f"重置账号 {user_id} 的密码")
     return {"ok": True, "must_change_password": True}
 
@@ -266,6 +299,9 @@ def patch_llm_config(
     admin: dict = Depends(deps.require_admin),
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
+    conn.execute("BEGIN IMMEDIATE")
+    if body.model is not None and not body.model.strip() and get_model_lock(conn) == (True, cfg_id):
+        raise deps.api_error(409, "LOCKED_MODEL_IN_USE", "请先关闭模型锁或选择其他模型")
     row = conn.execute("SELECT * FROM api_keys WHERE id = ?", (cfg_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="配置不存在")
@@ -308,6 +344,9 @@ def delete_llm_config(
     admin: dict = Depends(deps.require_admin),
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
+    conn.execute("BEGIN IMMEDIATE")
+    if get_model_lock(conn) == (True, cfg_id):
+        raise deps.api_error(409, "LOCKED_MODEL_IN_USE", "请先关闭模型锁或选择其他模型")
     conn.execute("DELETE FROM api_keys WHERE id = ?", (cfg_id,))
     conn.commit()
     _audit(conn, admin["id"], "delete_llm_config", f"删除模型配置 {cfg_id}")
@@ -386,10 +425,14 @@ def get_settings(
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
-    return {r["key"]: r["value"] for r in rows}
+    locked, config_id = get_model_lock(conn)
+    return {**{r["key"]: r["value"] for r in rows},
+            "model_lock_enabled": locked, "locked_model_config_id": config_id}
 
 
 class SettingsIn(BaseModel):
+    model_lock_enabled: bool | None = None
+    locked_model_config_id: int | None = Field(default=None, gt=0)
     data_source_mode: str | None = None
     chanmama_cache_ttl_min: int | None = None
     chanmama_min_interval_s: float | None = None
@@ -442,14 +485,23 @@ def patch_settings(
         raise HTTPException(status_code=400, detail="复现核验开关只能是 0/1")
     if body.chanmama_min_sales_amount is not None and body.chanmama_min_sales_amount < 0:
         raise HTTPException(status_code=400, detail="销售额门槛不能为负数")
-    for key, value in body.model_dump(exclude_none=True).items():
+    updates = body.model_dump(exclude_none=True)
+    if body.model_fields_set & {"model_lock_enabled", "locked_model_config_id"}:
+        conn.execute("BEGIN IMMEDIATE")
+        enabled, config_id = get_model_lock(conn)
+        enabled = enabled if body.model_lock_enabled is None else body.model_lock_enabled
+        if "locked_model_config_id" in body.model_fields_set:
+            config_id = body.locked_model_config_id
+        if (enabled or (config_id is not None and "locked_model_config_id" in body.model_fields_set)) and not get_lockable_model(conn, config_id):
+            raise deps.api_error(400, "INVALID_LOCKED_MODEL", "请选择可用的模型配置")
+        updates.update(model_lock_enabled=int(enabled), locked_model_config_id=config_id or "")
+    for key, value in updates.items():
         conn.execute(
             "INSERT INTO settings (key, value) VALUES (?, ?) "
             "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             (key, str(value)),
         )
-    conn.commit()
-    _audit(conn, admin["id"], "update_settings", f"修改设置 {body.model_dump(exclude_none=True)}")
+    _audit(conn, admin["id"], "update_settings", f"修改设置 {updates}")
     return {"ok": True}
 
 

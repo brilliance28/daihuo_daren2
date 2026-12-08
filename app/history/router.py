@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""历史记录查询：员工只看自己的，管理员看全部。"""
+"""管理员历史查询；工作台只读取本次交付结果与看板。"""
 import json
 import re
 import sqlite3
@@ -29,14 +29,11 @@ def list_runs(
     status: str | None = Query(default=None),
     q: str | None = Query(default=None),
     limit: int = Query(default=50, le=200),
-    user: dict = Depends(deps.get_current_user),
+    user: dict = Depends(deps.require_admin),
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
     where = []
     params: list = []
-    if user["role"] != "admin":
-        where.append("user_id = ?")
-        params.append(user["id"])
     if status:
         where.append("status = ?")
         params.append(status)
@@ -55,14 +52,12 @@ def list_runs(
 @router.get("/runs/{run_id}")
 def get_run(
     run_id: int,
-    user: dict = Depends(deps.get_current_user),
+    user: dict = Depends(deps.require_admin),
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
     row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
     if not row:
-        raise HTTPException(status_code=404, detail="记录不存在")
-    if user["role"] != "admin" and row["user_id"] != user["id"]:
-        raise HTTPException(status_code=403, detail="无权查看他人记录")
+        raise deps.api_error(404, "RUN_NOT_FOUND", "记录不存在")
     steps = conn.execute(
         "SELECT * FROM run_steps WHERE run_id = ? ORDER BY id", (run_id,)
     ).fetchall()
@@ -107,6 +102,35 @@ def get_run(
     return d
 
 
+def visible_run(conn, run_id: int, user: dict):
+    row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
+    if not row or (user["role"] != "admin" and row["user_id"] != user["id"]):
+        raise deps.api_error(404, "RUN_NOT_FOUND", "记录不存在")
+    return row
+
+
+@router.get("/runs/{run_id}/result")
+def get_result(
+    run_id: int,
+    user: dict = Depends(deps.require_password_changed),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    row = visible_run(conn, run_id, user)
+    data = json.loads(row["result_json"] or "{}")
+    status = row["status"]
+    errors = {
+        "failed": ("RUN_FAILED", "生成失败，可重试或联系管理员"),
+        "validation_failed": ("RUN_VALIDATION_FAILED", "生成结果未通过校验"),
+        "no_qualified_product": ("NO_QUALIFIED_PRODUCT", "没有符合条件的商品"),
+    }
+    error = dict(zip(("code", "message"), errors[status])) if status in errors else None
+    result = ({key: data[key] for key in (
+        "dashboard_html", "guide_tip", "final_deliverable", "query_scope", "suggestions"
+    ) if key in data} if data else None)
+    return {"run_id": run_id, "status": status, "duration_ms": row["duration_ms"],
+            "board_available": bool(data.get("dashboard_html")), "result": result, "error": error}
+
+
 @router.post("/runs/{run_id}/snapshot")
 def snapshot_run(
     run_id: int,
@@ -128,21 +152,17 @@ def snapshot_run(
 @router.get("/runs/{run_id}/board")
 def download_board(
     run_id: int,
-    user: dict = Depends(deps.get_current_user),
+    user: dict = Depends(deps.require_password_changed),
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
     """下载某次运行的独立看板 .html（步骤 ④ 生成后可用）。"""
     from fastapi.responses import HTMLResponse
 
-    row = conn.execute("SELECT * FROM runs WHERE id = ?", (run_id,)).fetchone()
-    if not row:
-        raise HTTPException(status_code=404, detail="记录不存在")
-    if user["role"] != "admin" and row["user_id"] != user["id"]:
-        raise HTTPException(status_code=403, detail="无权查看他人记录")
+    row = visible_run(conn, run_id, user)
     result = json.loads(row["result_json"] or "{}")
     html = result.get("dashboard_html", "")
     if not html:
-        raise HTTPException(status_code=404, detail="本次运行没有看板")
+        raise deps.api_error(404, "BOARD_NOT_AVAILABLE", "本次运行没有看板")
     return HTMLResponse(
         content=html,
         headers={

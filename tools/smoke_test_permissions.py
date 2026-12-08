@@ -60,6 +60,7 @@ sh = {"Authorization": "Bearer " + s.json()["token"]}
 admin_paths = [
     ("审计日志", "get", "/api/admin/audit-log"),
     ("账号列表", "get", "/api/admin/users"),
+    ("历史记录", "get", "/api/runs"),
     ("模型配置", "get", "/api/admin/llm-configs"),
     ("违禁词库", "get", "/api/admin/banned-words"),
     ("蝉妈妈连接测试", "post", "/api/chanmama/test"),
@@ -73,7 +74,6 @@ for name, method, path in admin_paths:
 
 staff_ok = [
     ("数据源状态", "get", "/api/chanmama/status"),
-    ("历史记录", "get", "/api/runs"),
     ("参数解析", "post", "/api/parse-request"),
 ]
 for name, method, path in staff_ok:
@@ -94,7 +94,7 @@ check("员工仍可见数据源模式", "mode" in st and "live_configured" in st
 ast = c.get("/api/chanmama/status", headers=ah).json()
 check("管理员可见 Key 掩码", "key_masked" in ast, str(ast))
 
-# ---- 一台机器多员工：历史记录按员工号隔离 ----
+# ---- 一台机器多员工：当次结果按员工号隔离 ----
 conn = connect()
 conn.execute(
     "INSERT INTO users (username, password_hash, role, must_change_password)"
@@ -115,14 +115,13 @@ for uid, uname in ((id_a, "员工A"), (id_b, "员工B")):
     )
 conn.commit()
 conn.close()
-ra = c.get("/api/runs", headers=sh).json()
-rb = c.get("/api/runs", headers=bh).json()
-check("员工A只看自己的记录", len(ra) == 1 and ra[0]["user_id"] == id_a, str(ra))
-check("员工B只看自己的记录", len(rb) == 1 and rb[0]["user_id"] == id_b, str(rb))
-other_run_id = ra[0]["id"]
-check("员工不能看他人记录详情", c.get("/api/runs/" + str(other_run_id), headers=bh).status_code == 403)
-check("员工不能下载他人看板", c.get("/api/runs/" + str(other_run_id) + "/board", headers=bh).status_code == 403)
 adm = c.get("/api/runs", headers=ah).json()
+ids = {r["user_id"]: r["id"] for r in adm}
+check("员工A可看自己的当次结果", c.get(f"/api/runs/{ids[id_a]}/result", headers=sh).status_code == 200)
+check("员工B可看自己的当次结果", c.get(f"/api/runs/{ids[id_b]}/result", headers=bh).status_code == 200)
+other_run_id = ids[id_a]
+check("员工不能看他人记录详情", c.get("/api/runs/" + str(other_run_id), headers=bh).status_code == 403)
+check("员工不能下载他人看板", c.get("/api/runs/" + str(other_run_id) + "/board", headers=bh).status_code == 404)
 check("管理员可见全部记录", len(adm) >= 2, str(len(adm)))
 
 home = c.get("/")

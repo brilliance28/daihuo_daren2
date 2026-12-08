@@ -63,12 +63,38 @@ def get_setting(conn: sqlite3.Connection, key: str, default: str = "") -> str:
     return row["value"] if row else default
 
 
-def get_active_llm_config(conn: sqlite3.Connection) -> llm_client.LLMConfig:
-    row = conn.execute(
-        "SELECT * FROM api_keys WHERE is_active = 1 ORDER BY id LIMIT 1"
+def get_model_lock(conn: sqlite3.Connection) -> tuple[bool, int | None]:
+    values = dict(conn.execute(
+        "SELECT key, value FROM settings WHERE key IN ('model_lock_enabled', 'locked_model_config_id')"
+    ).fetchall())
+    configured_id = values.get("locked_model_config_id", "")
+    try:
+        config_id = int(configured_id)
+    except ValueError:
+        config_id = None
+    return values.get("model_lock_enabled") == "1", config_id
+
+
+def get_lockable_model(conn: sqlite3.Connection, config_id: int | None):
+    return conn.execute(
+        "SELECT * FROM api_keys WHERE id = ? AND provider <> 'chanmama'"
+        " AND trim(model) <> '' AND (provider = 'mock' OR key_encrypted <> '')",
+        (config_id,),
     ).fetchone()
-    if not row:
-        raise llm_client.LLMError("未配置模型：请管理员在后台录入 API Key 并激活一个模型配置")
+
+
+def get_active_llm_config(conn: sqlite3.Connection) -> llm_client.LLMConfig:
+    locked, config_id = get_model_lock(conn)
+    if locked:
+        row = get_lockable_model(conn, config_id)
+        if not row:
+            raise llm_client.LLMError("全局锁定的模型不可用，请管理员检查模型配置")
+    else:
+        row = conn.execute(
+            "SELECT * FROM api_keys WHERE is_active = 1 AND provider <> 'chanmama' ORDER BY id LIMIT 1"
+        ).fetchone()
+        if not row:
+            raise llm_client.LLMError("未配置模型：请管理员在后台录入 API Key 并激活一个模型配置")
     api_key = ""
     if row["key_encrypted"]:
         api_key = decrypt_secret(row["key_encrypted"])

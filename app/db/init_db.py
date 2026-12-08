@@ -88,37 +88,29 @@ def _seed_default_llm_configs(conn: sqlite3.Connection) -> None:
 
 def init_db() -> bool:
     """建表并播种。返回 True 表示本次是首次初始化（新建了库）。"""
-    existed = settings.db_path.exists() and settings.db_path.stat().st_size > 0
     conn = connect()
     try:
         ensure_schema(conn)
-        if not existed:
+        conn.execute("BEGIN IMMEDIATE")
+        first = not conn.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+        if first:
             conn.execute(
-                "INSERT INTO users (username, password_hash, role, must_change_password)"
-                " VALUES (?, ?, 'admin', 1)",
+                "INSERT INTO users (username, password_hash, role, must_change_password, created_at)"
+                " VALUES (?, ?, 'admin', 1, datetime('now'))",
                 ("admin", hash_password("admin123")),
             )
             conn.execute(
-                "INSERT INTO users (username, password_hash, role, must_change_password)"
-                " VALUES (?, ?, 'staff', 1)",
+                "INSERT INTO users (username, password_hash, role, must_change_password, created_at)"
+                " VALUES (?, ?, 'staff', 1, datetime('now'))",
                 ("tester", hash_password("tester123")),
             )
-            _seed_banned_words(conn)
-            _seed_default_llm_configs(conn)
-            for k, v in DEFAULT_SETTINGS.items():
-                conn.execute(
-                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v)
-                )
-            _migrate_smart_defaults(conn)
-            conn.commit()
-            return True
-        # 非首次：补齐可能缺失的种子（幂等）
+        # 补齐可能缺失的种子（幂等）
         _seed_banned_words(conn)
         _seed_default_llm_configs(conn)
         for k, v in DEFAULT_SETTINGS.items():
             conn.execute("INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)", (k, v))
         _migrate_smart_defaults(conn)
         conn.commit()
-        return False
+        return first
     finally:
         conn.close()

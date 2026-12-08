@@ -38,10 +38,6 @@ def _scrub(obj):
     return obj
 
 
-def _seeds_dir() -> Path:
-    return Path(__file__).resolve().parent / "seeds"
-
-
 def save_run_snapshot(run_id: int, data_dir: Path | None = None,
                       seeds_dir: Path | None = None,
                       conn=None) -> dict:
@@ -72,9 +68,8 @@ def save_run_snapshot(run_id: int, data_dir: Path | None = None,
         if own:
             conn.close()
 
-    data_root = Path(data_dir or settings.data_dir)
-    seeds = Path(seeds_dir or _seeds_dir())
-    sample_dir = data_root / "samples"
+    seeds = Path(seeds_dir or settings.sample_seeds_dir)
+    sample_dir = Path(data_dir) / "samples" if data_dir is not None else settings.snapshot_dir
     sample_dir.mkdir(parents=True, exist_ok=True)
 
     ts = time.strftime("%Y%m%d-%H%M%S")

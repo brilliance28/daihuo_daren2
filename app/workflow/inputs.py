@@ -10,10 +10,10 @@
 """
 import json
 import re
-from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from app.config import settings
 from app.seeds import SEEDS_DIR
 
 # 类目白名单：表单/模型提取/free-text 的脏值一律收敛到这两个值，
@@ -47,8 +47,7 @@ def normalize_target_categories(raw: object) -> str:
 
 # 自测夹具：3 款虚构商品，仅供离线冒烟测试，绝不冒充真实运行结果
 TEST_CANDIDATES_JSON = (SEEDS_DIR / "test_products.json").read_text(encoding="utf-8")
-# 测试样例模式默认候选：蝉妈妈官方 API 真实响应快照（明确非实时）
-SNAPSHOT_CANDIDATES_JSON = (SEEDS_DIR / "sample_products.json").read_text(encoding="utf-8")
+# 测试样例在使用时读取，让管理员激活的快照无需重启即可生效。
 
 
 class RunInput(BaseModel):
@@ -121,8 +120,8 @@ def load_seed_candidates() -> str:
 
 def load_snapshot_candidates() -> str:
     """测试样例模式使用的真实接口快照（非实时，来源已标注）。"""
-    return SNAPSHOT_CANDIDATES_JSON
+    return settings.sample_file("sample_products.json").read_text(encoding="utf-8")
 
 
 def parse_seed_file() -> list:
-    return json.loads(SNAPSHOT_CANDIDATES_JSON)
+    return json.loads(load_snapshot_candidates())

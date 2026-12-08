@@ -108,8 +108,8 @@ def chanmama_status(user: dict = Depends(deps.require_password_changed)):
         payload = _status_payload(conn)
         # 员工可见“是否已配置/当前模式/缓存”，但不暴露任何 Key 相关字段（含掩码）
         if user["role"] != "admin":
-            payload.pop("key_masked", None)
-            payload.pop("key_source", None)
+            for key in ("key_masked", "key_source", "last_call", "credit_ledger", "guard", "min_commission"):
+                payload.pop(key, None)
         return payload
     finally:
         conn.close()

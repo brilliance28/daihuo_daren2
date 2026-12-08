@@ -121,7 +121,8 @@ def main():
     r = c.get("/api/admin/users", headers=th)
     check("员工无管理权限", r.status_code == 403, str(r.status_code))
     r = c.get("/api/runs", headers=th)
-    check("员工可看自己历史（空）", r.status_code == 200 and r.json() == [])
+    check("历史列表仅管理员，员工被拒", r.status_code == 403 and r.json()["detail"]["code"] == "ADMIN_REQUIRED",
+          f"{r.status_code} {r.text[:120]}")
 
     # 模型配置：默认四行（含天翼 AI 预设），Key 为空、掩码为空
     r = c.get("/api/admin/llm-configs", headers=h)

@@ -542,17 +542,16 @@ def _log_call(conn: sqlite3.Connection, endpoint: str, status: str,
 
 
 def _runtime_data_dir(conn: sqlite3.Connection | None) -> str:
-    """解析运行目录的 data 文件夹：优先取数据库连接所在目录，回退到包上级目录。"""
-    try:
-        if conn is not None:
-            row = conn.execute("PRAGMA database_list").fetchone()
-            if row and row[2]:
-                return os.path.dirname(os.path.abspath(row[2]))
-    except Exception:
-        pass
-    # 包内 app/chanmama/client.py -> parents[2] = 安装根；其下 data 即运行目录
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
-        os.path.abspath(__file__)))), "data")
+    """解析原始搜索快照缓存目录，默认随数据库目录。"""
+    from pathlib import Path
+    from app.config import settings
+
+    db_dir = None
+    if conn is not None:
+        row = conn.execute("PRAGMA database_list").fetchone()
+        if row and row[2]:
+            db_dir = Path(row[2]).resolve().parent
+    return str(settings.resolve_cache_dir(db_dir))
 
 
 def _dump_last_raw_search(raw_list: list, query: dict, conn=None) -> str:
@@ -1328,7 +1327,7 @@ class ChanmamaClient:
             if not conn or str(_setting(conn, "debug_dump_raw", "0")) != "1":
                 return
             from app.config import settings as _cfg
-            d = _cfg.data_dir / "logs" / "raw"
+            d = _cfg.export_dir
             d.mkdir(parents=True, exist_ok=True)
             ts = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d-%H%M%S")
             safe_api = re.sub(r"[^\w-]", "_", api)[:60]

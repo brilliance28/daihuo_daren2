@@ -22,6 +22,14 @@ CREATE TABLE IF NOT EXISTS users (
     last_login_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token_digest TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    expires_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS user_sessions_user_id ON user_sessions(user_id);
+CREATE INDEX IF NOT EXISTS user_sessions_expiry ON user_sessions(expires_at);
+
 CREATE TABLE IF NOT EXISTS api_keys (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     label TEXT NOT NULL,
@@ -128,9 +136,7 @@ CREATE TABLE IF NOT EXISTS credits_log (
 def connect(db_path: Path | None = None) -> sqlite3.Connection:
     path = db_path or settings.db_path
     path.parent.mkdir(parents=True, exist_ok=True)
-    # check_same_thread=False：FastAPI 会把同步依赖放到线程池执行，
-    # 而异步端点跑在事件循环线程；同一请求的连接可能跨线程使用，
-    # 必须关掉线程亲和检查（本机单用户应用，每请求一个独立连接）。
+    # Same request's DB dependency may run in both worker and ASGI threads.
     conn = sqlite3.connect(str(path), check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
@@ -140,8 +146,28 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
-    # v2.1 向后兼容迁移：老库 run_pulls 没有 raw_json 时自动补列。
-    cols = {r[1] for r in conn.execute("PRAGMA table_info(run_pulls)").fetchall()}
-    if "raw_json" not in cols:
-        conn.execute("ALTER TABLE run_pulls ADD COLUMN raw_json TEXT NOT NULL DEFAULT '[]'")
-    conn.commit()
+    with conn:
+        # Serialize check-and-ALTER when more than one worker starts.
+        conn.execute("BEGIN IMMEDIATE")
+        migrations = {
+            "users": {
+                "role": "TEXT NOT NULL DEFAULT 'staff' CHECK (role IN ('admin', 'staff'))",
+                "is_active": "INTEGER NOT NULL DEFAULT 1",
+                "must_change_password": "INTEGER NOT NULL DEFAULT 0",
+                "created_at": "TEXT",
+                "last_login_at": "TEXT",
+            },
+            "run_pulls": {"raw_json": "TEXT NOT NULL DEFAULT '[]'"},
+        }
+        for table, additions in migrations.items():
+            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            for column, declaration in additions.items():
+                if column not in cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {declaration}")
+                    if table == "users" and column == "role":
+                        # Legacy installs used one administrator. Prefer the named admin;
+                        # otherwise keep the original (oldest) local account as admin.
+                        conn.execute(
+                            "UPDATE users SET role = 'admin' WHERE id = ("
+                            "SELECT id FROM users ORDER BY (username = 'admin') DESC, id LIMIT 1)"
+                        )
