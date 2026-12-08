@@ -7,9 +7,7 @@
   .command（LF、可执行位、自动建 venv）。
 - 打包：密钥扫描通过、zip 完整、无 data//密钥文件、含 runtime/、
   .command 权限保留、MANIFEST 与 sha256 一致。
-- 打包产物可启动：解压到临时目录，用本机 Python 跑 run.py，
-  /health 与 / 均 200（验证包内代码完整；Windows python.exe 本机无法执行，
-  最终验证在 Windows 真机双击 .bat）。
+- 包内应用通过进程内测试客户端验证 /health 与 /；不启动工作台进程。
 """
 import hashlib
 import os
@@ -17,7 +15,6 @@ import pathlib
 import subprocess
 import sys
 import tempfile
-import time
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -106,9 +103,13 @@ def main() -> int:
     # ---------- 打包 ----------
     import tools.build_package as bp
 
+    # 临时目录内打包，避免清理或覆盖项目中已有交付物。
+    tmp = pathlib.Path(tempfile.mkdtemp(prefix="wb-step5-"))
+    bp.DIST = tmp / "dist"
+    bp.STAGE = bp.DIST / "美妆带货智能体工作台"
     rc = bp.main()
     check("打包脚本成功", rc == 0)
-    zip_path = ROOT / "dist" / bp.ZIP_NAME
+    zip_path = bp.DIST / bp.ZIP_NAME
     check("zip 已生成", zip_path.exists() and zip_path.stat().st_size > 10_000_000,
           f"{zip_path.stat().st_size if zip_path.exists() else 0} bytes")
     with zipfile.ZipFile(zip_path) as z:
@@ -125,39 +126,24 @@ def main() -> int:
         info = z.getinfo([n for n in names if n.endswith("启动工作台.command")][0])
     check("zip 保留 .command 执行位", (info.external_attr >> 16) & 0o777 == 0o755,
           oct((info.external_attr >> 16) & 0o777))
-    manifest = (ROOT / "dist" / "MANIFEST.txt").read_text(encoding="utf-8")
+    manifest = (bp.DIST / "MANIFEST.txt").read_text(encoding="utf-8")
     sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
     check("MANIFEST sha256 一致", sha in manifest)
-    # ---------- 打包产物可启动 ----------
-    tmp = pathlib.Path(tempfile.mkdtemp(prefix="wb-step5-"))
+    # 解压副本中的 ASGI 应用在进程内请求，不监听端口、不启动桌面工作台。
     with zipfile.ZipFile(zip_path) as z:
         z.extractall(tmp)
     pkg = tmp / "美妆带货智能体工作台"
-    env = dict(os.environ, PORT="18098", PYTHONPATH=str(pkg))
-    proc = subprocess.Popen(
-        [sys.executable, "run.py"], cwd=str(pkg), env=env,
-        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
-        import urllib.request
-        ok_health = ok_index = False
-        for _ in range(30):
-            time.sleep(1)
-            try:
-                with urllib.request.urlopen("http://127.0.0.1:18098/health", timeout=2) as r:
-                    ok_health = r.status == 200 and b"beauty-workbench" in r.read()
-                with urllib.request.urlopen("http://127.0.0.1:18098/", timeout=2) as r:
-                    ok_index = r.status == 200 and "美妆带货智能体工作台".encode() in r.read()
-                break
-            except Exception:
-                continue
-        check("打包产物服务可启动", ok_health and ok_index,
-              f"health={ok_health} index={ok_index}")
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except Exception:
-            proc.kill()
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "from fastapi.testclient import TestClient; from app.main import app; "
+        "client=TestClient(app); health=client.get('/health'); index=client.get('/'); "
+        "assert health.status_code == index.status_code == 200; "
+        "assert 'beauty-workbench' in health.text and 'runBtn' in index.text"
+    )
+    probe = subprocess.run([str(pkg / "runtime" / "python.exe"), "-c", code, str(pkg)], cwd=pkg,
+                           env=dict(os.environ, DATA_SOURCE_MODE="sample", PYTHONPATH=str(pkg)),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    check("打包产物离线 ASGI 路由可用", probe.returncode == 0, probe.stderr)
     # ---------- 文档 ----------
     check("README 含快速开始", "启动工作台.bat" in (ROOT / "README.md").read_text(encoding="utf-8"))
     check("跨端说明在", (ROOT / "docs" / "跨端适配说明.md").exists())

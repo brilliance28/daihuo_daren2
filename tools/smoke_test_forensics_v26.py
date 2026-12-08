@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -117,7 +118,9 @@ from app.workflow import parse_request as pr  # noqa: E402
 async def boom(*a, **k):
     raise TimeoutError()
 
-res = asyncio.run(pr.parse_request("帮我找面膜", chat_fn=boom))
+probe_db = sqlite3.connect(TMP / "probe.db")
+with patch("app.db.base.connect", return_value=probe_db), patch("app.workflow.run.get_active_llm_config", return_value=make_cfg()):
+    res = asyncio.run(pr.parse_request("帮我找面膜", chat_fn=boom))
 check("提取降级走规则来源", res["source"] == "rules", res)
 check("提取降级提示带异常类名", "TimeoutError" in res["note"], res["note"])
 

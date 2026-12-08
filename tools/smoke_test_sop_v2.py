@@ -142,7 +142,7 @@ check("终稿含交付回流", "交付清单与效果回流" in run_src, "")
 # ---------- 看板：准入闸 + 口径 + 交付回流 ----------
 tpl = (ROOT / "app/board/templates/board.html.j2").read_text(encoding="utf-8")
 check("看板含准入闸卡片", 'id="s9"' in tpl and "限制清单" in tpl, "")
-check("看板含口径与回流卡片", 'id="s10"' in tpl and "运营人工复盘表" in tpl, "")
+check("看板含口径与回流卡片", 'id="s10"' in tpl and "运营复盘表" in tpl, "")
 
 # ---------- 视频详情：决策障碍线索 ----------
 detail = {"data": {"data": {
@@ -187,8 +187,7 @@ check("基础信息缺失返回空", cm.fetch_basic_info("", conn, post_fn=_fake
 
 # ---------- 环节⑤ 三套模板 SOP 规格 ----------
 prompts_src = (ROOT / "app/workflow/prompts.py").read_text(encoding="utf-8")
-check("三套模板均含 PR 工程适配说明", prompts_src.count("PR 工程适配说明") >= 3,
-      str(prompts_src.count("PR 工程适配说明")))
+check("三套模板只要求剪映工程轨道三列", "PR 工程适配说明" not in prompts_src and prompts_src.count("轨道 / 参数项｜核心参数｜执行要点") == 3)
 check("三套模板均要求 2 个核心转化帧", prompts_src.count("2 个核心转化帧") >= 3,
       str(prompts_src.count("2 个核心转化帧")))
 check("三套模板均要求素材需求清单", prompts_src.count("素材需求清单") >= 3,

@@ -35,7 +35,6 @@ from app.chanmama.client import (
     _live_config,
     _lock_for,
     _log_call,
-    _read_any_cache,
     _read_cache,
     _replay_note,
     _reuse_note,
@@ -154,6 +153,47 @@ def _cache_key(keyword: str, rank: str = "", period: str = "") -> str:
     return "vmethod_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _read_matching_video_cache(conn, keys, min_fetched_at=0.0, stat_window=""):
+    if not keys:
+        return None
+    slots = ",".join("?" for _ in keys)
+    rows = conn.execute(
+        "SELECT payload_json, fetched_at, expires_at FROM chanmama_cache "
+        f"WHERE cache_key IN ({slots}) AND fetched_at >= ? ORDER BY fetched_at DESC, cache_key",
+        (*keys, min_fetched_at),
+    )
+    for row in rows:
+        try:
+            videos = filter_beauty_videos(json.loads(row["payload_json"]))
+        except (ValueError, TypeError):
+            continue
+        if stat_window:
+            # 仅当两个窗口都包含明确日期时比较；各链路的文案前缀可能不同。
+            dates = re.findall(r"\d{4}-\d{2}-\d{2}", stat_window)
+            if len(dates) == 2:
+                videos = [v for v in videos if re.findall(r"\d{4}-\d{2}-\d{2}", str(v.get("stat_window") or "")) == dates]
+        if videos:
+            return {"payload": videos, "fetched_at": float(row["fetched_at"]),
+                    "expires_at": float(row["expires_at"]), "exact": True}
+    return None
+
+
+def _no_video_cache():
+    note = "复用本地缓存：无匹配本轮条件的有效视频样本（0 积分）；仅提供美妆短视频共性方法。"
+    return VideoBenchmarkResult(source="unavailable", note=note,
+                                evidence=format_evidence([], note), method=build_method_clues([]))
+
+
+def _cached_video_result(cached, *, use_reuse, label):
+    videos = cached["payload"]
+    window = str(videos[0].get("stat_window") or "")
+    detail = label + "；仅作方法参考"
+    note = _reuse_note(cached, detail) if use_reuse else _replay_note(cached, detail)
+    return VideoBenchmarkResult(videos=videos, source="chanmama_reuse" if use_reuse else "chanmama_replay",
+                                from_cache=True, note=note, stat_window=window,
+                                evidence=format_evidence(videos, note, window), method=build_method_clues(videos))
+
+
 def _write_json_cache(conn: sqlite3.Connection, key: str, videos: list[dict],
                       ttl_min: int) -> None:
     now = time.time()
@@ -211,6 +251,27 @@ def _cover(raw: dict, vi: dict) -> str:
     return ""
 
 
+_NON_BEAUTY = re.compile(r"裤子|裤装|短裤|长裤|牛仔裤|打底裤|上衣|服装|童装|外套|连衣裙|家居服|睡衣|内裤|内衣|文胸|袜子|童鞋|鞋靴|运动鞋|球鞋|拖鞋|凉鞋|皮鞋|百货|纸品|洗衣|食品|饮料")
+_BEAUTY = re.compile(r"护肤|面膜|精华|面霜|乳液|口红|唇|眼|防晒|洁面|化妆|粉底|气垫|洗面|水乳|彩妆|香氛|香水|涂抹|美妆")
+
+
+def filter_beauty_videos(rows, *, require_beauty=False):
+    """标题和关联商品名任一命中即排除，先于排序、去重和详情请求。"""
+    clean = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        fields = (_text(row.get("title")), _text(row.get("related_product")))
+        if not row.get("video_id") and not fields[0]:
+            continue
+        if any(_NON_BEAUTY.search(value) for value in fields):
+            continue
+        if require_beauty and not any(_BEAUTY.search(value) for value in fields):
+            continue
+        clean.append(row)
+    return clean
+
+
 def _normalize(raw: dict) -> dict:
     vi = raw.get("视频信息") or {}
     ai = raw.get("达人信息") or {}
@@ -233,7 +294,7 @@ def _normalize(raw: dict) -> dict:
         "publish_at": _text(vi.get("视频发布时间")),
         "blue_words": [str(x) for x in blue if str(x).strip()][:8],
         # 仅供溯源：该视频自己带什么商品，绝不用于匹配/替换已选商品
-        "related_product": _text(gi.get("商品标题")),
+        "related_product": _text(gi.get("商品标题") or gi.get("商品名称") or gi.get("product_name") or gi.get("product_title")),
         "script_text": "",
     }
 
@@ -547,7 +608,7 @@ def resolve_video_benchmarks(mode: str, products: list | None = None,
                              post_fn=None,
                              *, keyword: str = "", rank: str = "",
                              period: str = "",
-                             reuse_cache: bool = False) -> VideoBenchmarkResult:
+                             reuse_cache: bool = False, min_fetched_at: float = 0.0) -> VideoBenchmarkResult:
     """按数据源模式获取独立爆款视频榜样本。
 
     `products` 仅为兼容旧调用保留，**不参与检索、匹配或排序**；链 B 完全独立。
@@ -563,34 +624,17 @@ def resolve_video_benchmarks(mode: str, products: list | None = None,
         own = conn is None
         conn = conn or _connect()
         try:
-            cached = _read_any_cache(conn, _cache_key(kw, rank, period), video=True)
+            cached = _read_matching_video_cache(conn, [_cache_key(kw, rank, period)], min_fetched_at)
         finally:
             if own:
                 conn.close()
         if not cached:
             if use_reuse:
-                note = ("复用本地缓存：本机没有视频缓存，本次未获取视频样本（0 积分）。"
-                        "取消勾选后实时跑一次即可落盘。")
-                return VideoBenchmarkResult(
-                    source="unavailable", note=note,
-                    evidence=format_evidence([], note),
-                    method=build_method_clues([]),
-                )
+                return _no_video_cache()
             res = sample_videos()
-            res.note = "回放模式：本地没有视频缓存，已退回测试样例。｜" + (res.note or "")
+            res.note = "回放模式：本地没有匹配的视频缓存，已退回测试样例。｜" + (res.note or "")
             return res
-        videos = cached["payload"] or []
-        window = str(videos[0].get("stat_window", "")) if videos else ""
-        note = (
-            _reuse_note(cached, rank_opts["label"] + "；仅作方法参考") if use_reuse
-            else _replay_note(cached, rank_opts["label"] + "；仅作方法参考")
-        )
-        return VideoBenchmarkResult(
-            videos=videos, source="chanmama_reuse" if use_reuse else "chanmama_replay",
-            from_cache=True, note=note, stat_window=window,
-            evidence=format_evidence(videos, "本地缓存（真实历史数据，0 积分）", window),
-            method=build_method_clues(videos),
-        )
+        return _cached_video_result(cached, use_reuse=use_reuse, label=rank_opts["label"])
     if mode != "chanmama":
         return sample_videos()
     kw = _text(keyword) or "美妆"
@@ -610,8 +654,8 @@ def resolve_video_benchmarks(mode: str, products: list | None = None,
                 _setting(conn, "chanmama_min_interval_s", str(DEFAULT_MIN_INTERVAL_S))
             )
             cached = _read_cache(conn, key)
-            if cached and cached["fresh"] and not force_refresh:
-                videos = cached["payload"]
+            videos = filter_beauty_videos(cached["payload"]) if cached else []
+            if videos and cached["fresh"] and not force_refresh:
                 window = str(videos[0].get("stat_window", "")) if videos else ""
                 return VideoBenchmarkResult(
                     videos=videos, source="chanmama_cache", from_cache=True,
@@ -678,7 +722,12 @@ def resolve_video_benchmarks(mode: str, products: list | None = None,
                                 _normalize_golden_video(rv, hook, item.get("排名"))
                             )
             else:
-                videos = [_normalize(x) for x in raw_list]
+                videos = [_normalize(x) for x in raw_list if isinstance(x, dict)]
+            videos = filter_beauty_videos(videos)
+            if not videos:
+                return VideoBenchmarkResult(source="unavailable", note="视频榜无通过品类筛选的样本。",
+                                            evidence=format_evidence([], "未获取：品类筛选后无样本"),
+                                            method=build_method_clues([]), stat_window=window)
             for v in videos:
                 v["stat_window"] = window
                 v["source"] = "蝉妈妈官方 API " + rank_opts["label"] + "（实时，仅作手法样本）"
@@ -774,7 +823,7 @@ def _funnel_normalize(raw: dict) -> dict:
             "duration": _text(vi.get("视频时长") or vi.get("duration")),
             "publish_at": _text(vi.get("视频发布时间") or vi.get("publish_at")),
             "blue_words": [],
-            "related_product": _text(gi.get("商品标题") or gi.get("title")),
+            "related_product": _text(gi.get("商品标题") or gi.get("商品名称") or gi.get("related_product") or gi.get("product_name") or gi.get("product_title") or gi.get("title")),
         }
     base["author_id"] = _text(ai.get("达人ID") or ai.get("author_id") or ai.get("达人用户ID"))
     if not base["author_id"]:
@@ -812,17 +861,23 @@ def _qualitative(v: dict) -> dict:
 
 
 def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
-                                 client=None, post_fn=None) -> VideoBenchmarkResult:
+                                 client=None, post_fn=None, keyword="", rank="", period="",
+                                 min_fetched_at=0.0) -> VideoBenchmarkResult:
     """v2.1 三级漏斗：同款成交 → 同价竞品补位 → 类目形式兜底。
     只访问 page=1，不自动翻页；所有请求均受 reuse_cache 保护。
     """
     if mode != "chanmama":
         return sample_videos()
     if reuse_cache:
-        result = resolve_video_benchmarks(mode, conn=conn, keyword=video_search_keyword_from_product(primary),
-                                          reuse_cache=True)
-        result.note = "复用缓存：未额外调用同款/兜底接口。｜" + result.note
-        return result
+        kw = keyword or video_search_keyword_from_product(primary)
+        keys = [_cache_key(kw, rank, period)]
+        if rank in ("", "commerce") and period in ("", "week") and primary.promotion_id:
+            keys.append("v21_same_" + str(primary.promotion_id))
+        result = _read_matching_video_cache(conn, keys, min_fetched_at, getattr(primary, "stat_window", ""))
+        if result:
+            label = video_query_options(rank, period)["label"]
+            return _cached_video_result(result, use_reuse=True, label=label)
+        return _no_video_cache()
     c = client or ChanmamaClient(conn)
     cfg = _live_config(conn)
     start, end, window = _beijing_window(7)
@@ -839,7 +894,7 @@ def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
     row = conn.execute("SELECT payload_json, fetched_at FROM chanmama_cache WHERE cache_key = ?", (cache_key,)).fetchone()
     try:
         if row and time.time() - float(row["fetched_at"]) < 3600:
-            videos = json.loads(row["payload_json"])
+            videos = filter_beauty_videos(json.loads(row["payload_json"]))
             notes.append("同款成交样本命中60分钟缓存")
         elif primary.promotion_id:
             res = call("product_related_commerce_video_list", {
@@ -851,7 +906,7 @@ def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
             raw_list = inner.get("list") if isinstance(inner, dict) else None
             if raw_list is None and isinstance(payload, list):
                 raw_list = payload
-            videos = _dedupe_authors([_funnel_normalize(x) for x in (raw_list or []) if isinstance(x, dict)])
+            videos = _dedupe_authors(filter_beauty_videos([_funnel_normalize(x) for x in (raw_list or []) if isinstance(x, dict)]))
             for v in videos:
                 v.update(sample_level="同款成交", stat_window=window,
                          source="同款成交（近7天按产生销量，非视频发布日）")
@@ -865,15 +920,13 @@ def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
         competitors = []
         for cached in conn.execute(
             "SELECT payload_json FROM chanmama_cache WHERE cache_key LIKE 'vmethod_%'"
-            " OR cache_key LIKE 'v21_same_%'"
+            " OR cache_key LIKE 'v21_same_%' ORDER BY fetched_at DESC"
         ).fetchall():
             try:
                 items = json.loads(cached["payload_json"])
             except Exception:
                 continue
-            for item in items if isinstance(items, list) else []:
-                if not isinstance(item, dict):
-                    continue
+            for item in filter_beauty_videos(items, require_beauty=True):
                 if str(item.get("promotion_id") or "") == str(primary.promotion_id or ""):
                     continue
                 if any(x.get("video_id") and x.get("video_id") == item.get("video_id") for x in videos):
@@ -902,15 +955,9 @@ def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
             payload = res.get("data") or {}
             inner = payload.get("data") or {}
             raw_list = inner.get("list") if isinstance(inner, dict) else None
-            dirty = re.compile(r"裤子|裤装|内衣|文胸|袜子|鞋|鞋袜|百货|纸品|洗衣|食品|饮料")
-            beauty = re.compile(r"护肤|面膜|精华|面霜|乳液|口红|唇|眼|防晒|洁面|化妆|粉底|气垫|洗面|水乳|彩妆|香氛|香水|涂抹|美妆")
-            allowed = []
-            for raw in (raw_list or []):
-                v = _funnel_normalize(raw)
-                title = str(v.get("title") or "") + str(v.get("related_product") or "")
-                if dirty.search(title) or not beauty.search(title):
-                    continue
-                allowed.append(v)
+            allowed = filter_beauty_videos([
+                _funnel_normalize(raw) for raw in (raw_list or []) if isinstance(raw, dict)
+            ], require_beauty=True)
             for v in _dedupe_authors(allowed):
                 if any(x.get("video_id") and x.get("video_id") == v.get("video_id") for x in videos):
                     continue
@@ -945,7 +992,7 @@ def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
     note = "三级视频漏斗｜" + "；".join(notes)
     if videos:
         note += "。同款/竞品/兜底层级不同，不得把形式样本当成本品成交证据。"
-    return VideoBenchmarkResult(videos=videos, source="chanmama_funnel", note=note,
+    return VideoBenchmarkResult(videos=videos, source="chanmama_funnel" if videos else "unavailable", note=note,
                                 stat_window=window, evidence=format_evidence(videos, note, window),
                                 method=build_method_clues(videos))
 

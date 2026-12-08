@@ -220,8 +220,11 @@ def main() -> int:
     check("脏类目先收敛为护肤品", cat_seen[0] == "护肤品", str(cat_seen))
     check("类目 ID 命中", cid == "176", cid)
 
-    # ---------- 真实网关调用失败时不泄漏 Key ----------
-    perm = cm.permission_check(conn)
+    # ---------- 模拟网关调用失败，校验不回传测试 Key ----------
+    from unittest.mock import patch
+
+    with patch.object(cm.httpx, "get", side_effect=cm.httpx.ConnectError("offline fixture")):
+        perm = cm.permission_check(conn)
     check("权限测试失败不回传 Key", perm.get("ok") is False and "fake-key-1234" not in str(perm),
           str(perm)[:120])
 

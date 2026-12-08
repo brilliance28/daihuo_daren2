@@ -117,8 +117,9 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
         merchant.append("如脚本需保留上述功效，提供化妆品功效评价报告首页与结论页；否则书面确认不宣称。")
     checks.append({
         "item": "功效报告", "value": report or ("命中 E 类词，报告状态未确认" if e_hits else "脚本未使用需报告功效"),
-        "status": "通过" if (not e_hits or has_report) else "降级",
-        "action": "保留原功效" if (not e_hits or has_report) else "降级为个人体感表述",
+        "status": "通过" if (not e_hits or has_report) else "待商家核实",
+        "owner": "商家" if e_hits and not has_report else "",
+        "action": "按证据口径执行" if (not e_hits or has_report) else "商家补功效报告；核实前降级为个人体感表述",
     })
 
     # 4 佣金：以「已核实佣金率」为准（蝉选口径，%）。
@@ -154,11 +155,13 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
     title_hits = d_hits + b_hits + e_hits + a_hits
     checks.append({
         "item": "商品标题自带表述", "value": "、".join(title_hits) or "未命中",
-        "status": "待核实" if title_hits else "通过",
-        "action": "列入限制清单，脚本不得延展使用" if title_hits else "无额外限制",
+        "status": "待商家核实" if title_hits else "通过",
+        "owner": "商家" if title_hits else "",
+        "action": "商家核实标题表述依据；列入限制清单，脚本不得延展使用" if title_hits else "无额外限制",
     })
     if title_hits:
         restrictions.append("商品标题自带「" + "、".join(title_hits) + "」：仅为商品原文，脚本不得延展为新功效承诺。")
+        merchant.append("核实商品标题所含表述的依据及允许使用的口径。")
 
     # 6 好评率 / 体验分
     good = _num(_field(p, "good_rate", ""))
@@ -178,9 +181,10 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
             "接口未返回到手价：字幕/口播只写活动机制（以页面实时为准），不得虚构具体到手价。"
         )
     checks.append({
-        "item": "活动机制", "value": promo or "接口未返回",
-        "status": "待核实" if not promo else "通过",
-        "action": "以活动页实时为准，不得口播/字幕出现具体到手价" if not promo else "以页面实时为准",
+        "item": "活动机制与实时到手价", "value": promo or "接口未返回活动机制",
+        "status": "待达人/运营开拍前核对商品页",
+        "owner": "达人/运营",
+        "action": "达人/运营开拍前核对商品页活动与实时到手价；无已核对价格时不在口播或字幕报具体价",
     })
 
     # 只有“已核实为空”才阻断；接口没拉到属于无法核实，只提示进商家清单。
@@ -206,7 +210,8 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
         f"商品准入闸：{status}｜备案号：{'有' if ok_filing else '待核实'}｜"
         f"特妆证：{'通过' if ok_cert else '待核实'}｜"
         f"佣金：{'通过' if ok_c else '待核实'}｜"
-        f"限制清单 {len(restrictions)} 条｜商家核实 {len(merchant)} 条"
+        f"限制清单 {len(restrictions)} 条｜商家核实 {len(merchant)} 条｜"
+        "待达人/运营开拍前核对商品页（活动机制与实时到手价）"
     )
     return {
         "status": status,

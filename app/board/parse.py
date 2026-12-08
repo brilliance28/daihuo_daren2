@@ -737,16 +737,81 @@ def _compact_fallback(text: str, result: dict) -> None:
 
 
 # ---------------------------------------------------------------- 剪辑方案
+_LEGACY_EDITOR = re.compile(r"(?<![A-Za-z0-9])(?:Adobe\s+)?(?:Premiere(?:\s+Pro)?|PR)(?![A-Za-z0-9])", re.I)
+
+
+def jianying_only(text: str) -> str:
+    """丢弃旧版专用工程小节；其他上下文中的旧软件名称统一为剪映。"""
+    lines = (text or "").splitlines()
+    normalized = MD.normalize_headings(text or "").splitlines()
+    if len(lines) != len(normalized):
+        return _LEGACY_EDITOR.sub("剪映", text or "")
+    out = []
+    skip_level = 0
+    for line, heading in zip(lines, normalized):
+        m = re.match(r"^(#{1,4})\s+(.+)", heading.strip())
+        if m:
+            level = len(m[1])
+            if skip_level and level <= skip_level:
+                skip_level = 0
+            if _LEGACY_EDITOR.search(m[2]) and not re.search(r"剪映|交付清单", m[2]):
+                skip_level = skip_level or level
+        if not skip_level:
+            out.append(_LEGACY_EDITOR.sub("剪映", line))
+    return "\n".join(out)
+
+
+def _template_material_row(row: list[str]) -> dict:
+    row = [_strip_md(value) for value in row]
+    marker_at = next((i for i in range(len(row) - 1, 1, -1)
+                      if re.search(r"复用|专属|专用|共用|通用", row[i])), None)
+    if marker_at is None:
+        marker_at = (len(row) - 1) if len(row) >= 3 else None
+    marker_text = row[marker_at] if marker_at is not None else ""
+    descriptions = [cell for i, cell in enumerate(row[1:], 1) if i != marker_at and cell]
+    return {"no": row[0] if row else "", "use": "；".join(descriptions),
+            "note": marker_text or "待确认"}
+
+
+def normalize_template_materials(text: str) -> str:
+    """整理模型原文中的素材表，让下游提示和完整交付文案也使用三列。"""
+    lines = (text or "").splitlines()
+    headings = MD.normalize_headings(text or "").splitlines()
+    if len(lines) != len(headings):
+        return text
+    out = []
+    material = False
+    i = 0
+    while i < len(lines):
+        heading = headings[i].strip()
+        if re.match(r"^#{1,2}\s+", heading):
+            material = "素材需求" in heading or "素材清单" in heading
+        if material and lines[i].strip().startswith("|") and i + 1 < len(lines) and MD._is_table_sep(lines[i + 1]):
+            out.extend(("| 素材编号 | 素材内容与使用片段 | 复用标记 |", "| --- | --- | --- |"))
+            i += 2
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                if not MD._is_table_sep(lines[i]):
+                    row = _template_material_row(MD._split_row(lines[i]))
+                    cells = [row[k].replace("|", r"\|") for k in ("no", "use", "note")]
+                    out.append("| " + " | ".join(cells) + " |")
+                i += 1
+            continue
+        out.append(lines[i])
+        i += 1
+    return "\n".join(out)
+
+
 def parse_edit_plan(text: str) -> dict:
-    """一套剪辑方案 → {title, position[], segments[], jianying[], pr[], frames[], material_rows[], export[]}。
+    """一套剪辑方案 → {title, position[], segments[], jianying[], frames[], material_rows[], export[]}.
 
     模型写这套内容有三种习惯：`## 一、适用定位`、`【剪映参数】`、以及
     `片段1` / `转化帧1` 独占一行。全部先 normalize 成 Markdown 标题再切段；
     同名字段只认第一次非空命中（模板 C 末尾的「八、剪映草稿轨道结构」
     曾把前面的剪映参数覆盖成空）。
     """
+    text = jianying_only(text)
     out = {
-        "title": "", "position": [], "segments": [], "jianying": [], "pr": [],
+        "title": "", "position": [], "segments": [], "jianying": [],
         "frames": [], "material_rows": [], "material_note": "", "export": [],
         "fallbacks": [], "raw": text or "",
     }
@@ -789,7 +854,8 @@ def parse_edit_plan(text: str) -> dict:
                 tb = MD.first_table(body)
                 if tb:
                     tbl_items = [
-                        {"k": _strip_md(r[0]), "v": _strip_md(r[1])}
+                        {"k": _strip_md(r[0]), "v": _strip_md(r[1]),
+                         "action": "；".join(_strip_md(x) for x in r[2:] if x)}
                         for r in tb["rows"] if len(r) >= 2 and (r[0] or r[1])
                     ]
                     items = tbl_items + items
@@ -805,8 +871,6 @@ def parse_edit_plan(text: str) -> dict:
                     if kv and kv["v"] and not any(x["k"] == kv["k"] for x in items):
                         items.append(kv)
                 _fill("jianying", items)
-        elif "PR" in title or "Pr" in title or "pr 工程" in title.lower():
-            _fill("pr", MD.kv_bullets(body))
         elif "转化帧" in title:
             frames = [_frame(sub["title"], sub["body"])
                       for sub in MD.subsections(body, level=3)]
@@ -819,8 +883,7 @@ def parse_edit_plan(text: str) -> dict:
             tb = MD.first_table(body)
             if tb:
                 for row in tb["rows"]:
-                    row = (row + ["", "", ""])[:3]
-                    rows.append({"no": row[0], "use": row[1], "note": row[2]})
+                    rows.append(_template_material_row(row))
             if not rows:
                 for item in MD.bullets(body):
                     clean = _strip_md(item)
@@ -852,14 +915,19 @@ def parse_edit_plan(text: str) -> dict:
     return out
 
 
-_PLAN_MIN_FIELDS = 6
+def export_cards(items: list[str]) -> list[dict]:
+    cards = []
+    for item in items:
+        match = re.match(r"^(画幅|分辨率|帧率|编码|码率|音频|时长)\s*[：:]\s*(.+)$", item)
+        cards.append({"label": match[1] if match else "导出设置", "value": match[2] if match else item})
+    return cards
 
 
 def complete_plan(plan: dict, script_segments: list[dict] | None = None,
                   product_name: str = "") -> dict:
-    """06 六件套硬兜底：六项缺任一都不允许整块空白。
+    """06 五项硬兜底：缺任一都不允许整块空白。
 
-    必备：5 段时间轴、剪映参数、PR 适配、2 个核心转化帧、素材清单、导出规格。
+    必备：5 段时间轴、剪映参数、2 个核心转化帧、素材清单、导出规格。
     缺项用结构化默认值补齐，并在 `fallbacks` 里逐项留痕（页面明示是兜底，
     不伪装成模型原文）；补齐后仍为空才由校验器报错。
     """
@@ -896,15 +964,6 @@ def complete_plan(plan: dict, script_segments: list[dict] | None = None,
             {"k": "配色", "v": "全片统一色温；产品特写段保持中性白平衡以保真颜色"},
         ]
         fallbacks.append("剪映工程参数")
-
-    if not plan.get("pr"):
-        plan["pr"] = [
-            {"k": "序列", "v": "1080×1920 / 30fps（竖屏 9:16）"},
-            {"k": "素材管理", "v": "素材按拍摄镜头编号入 Bin，成品/翻车/质地/上眼/场景分别归档"},
-            {"k": "字幕", "v": "口播字幕用 .srt 导入，样式存为预设全片复用"},
-            {"k": "导出", "v": "H.264 VBR 2-pass，目标码率 12–16Mbps"},
-        ]
-        fallbacks.append("PR 工程适配")
 
     if len(plan.get("frames") or []) < 2:
         frames = list(plan.get("frames") or [])

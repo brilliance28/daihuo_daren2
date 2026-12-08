@@ -10,6 +10,7 @@ import json
 
 from app.llm import client as llm_client
 from app.workflow.banned_words import load_patterns, screen
+from app.workflow.sanitize import rewrite_hydration
 from app.workflow.steps.common import call_llm, extract_json
 
 
@@ -39,6 +40,9 @@ async def polish_script(
         changes = str(changes)
     except Exception:
         script_final, changes = res.text, ""
+    script_final, hydration_fixes = rewrite_hydration(script_final, patterns)
+    if hydration_fixes:
+        changes = (changes + "\n" if changes else "") + "口播、花字与音效中的补水用语统一改为水润感。"
     remaining = screen(script_final, patterns)
     return script_final, changes, remaining, res, duration_ms
 

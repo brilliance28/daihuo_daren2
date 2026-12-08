@@ -128,6 +128,16 @@ body[data-view="creator"] .creator-only{display:block !important}
 .good .flag.alt{background:#fff;color:var(--neu);border:1px solid var(--line)}
 .good .pic{position:relative;width:100%;aspect-ratio:1/1;border-radius:10px;overflow:hidden;background:#FAFAF9;border:1px solid var(--line)}
 .good .pic img{width:100%;height:100%;object-fit:cover;display:block}
+.good .pic img[hidden],.image-fallback[hidden]{display:none!important}
+.image-fallback{position:absolute;inset:0}
+.image-fallback .note,.image-placeholder-label{position:absolute;left:8px;right:8px;bottom:8px;text-align:center}
+.export-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(132px,1fr));gap:8px;margin:0}
+.export-param{padding:8px 12px;border:1px solid var(--line);border-radius:8px;min-width:0;break-inside:avoid}
+.export-param dt{color:var(--mut);font-size:11px;font-weight:600}
+.export-param dd{margin:4px 0 0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.review-context{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:8px 0 12px}
+.review-context p{margin:0 12px 0 0}
+.review-context select{width:auto;max-width:100%}
 .img-ph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;
   background:linear-gradient(135deg,#FFF7F8 0%,#FDF2F8 55%,#F8FAFC 100%)}
 .img-ph-in{display:flex;flex-direction:column;align-items:center;gap:8px;color:#B9B2C0;font-size:11px;text-align:center}
@@ -185,7 +195,7 @@ td.num,th.num{font-variant-numeric:tabular-nums}
 /* 宽表（05 七列拍摄表 / 09 六列违规词表）：固定列宽，避免某一列被挤成单字竖排 */
 table.md-table.tbl-fixed{table-layout:fixed}
 table.md-table.tbl-fixed th,table.md-table.tbl-fixed td{white-space:normal;word-break:break-word;overflow-wrap:anywhere}
-.tpltags{display:inline-flex;flex-wrap:nowrap;gap:4px}
+.tpltags{white-space:normal;overflow-wrap:anywhere}
 
 /* 视频卡 */
 .vcard{display:grid;grid-template-columns:168px 1fr;gap:18px;padding:16px;border:1px solid var(--line);border-radius:var(--radius);background:var(--card);margin-bottom:14px;box-shadow:var(--shadow)}.vcover{width:168px;aspect-ratio:9/16;border-radius:10px;overflow:hidden;background:#0F0F11;position:relative}
@@ -208,12 +218,12 @@ details.script p{margin:8px 0 0;font-size:12.5px;color:#3F3F46;line-height:1.85}
 
 /* 可复用手法线索卡：一条样本一张卡，分块排布 */
 .methods{display:flex;flex-direction:column;gap:16px;margin-top:12px}
-.mcard{border:1px solid var(--line);border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow);overflow:hidden}
-.mcard .mh{display:flex;align-items:flex-start;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);background:#FCFCFB}
-.mcard .mh .mno{flex:0 0 auto;font-size:11.5px;font-weight:700;color:var(--rose);background:var(--rose-soft);border:1px solid var(--rose-line);border-radius:7px;padding:3px 9px;white-space:nowrap;align-self:flex-start}
+.mcard{min-width:0;border:1px solid var(--line);border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow);overflow:hidden}
+.mcard .mh{display:flex;flex-wrap:wrap;align-items:flex-start;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);background:#FCFCFB}
+.mcard .mh .mno{flex:0 1 auto;max-width:100%;font-size:11.5px;font-weight:700;color:var(--rose);background:var(--rose-soft);border:1px solid var(--rose-line);border-radius:7px;padding:3px 9px;white-space:normal;overflow-wrap:anywhere;align-self:flex-start}
 .mcard .mcover{flex:0 0 auto;width:64px;aspect-ratio:9/16;border-radius:8px;overflow:hidden;background:#0F0F11}
 .mcard .mcover img{width:100%;height:100%;object-fit:cover;display:block}
-.mcard .mh .mt{min-width:0;flex:1}
+.mcard .mh .mt{min-width:0;flex:1 1 180px;overflow-wrap:anywhere}
 .mcard .mh h5{margin:0;font-size:14px;line-height:1.6;font-weight:600;word-break:break-word}
 .mcard .mh .sub{font-size:11.5px;color:var(--mut);margin-top:4px}
 .mcard .mb{padding:16px 18px;display:flex;flex-direction:column;gap:14px}
@@ -309,18 +319,23 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
   .side nav a{white-space:nowrap}
   .side-foot{display:none}
   .main{margin-left:0;padding:20px 16px 60px}
-  .kpis{grid-template-columns:repeat(2,1fr)}
-  .grid2,.grid3,.must,.two{grid-template-columns:1fr}
-  .vcard{grid-template-columns:1fr}
+  .grid2,.grid3,.must,.two,.mpair,.vcard,.qual-grid{grid-template-columns:minmax(0,1fr)}
+  .kpis,.mfacts{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .main,.inner,.card,.pane,.table-wrap,.vbody{min-width:0}
+  .main{overflow-wrap:anywhere}
+  .badge,.chip{white-space:normal}
   .vcover{width:100%;max-width:220px}
   .hero h2{font-size:21px}
 }
+.print-pane-title{display:none}
 @page{size:A4;margin:10mm}
 @media print{
   html,body{background:#fff}
   html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  *,*::before,*::after{-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .side,.toast,.hero-act,.view-switch,.review-actions{display:none !important}
+  *,*::before,*::after{-webkit-print-color-adjust:exact;print-color-adjust:exact;overflow:visible !important;max-height:none !important}
+  .side,.toast,.hero-act,.view-switch,.review-actions,.tabs{display:none !important}
+  body[data-view="creator"] .ops-only{display:block !important}
+  .card,.mcard,.pane,.vcard,.table-wrap,.md,.tseg,.inner,.main,.sec{height:auto !important;min-height:0 !important;break-inside:auto}
   .main{margin:0 !important;padding:0 !important;max-width:none}
   .inner{max-width:none}
   body{font-size:9pt;line-height:1.5}
@@ -330,7 +345,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
   .sec{margin-bottom:18px;break-inside:auto}
   .sec-head h3{font-size:13pt}
   .sec-sub{font-size:8.5pt;margin-bottom:9px}
-  .card,.good,.vcard,.tseg .tbody,.must .mc{box-shadow:none;break-inside:avoid}
+  .card,.good,.vcard,.tseg .tbody,.must .mc,.mcard{box-shadow:none}
   .card{padding:12px 14px;margin-bottom:10px}
   .card.tight{padding:10px 12px}
   .good{padding:9px;gap:8px}
@@ -343,19 +358,29 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
   .vcard{grid-template-columns:120px minmax(0,1fr);gap:10px;padding:10px}
   .vcover{width:120px;max-width:120px}
   .pane{display:block !important}
+  .pane + .pane{margin-top:16px}
+  .print-pane-title{display:block;margin:0 0 9px;padding:6px 0;border-top:2px solid #444;border-bottom:1px solid #aaa;font-size:12pt;break-after:avoid}
+  .sec-head,.card-h{break-after:avoid}
   .table-wrap{overflow:visible;border:none}
   details.script{border:none;padding:0}
-  /* 宽表打印：固定列宽 + 缩小字号，绝不出现 1-2 字竖排 */
+  details.script::details-content{content-visibility:visible}
+  /* A4：四张宽表使用比例列宽，保持中文正常断行，长链接仅在必要时换行。 */
   table.md-table{table-layout:fixed;width:100%;min-width:0;font-size:8.5pt}
   table.md-table th,table.md-table td{padding:4px 5px;line-height:1.4;white-space:normal;
-    word-break:break-word;overflow-wrap:anywhere}
-  table.md-table thead th{font-size:8pt;word-break:break-word}
+    word-break:normal;overflow-wrap:anywhere}
+  table.md-table td .badge,table.md-table td .note{white-space:normal;overflow-wrap:anywhere}
+  table.md-table thead{display:table-header-group}
+  table.md-table thead th{font-size:8pt}
   table.md-table tr{break-inside:avoid}
+  .admission-table th{width:auto !important}
+  .gate-table th{width:auto !important}
+  .shots-table th{width:auto !important}
   table.md-table.material-table,table.md-table.timeline-table,
   .shots-table,.gate-table,.violation-table,table.md-table.tbl-fixed{table-layout:fixed}
-  .mini,.mini-card,.frame,.mcard,.tseg .tbody,.kv{break-inside:avoid}
-  .mv,.mini .mv,.mini-card .mv{overflow:visible}
+  .mini,.mini-card,.frame,.kv{break-inside:avoid}
   /* 表单值以打印镜像呈现：只显示已填内容，不显示 placeholder 或控件边框 */
+  .export-grid{grid-template-columns:repeat(3,minmax(0,1fr));gap:4px}
+  .export-param{padding:4px 8px}
   .review-input,.review-textarea,.check input{display:none !important}
   .review-print-value,.review-print-check{display:inline !important;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
   .review-print-value:empty::after{content:"—"}
@@ -452,15 +477,16 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
   <section class="sec" id="s1">
     <div class="sec-head"><span class="n">01</span><h3>选品决策与数据对比</h3></div>
     {% if selection_decision and selection_decision.notice %}<p class="sec-sub">选品路径：{{ selection_decision.label }}。{{ selection_decision.notice }}</p>{% endif %}
-    <p class="sec-sub">主推与备选均为通过硬准入的商品。{% if cards %}{% for c in cards %}{{ c.rank_label }}{% if c.img %}主图已获取{% else %}主图暂缺（接口未返回或未补拉），开拍前人工补核{% endif %}{% if not loop.last %}；{% endif %}{% endfor %}{% endif %}。佣金率、销量、达人均为接口原值；到手价缺失只标状态，不做估算。</p>
+    <p class="sec-sub">主推与备选均为通过硬准入的商品。{% if cards %}{% for c in cards %}{{ c.rank_label }}{% if c.img %}主图已获取{% else %}：接口未返回主图{% endif %}{% if not loop.last %}；{% endif %}{% endfor %}{% endif %}。佣金率、销量、达人均为接口原值；到手价缺失只标状态，不做估算。</p>
 
     <div class="goods">
       {% for c in cards %}
       <article class="good {% if c.is_primary %}primary{% endif %}">
         <span class="flag {% if not c.is_primary %}alt{% endif %}">{{ c.rank_label }}</span>
         <div class="pic">
-          {% if c.img %}<img src="{{ c.img }}" alt="{{ c.name }}" loading="lazy" referrerpolicy="no-referrer">
-          {% else %}{{ img_ph() }}{% endif %}
+          {% if c.img %}<img src="{{ c.img }}" alt="{{ c.name }}" loading="lazy" referrerpolicy="no-referrer" data-product-image>
+          <div class="image-fallback" hidden>{{ img_ph() }}<span class="note">已返回主图，加载失败</span></div>
+          {% else %}{{ img_ph() }}<span class="image-placeholder-label note">接口未返回主图</span>{% endif %}
         </div>
         <div class="brandline">
           <span class="brand">{{ c.brand or "品牌未标注" }}</span>
@@ -478,7 +504,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
         {% if c.points %}
         <div class="chips">{% for p in c.points %}<span class="chip {% if c.is_primary %}rose{% endif %}">{{ p }}</span>{% endfor %}</div>
         {% endif %}
-        {% if c.is_primary and c.reason %}<div class="note">选择理由：{{ c.reason }}</div>{% endif %}
+        {% if c.reason %}<div class="note">{{ '选择理由' if c.is_primary else '备选理由' }}：{{ c.reason }}</div>{% endif %}
         <div class="foot" style="flex-direction:column;align-items:flex-start;gap:8px">
           <div class="vlinks">
             {% if c.link %}
@@ -520,6 +546,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
       <div class="legend">口径：佣金率为蝉选佣金率（接口唯一可核实的佣金率口径）；商品公开佣金为单件佣金金额（元），不得当率使用，接口不返回公开佣金率；关联达人数为近 7 日带货达人数，均为区间/计数值，禁止求和或取平均。</div>
     </div>
 
+    {% if backup_guidance %}<p class="note">{{ backup_guidance }}</p>{% endif %}
     {% if backup_scenarios %}
     <div class="card ops-only"><div class="card-h"><h4>合格备选替换场景与开拍前待核实项</h4></div>
       <div class="table-wrap"><table class="md-table tbl-fixed"><colgroup><col style="width:24%"><col style="width:40%"><col style="width:36%"></colgroup>
@@ -528,12 +555,8 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
       </tbody></table></div>
     </div>
     {% endif %}
-    {% if opportunities or risks %}
-    <div class="grid2 ops-only">
-      {% if opportunities %}<div class="card tight"><div class="card-h"><h4>机会点</h4></div><ul class="clean">{% for o in opportunities %}<li>{{ o }}</li>{% endfor %}</ul></div>{% endif %}
-      {% if risks %}<div class="card tight"><div class="card-h"><h4>风险点</h4></div><ul class="clean">{% for r in risks %}<li>{{ r }}</li>{% endfor %}</ul></div>{% endif %}
-    </div>
-    {% endif %}
+    {% if opportunities %}<div class="card tight ops-only"><div class="card-h"><h4>机会点</h4></div><ul class="clean">{% for o in opportunities %}<li>{{ o }}</li>{% endfor %}</ul></div>{% endif %}
+    {% if risks %}<div class="card tight ops-only"><div class="card-h"><h4>风险点</h4></div><ul class="clean">{% for r in risks %}<li>{{ r }}</li>{% endfor %}</ul></div>{% endif %}
   </section>
 
   <!-- 02 准入闸（紧跟选品，先看能不能说） -->
@@ -551,7 +574,9 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
         <span class="lbl">当前审查对象</span>
         <span class="val">{{ admission.target }}</span>
         <span class="badge {% if admission.badge == 'blocked' %}bad{% elif admission.badge == 'warn' %}warn{% else %}ok{% endif %}">{{ admission.badge_text }}</span>
-        <span class="badge plain">通过 {{ admission.ok_count }} 项 / 待核实 {{ admission.pending_count }} 项</span>
+        <span class="badge plain">通过 {{ admission.ok_count }} 项 / 待处理 {{ admission.pending_count }} 项</span>
+        {% if admission.merchant_pending %}<span class="badge warn">待商家核实 {{ admission.merchant_pending }} 项</span>{% endif %}
+        {% if admission.operator_pending %}<span class="badge warn">待达人/运营开拍前核对商品页 {{ admission.operator_pending }} 项</span>{% endif %}
       </div>
 
       {% if commission_conflicts %}<p class="note" style="margin:0 0 10px"><b>触发待核实的原因：</b>{{ commission_conflicts | join("；") }}。</p>{% endif %}
@@ -560,8 +585,9 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
 
       {% if admission.checks %}
       <div class="table-wrap">
-        <table class="md-table">
-          <thead><tr><th style="width:96px">核查项</th><th>实测值</th><th style="width:92px">结论</th><th>处理要求</th></tr></thead>
+        <table class="md-table admission-table">
+          <colgroup><col style="width:19%"><col style="width:24%"><col style="width:22%"><col style="width:35%"></colgroup>
+          <thead><tr><th>核查项</th><th>实测值</th><th>核实状态 / 责任方</th><th>处理要求</th></tr></thead>
           <tbody>
           {% for c in admission.checks %}
             <tr>
@@ -761,12 +787,13 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
     {% if shooting.material_rows %}
     <div class="card">
       <div class="card-h"><h4>② 三套模板素材最大公约数核对</h4><span class="cn">一次拍齐</span></div>
-      <div class="table-wrap"><table class="md-table tbl-fixed material-table"><colgroup><col style="width:10%"><col style="width:29%"><col style="width:17%"><col style="width:29%"><col style="width:15%"></colgroup>
+      <p class="note">模板说明：A = 强钩子痛点对比版 ｜ B = 成分/质地种草测评版 ｜ C = 情绪故事/日常陪伴版</p>
+      <div class="table-wrap"><table class="md-table tbl-fixed shooting-material-table"><colgroup><col style="width:10%"><col style="width:29%"><col style="width:23%"><col style="width:28%"><col style="width:10%"></colgroup>
         <thead><tr><th>编号</th><th>要拍的画面</th><th>使用片段/时间码</th><th>拍摄要求</th><th>共用或专用</th></tr></thead>
         <tbody>
         {% for m in shooting.material_rows %}
-          <tr><td class="num"><b>{{ m.no }}</b></td><td>{{ m.picture }}</td><td>{{ m.timecode }}<br><span class="tpltags">{{ m.tpl or "全部模板" }}</span></td>
-            <td>{{ m.requirement }}</td><td>{{ m.shared }}{% if m.tpl %} · {{ m.tpl }}{% endif %}</td></tr>
+          <tr><td class="num"><b>{{ m.no }}</b></td><td>{{ m.picture }}</td><td><span class="tpltags">{{ m.template_usage }}</span></td>
+            <td>{{ m.requirement }}</td><td>{{ m.shared }}</td></tr>
         {% endfor %}
         </tbody>
       </table></div>
@@ -803,10 +830,10 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
     {% if shooting.shots %}
     <div class="card">
       <div class="card-h"><h4>④ 5 镜逐镜拍摄执行表</h4><span class="cn">按镜号顺序拍</span></div>
-      <div class="table-wrap"><table class="md-table tbl-fixed tbl-shoot">
+      <div class="table-wrap"><table class="md-table tbl-fixed tbl-shoot shots-table">
         <colgroup>
-          <col style="width:7%"><col style="width:8%"><col style="width:16%">
-          <col style="width:27%"><col style="width:7%"><col style="width:20%"><col style="width:15%">
+          <col style="width:7%"><col style="width:10%"><col style="width:15%">
+          <col style="width:24%"><col style="width:10%"><col style="width:20%"><col style="width:14%">
         </colgroup>
         <thead><tr><th>镜号</th><th>时间段</th><th>景别与机位</th><th>画面动作细节</th><th>服务模板</th><th>对应口播要点</th><th>拍摄避坑</th></tr></thead>
         <tbody>
@@ -846,12 +873,13 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
   <!-- 06 剪辑 -->
   <section class="sec" id="s5">
     <div class="sec-head"><span class="n">06</span><h3>A / B / C 三套剪辑方案</h3></div>
-    <p class="sec-sub">同一批素材，三种节奏。每套内含时间轴、剪映与 PR 参数、核心转化帧、素材清单与导出规格。</p>
+    <p class="sec-sub">同一批素材，三种节奏。每套内含时间轴、剪映工程轨道与参数、核心转化帧、素材清单与导出规格。</p>
     <div class="tabs" data-tabs="plan">
       {% for p in plans %}<button class="tab {% if loop.first %}on{% endif %}" type="button" data-g="plan" data-i="{{ loop.index0 }}">{{ p.name }} · {{ p.slogan }}</button>{% endfor %}
     </div>
     {% for p in plans %}
     <div class="pane {% if loop.first %}on{% endif %}" data-g="plan" data-i="{{ loop.index0 }}">
+      <h4 class="print-pane-title">{{ p.name }}</h4>
       <div class="card">
         <div class="card-h"><h4>{{ p.name }}：{{ p.slogan }}</h4><span class="cn">按此顺序剪</span></div>
         {% if p.fallbacks %}
@@ -876,16 +904,12 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
         </table></div>
         {% endif %}
 
-        <div class="grid2" style="margin-top:14px">
-          <div class="mini-card"><div class="mk">剪映工程参数</div>
-            {% for kv in p.jianying %}<div class="kv">{% if kv.k %}<i>{{ kv.k }}</i>{% endif %}{{ kv.v }}</div>{% endfor %}
-            {% if not p.jianying %}<div class="kv note">原文未提供，且兜底失败，请联系管理员核对上游输出。</div>{% endif %}
-          </div>
-          <div class="mini-card"><div class="mk">PR 工程适配</div>
-            {% for kv in p.pr %}<div class="kv">{% if kv.k %}<i>{{ kv.k }}</i>{% endif %}{{ kv.v }}</div>{% endfor %}
-            {% if not p.pr %}<div class="kv note">原文未提供，且兜底失败，请联系管理员核对上游输出。</div>{% endif %}
-          </div>
-        </div>
+        <div class="card-h" style="margin:16px 0 8px"><h4>剪映工程轨道与参数</h4></div>
+        <div class="table-wrap"><table class="md-table tbl-fixed track-table">
+          <colgroup><col style="width:22%"><col style="width:40%"><col style="width:38%"></colgroup>
+          <thead><tr><th>轨道 / 参数项</th><th>核心参数</th><th>执行要点</th></tr></thead>
+          <tbody>{% for kv in p.jianying %}<tr><td>{{ kv.k or '剪映设置' }}</td><td>{{ kv.v or '—' }}</td><td>{{ kv.action or '按核心参数执行' }}</td></tr>{% endfor %}</tbody>
+        </table></div>
 
         {% if p.frames %}
         <div class="card-h" style="margin:16px 0 8px"><h4 style="font-size:13.5px">2 个核心转化帧</h4></div>
@@ -904,15 +928,16 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
 
         {% if p.material_rows %}
         <div class="card-h" style="margin:16px 0 8px"><h4 style="font-size:13.5px">素材需求清单</h4></div>
-        <div class="table-wrap"><table class="md-table">
-          <thead><tr><th style="width:120px">素材编号</th><th>用途</th><th style="width:160px">标注</th></tr></thead>
+        <div class="table-wrap"><table class="md-table tbl-fixed material-table">
+          <colgroup><col style="width:14%"><col style="width:70%"><col style="width:16%"></colgroup>
+          <thead><tr><th>素材编号</th><th>素材内容与使用片段</th><th>复用标记</th></tr></thead>
           <tbody>{% for m in p.material_rows %}<tr><td><b>{{ m.no }}</b></td><td>{{ m.use }}</td><td>{{ m.note }}</td></tr>{% endfor %}</tbody>
         </table></div>
         {% endif %}
 
         {% if p.export %}
-        <div class="card-h" style="margin:16px 0 8px"><h4 style="font-size:13.5px">导出规格</h4></div>
-        <div class="badges">{% for e in p.export %}<span class="badge plain">{{ e }}</span>{% endfor %}</div>
+        <div class="card-h" style="margin:16px 0 8px"><h4>视频导出参数</h4></div>
+        <dl class="export-grid">{% for e in p.export_cards %}<div class="export-param"><dt>{{ e.label }}</dt><dd>{{ e.value }}</dd></div>{% endfor %}</dl>
         {% endif %}
       </div>
     </div>
@@ -950,6 +975,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
     </div>
     {% for v in variants %}
     <div class="pane {% if loop.first %}on{% endif %}" data-g="var" data-i="{{ loop.index0 }}">
+      <h4 class="print-pane-title">脚本 {{ v.key }} 版</h4>
       <div class="card">
         <div class="card-h"><h4>{{ v.headline }}</h4><span class="cn">{{ v.key }} 版 · {{ v.seg_count }} 段</span></div>
         {% if v.note %}<p class="note">{{ v.note }}</p>{% endif %}
@@ -983,8 +1009,9 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
     <div class="card">
       {% if author_gate %}<div class="mini warm" style="margin-bottom:12px"><div class="mk">达人号销售额 ≥ 2.5 万</div><div class="mv">{{ author_gate.text }}</div></div>{% endif %}
       {% if commission_conflicts %}<div class="mini" style="margin-bottom:12px"><div class="mk">佣金口径提示</div><div class="mv">{% for c in commission_conflicts %}{{ c }}{% if not loop.last %}；{% endif %}{% endfor %}</div></div>{% endif %}
-      <div class="table-wrap"><table class="md-table">
-        <thead><tr><th>商品</th><th style="width:110px">四关</th><th>能赚</th><th>能卖</th><th>能交付</th><th>能合规</th></tr></thead>
+      <div class="table-wrap"><table class="md-table gate-table">
+        <colgroup><col style="width:20%"><col style="width:10%"><col style="width:16%"><col style="width:16%"><col style="width:22%"><col style="width:16%"></colgroup>
+        <thead><tr><th>商品</th><th>四关</th><th>能赚</th><th>能卖</th><th>能交付</th><th>能合规</th></tr></thead>
         <tbody>
         {% for g in gates %}
           <tr>
@@ -1018,7 +1045,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
     <div class="card">
       <p class="note" style="margin:0 0 10px">{{ surface_summary }}</p>
       {% if surface_hits %}
-      <div class="table-wrap"><table class="md-table tbl-fixed">
+      <div class="table-wrap"><table class="md-table tbl-fixed violation-table">
         <colgroup>
           <col style="width:13%"><col style="width:15%"><col style="width:9%">
           <col style="width:21%"><col style="width:34%"><col style="width:8%">
@@ -1057,19 +1084,24 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
       </div>
       <div class="card">
         <div class="card-h"><h4>交付清单</h4><span class="cn">发布前逐项打勾</span></div>
-        {% for item in ["三套成片（A/B/C）", "时间码表 + .srt 字幕", "字体包 + BGM 授权说明", "剪映 / PR 工程文件", "拍摄原片 + 替换记录表", "商家核实清单（如有阻断项）"] %}
+        {% for item in ["三套成片（A/B/C）", "时间码表 + .srt 字幕", "字体包 + BGM 授权说明", "剪映工程文件", "拍摄原片 + 替换记录表", "商家核实清单（如有阻断项）"] %}
         <label class="check"><input type="checkbox" data-delivery-item="{{ loop.index0 }}"><span>{{ item }}</span><span class="review-print-check" data-print-check="{{ loop.index0 }}" aria-hidden="true">☐</span></label>
         {% endfor %}
       </div>
     </div>
     <div class="card" id="reviewCard" data-review-scope="{{ meta.primary_name | default('未命名商品', true) }}|{{ meta.generated_at | default('', true) }}|{{ meta.download_name | default('', true) }}">
       <div class="card-h">
-        <h4>运营人工复盘表</h4><span class="cn">运营人工填写，不自动拉数</span>
+        <h4>运营复盘表</h4><span class="cn">运营人工填写，不自动拉数</span>
         <div class="review-actions">
-          <label class="note">统计周期 <input class="review-input" id="reviewPeriod" data-review-period style="width:150px" value="{{ meta.stat_window | default('', true) }}" placeholder="点击填写"></label>
           <button type="button" class="btn" id="clearReviewBtn">清空重填</button>
           <button type="button" class="btn solid" id="exportReviewBtn">导出复盘表 (.csv)</button>
         </div>
+      </div>
+      <div class="review-context">
+        <p id="selectionPeriod"><b>选品周期（只读）</b>：{{ meta.selection_period | default('未记录选品周期', true) }}</p>
+        <label for="reviewNode"><b>发布后复盘节点</b></label>
+        <select class="review-input" id="reviewNode"><option selected>发布后24小时</option><option>发布后3天</option><option>发布后7天</option><option>发布后14天</option><option>发布后30天</option></select>
+        <span class="review-print-value" data-print-review-node>发布后24小时</span>
       </div>
       <p class="review-status" id="reviewStatus" role="status">填写后自动暂存在本机；离线刷新可恢复。导出的 CSV 含 UTF-8 BOM，可直接用 Windows Excel 打开。</p>
       <div class="table-wrap"><table class="md-table tbl-fixed review-table"><colgroup><col style="width:8%"><col style="width:12%"><col style="width:12%"><col style="width:13%"><col style="width:11%"><col style="width:11%"><col style="width:33%"></colgroup>
@@ -1099,6 +1131,14 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
 <script>
 var COPY_TXT = {{ copy_txt | tojson }};
 (function(){
+  Array.prototype.forEach.call(document.querySelectorAll("[data-product-image]"), function(img){
+    function fallback(){
+      img.hidden = true;
+      if(img.nextElementSibling) img.nextElementSibling.hidden = false;
+    }
+    img.addEventListener("error", fallback);
+    if(img.complete && !img.naturalWidth) fallback();
+  });
   var btn = document.getElementById("copyBtn");
   var toast = document.getElementById("toast");
   function flash(msg){
@@ -1174,13 +1214,20 @@ var COPY_TXT = {{ copy_txt | tojson }};
   // 仅操作本页 DOM 与 localStorage；file:// 离线打开同样可用，不发起任何请求。
   var REVIEW_META = {
     "product": {{ meta.primary_name | default('未命名商品', true) | tojson }},
-    "period": {{ meta.stat_window | default('', true) | tojson }},
+    "selectionPeriod": {{ meta.selection_period | default('未记录选品周期', true) | tojson }},
     "generatedAt": {{ meta.generated_at | default('', true) | tojson }},
     "run": {{ meta.download_name | default('', true) | tojson }}
   };
   var reviewFields = document.querySelectorAll("[data-review-field]");
   var deliveryItems = document.querySelectorAll("[data-delivery-item]");
-  var reviewPeriod = document.getElementById("reviewPeriod");
+  var reviewNode = document.getElementById("reviewNode");
+  var DEFAULT_REVIEW_NODE = "发布后24小时";
+  function validReviewNode(select, value){
+    return Array.prototype.some.call(select.options, function(option){ return option.value === value; });
+  }
+  function selectedReviewNode(select){
+    return select && validReviewNode(select, select.value) ? select.value : DEFAULT_REVIEW_NODE;
+  }
   var reviewStatus = document.getElementById("reviewStatus");
   var reviewScope = JSON.stringify([REVIEW_META.product, REVIEW_META.generatedAt, REVIEW_META.run]);
   var reviewHash = 2166136261;
@@ -1193,6 +1240,8 @@ var COPY_TXT = {{ copy_txt | tojson }};
   function fieldKey(el){ return el.getAttribute("data-version") + "-" + el.getAttribute("data-metric"); }
   function syncReviewMirrors(root){
     root = root || document;
+    var nodeMirror = root.querySelector("[data-print-review-node]");
+    if(nodeMirror) nodeMirror.textContent = selectedReviewNode(root.querySelector("#reviewNode"));
     Array.prototype.forEach.call(root.querySelectorAll("[data-review-field]"), function(el){
       var mirror = root.querySelector('[data-print-for="' + fieldKey(el) + '"]');
       if(mirror) mirror.textContent = el.value || "";
@@ -1209,7 +1258,7 @@ var COPY_TXT = {{ copy_txt | tojson }};
     Array.prototype.forEach.call(deliveryItems, function(el){
       delivery[el.getAttribute("data-delivery-item")] = el.checked;
     });
-    return {values: values, delivery: delivery, period: reviewPeriod ? reviewPeriod.value : ""};
+    return {values: values, delivery: delivery, selectionPeriod: REVIEW_META.selectionPeriod, reviewNode: selectedReviewNode(reviewNode)};
   }
   function saveReview(){
     if(!reviewFields.length) return;
@@ -1242,7 +1291,9 @@ var COPY_TXT = {{ copy_txt | tojson }};
         var key = el.getAttribute("data-delivery-item");
         el.checked = !!(saved.delivery && saved.delivery[key]);
       });
-      if(reviewPeriod && typeof saved.period === "string") reviewPeriod.value = saved.period;
+      // 选品周期只从当前看板真值读取，不用旧暂存内容覆盖；兼容旧记录的合法节点。
+      var restoredNode = saved.reviewNode || saved.period;
+      if(reviewNode && validReviewNode(reviewNode, restoredNode)) reviewNode.value = restoredNode;
       if(reviewStatus) reviewStatus.textContent = "已恢复本机上次暂存的复盘数据与交付清单。";
     }catch(e){
       if(reviewStatus) reviewStatus.textContent = "本机暂存数据无法读取，已显示空白表格。";
@@ -1258,10 +1309,9 @@ var COPY_TXT = {{ copy_txt | tojson }};
   }
   function exportReviewCsv(){
     var state = collectReview();
-    var period = state.period || REVIEW_META.period || "";
-    var rows = [["商品名", "统计周期", "版本", "播放", "互动", "商品点击", "成交", "退款", "评论新增疑问"]];
+    var rows = [["商品名", "选品周期（只读）", "发布后复盘节点", "版本", "播放", "互动", "商品点击", "成交", "退款", "评论新增疑问"]];
     ["A", "B", "C"].forEach(function(version){
-      rows.push([REVIEW_META.product, period, version + "版", state.values[version + "-play"] || "",
+      rows.push([REVIEW_META.product, state.selectionPeriod, state.reviewNode, version + "版", state.values[version + "-play"] || "",
         state.values[version + "-engagement"] || "", state.values[version + "-clicks"] || "",
         state.values[version + "-orders"] || "", state.values[version + "-refunds"] || "",
         state.values[version + "-questions"] || ""]);
@@ -1286,13 +1336,13 @@ var COPY_TXT = {{ copy_txt | tojson }};
   Array.prototype.forEach.call(deliveryItems, function(el){
     el.addEventListener("change", saveReview);
   });
-  if(reviewPeriod) reviewPeriod.addEventListener("input", saveReview);
+  if(reviewNode) reviewNode.addEventListener("change", saveReview);
   var clearReviewBtn = document.getElementById("clearReviewBtn");
   if(clearReviewBtn) clearReviewBtn.addEventListener("click", function(){
     if(!window.confirm("确定清空本看板的复盘数据与交付勾选吗？此操作不可撤销。")) return;
     Array.prototype.forEach.call(reviewFields, function(el){ el.value = ""; });
     Array.prototype.forEach.call(deliveryItems, function(el){ el.checked = false; });
-    if(reviewPeriod) reviewPeriod.value = REVIEW_META.period || "";
+    if(reviewNode) reviewNode.value = DEFAULT_REVIEW_NODE;
     try{ localStorage.removeItem(REVIEW_KEY); }catch(e){}
     syncReviewMirrors(); resizeReviewTextareas();
     if(reviewStatus) reviewStatus.textContent = "已清空，可重新填写；填写后会自动暂存。";
@@ -1335,8 +1385,11 @@ var COPY_TXT = {{ copy_txt | tojson }};
       if(live && live.checked) el.setAttribute("checked", "checked");
       else el.removeAttribute("checked");
     });
-    var clonedPeriod = clone.querySelector("#reviewPeriod");
-    if(clonedPeriod && reviewPeriod) clonedPeriod.setAttribute("value", reviewPeriod.value);
+    var clonedNode = clone.querySelector("#reviewNode");
+    if(clonedNode) Array.prototype.forEach.call(clonedNode.options, function(option){
+      if(option.value === selectedReviewNode(reviewNode)) option.setAttribute("selected", "selected");
+      else option.removeAttribute("selected");
+    });
     syncReviewMirrors(clone);
     return "<!DOCTYPE html>\n" + clone.outerHTML;
   }

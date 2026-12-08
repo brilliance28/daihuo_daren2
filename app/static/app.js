@@ -125,8 +125,9 @@ function renderRun(run) {
   const res = run.result || {};
   $("statusCard").style.display = "block";
   const label = { success: "成功", failed: "失败", validation_failed: "校验未通过", no_qualified_product: "未找到达标主推", running: "运行中" }[run.status] || run.status;
-  const doneSteps = (run.steps || []).filter((s) => s.status === "done").length;
-  const progress = run.status === "running" ? ` · 已完成 ${doneSteps} 步` : "";
+  const statusProgress = run.progress || {};
+  const progress = run.status === "running" && statusProgress.total
+    ? ` · 已完成 ${statusProgress.completed} / ${statusProgress.total} 步` : "";
   $("runStatus").innerHTML = `第 ${run.id} 轮 · 状态：<b>${label}</b>${progress}` +
     (run.error ? `<div class="err">${esc(run.error)}${res.suggestions ? "<br>建议：" + res.suggestions.map(esc).join("；") : ""}</div>` : "");
   const canRetry = run.status === "failed" || run.status === "validation_failed";
@@ -141,9 +142,11 @@ function renderRun(run) {
   $("runRepairs").innerHTML = (res.repairs && res.repairs.length)
     ? `<div class="warn"><b>价格自动修正（按候选表改回）：</b><br>${res.repairs.map(esc).join("<br>")}</div>` : "";
   const ds = res.data_source || {};
+  const duration = run.status === "running" ? statusProgress.duration_ms : run.duration_ms;
+  const tokens = run.status === "running" ? statusProgress.tokens : run.total_tokens;
   $("runMeta").textContent =
-    `耗时 ${run.duration_ms ? (run.duration_ms / 1000).toFixed(1) + " 秒" : "—"} · ` +
-    `Token ${run.total_tokens || 0} · 数据来源：${ds.note || "—"}`;
+    `耗时 ${duration == null ? "—" : (duration / 1000).toFixed(1) + " 秒"} · ` +
+    `Token ${tokens || 0} · 数据来源：${ds.note || "—"}`;
   const cr = ds.credits;
   if (cr && (cr.spent !== null && cr.spent !== undefined)) {
     $("runCredits").innerHTML =
@@ -185,19 +188,27 @@ async function loadRun(id) {
 
 function pollRun(id) {
   clearInterval(pollTimer);
+  let pending = false;
   pollTimer = setInterval(async () => {
+    const timer = pollTimer;
+    if (pending) return;
+    pending = true;
     try {
       const run = await api("/api/runs/" + id);
+      if (timer !== pollTimer) return;
       renderRun(run);
       if (run.status !== "running") {
-        clearInterval(pollTimer);
+        clearInterval(timer);
+        pollTimer = null;
         $("runBtn").disabled = false;
         $("runBtn").textContent = "生成内容";
         loadHistory();
         loadChanmamaNote();
       }
-    } catch (e) { clearInterval(pollTimer); }
-  }, 2000);
+    } catch (e) {
+      // 临时网络波动不停止轮询；下一次读取最新进度。
+    } finally { pending = false; }
+  }, 1000);
 }
 
 async function startRun(body, opts = {}) {
@@ -302,8 +313,6 @@ function collectForm() {
     finished_video: $("finished_video").value.trim(),
     reuse_cache: $("reuseCache").checked ? "1" : "",
   };
-  const cand = $("candidate_products").value.trim();
-  if (cand) body.candidate_products = cand;
   return body;
 }
 
@@ -392,7 +401,8 @@ $("parseBtn").onclick = async () => {
     if (!p.filter_efficacy) notes.push("功效人群没提，不做限制。");
     $("parseNote").innerHTML =
       `<div class="okmsg">${src}：已填入 ${filled} 个字段。${esc(notes.join(""))}` +
-      `${locked.length ? `已锁定榜单：${esc(locked.join(" / "))}。` : ""}${esc(r.note || "")}</div>`;
+      `${locked.length ? `已锁定榜单：${esc(locked.join(" / "))}。` : ""}${esc(r.note || "")}<br>` +
+      `您可以在下方「生成内容」表单中继续核对或补充细节条件，确认无误后再点击「生成内容」。</div>`;
   } catch (e) {
     $("parseNote").innerHTML = `<div class="err">${esc(e.message)}</div>`;
   } finally {
@@ -403,18 +413,6 @@ $("parseBtn").onclick = async () => {
 
 // 用户一旦手改价格，就不再是“系统默认档”，避免改类目后价格被重算覆盖
 $("filter_price_range").addEventListener("input", () => { priceIsDefault = false; });
-
-$("loadCandidatesBtn").onclick = async () => {
-  try {
-    const d = await api("/api/chanmama/candidates");
-    $("candidate_products").value = JSON.stringify(d.products.map((p) => ({
-      title: p.title, brand: p.brand, price: String(p.price),
-      sales_trend: "", commission_rate: p.commission_rate,
-      selling_points_raw: (p.selling_points || []).join("、"),
-    })), null, 2);
-  } catch (e) { alert("加载失败：" + e.message); }
-};
-$("clearCandidatesBtn").onclick = () => { $("candidate_products").value = ""; };
 
 $("loginBtn").onclick = async () => {
   $("loginErr").innerHTML = "";

@@ -18,6 +18,19 @@ import re
 from app.workflow.banned_words import screen
 from app.workflow.redlines import b_patterns, seed_patterns
 
+_DISPLAY_NAMES = {
+    "A": "红线词净化",
+    "B": "价格口径规范",
+    "C": "功效体感降级",
+}
+_EDIT_LIST_NAME = re.compile(r"(?<![A-Za-z0-9_])edit[ _]+list[ _]+([abc])(?:\s*/\s*([abc]))?(?:\s*/\s*([abc]))?(?![A-Za-z0-9_])", re.I)
+
+
+def display_wording_names(text: str) -> str:
+    """在展示文本中兼容空格、下划线和 A/B/C 合写；不修改数据键。"""
+    return _EDIT_LIST_NAME.sub(lambda m: " / ".join(_DISPLAY_NAMES[k.upper()] for k in m.groups() if k), text)
+
+
 # 显式改写表（顺序敏感：长词先于短词）
 _SAFE_REWRITE: list[tuple[str, str]] = [
     ("全网最低价", "价格比较实在"),
@@ -151,6 +164,18 @@ def rewrite_b(text: str, patterns: list[dict] | None = None,
     return _unmask(masked, keep), fixes
 
 
+_HYDRATION = re.compile(r"补水(?:感)?")
+
+
+def rewrite_hydration(text: str, patterns: list[dict] | None = None) -> tuple[str, list[dict]]:
+    """仅对当前词库拦截的‘补水’作体感降级；不修改上游商品事实。"""
+    rules = patterns if patterns is not None else seed_patterns()
+    if "补水" not in text or not any("补水" in str(hit.get("word") or "") for hit in screen(text, rules)):
+        return text, []
+    text = text.replace("补水面膜", "水润面膜")
+    return _HYDRATION.sub("水润感", text), [{"from": "补水", "to": "水润体感表述"}]
+
+
 def sanitize_text(text: str, protect: list[str] | None = None,
                   patterns: list[dict] | None = None) -> tuple[str, list[dict]]:
     """改写一段文本，返回 (新文本, [{from,to}])。"""
@@ -179,7 +204,8 @@ def sanitize_text(text: str, protect: list[str] | None = None,
         return "以页面实时为准"
 
     masked = _PRICE_PLACEHOLDER_RE.sub(_price, masked)
-    masked = _unmask(masked, keep)
+    masked, hydration_fixes = rewrite_hydration(_unmask(masked, keep), patterns)
+    fixes.extend(hydration_fixes)
     # B 类：与 09 章共用同一份词库，生成后立刻清干净再交付。
     masked, b_fixes = rewrite_b(masked, patterns, protect)
     fixes.extend(b_fixes)
@@ -250,7 +276,10 @@ def final_guard(outputs: dict, extras: dict | None = None,
         text = outputs.get(key) or ""
         if not text:
             continue
-        new, fixes = rewrite_b(text, rules, protect)
+        # 完整交付包含真实品名、备选标签和审核证据；不改写它们，脚本等分段已净化。
+        new, fixes = rewrite_hydration(text, patterns) if key != "final_deliverable" else (text, [])
+        new, b_fixes = rewrite_b(new, rules, protect)
+        fixes.extend(b_fixes)
         if new != text:
             outputs[key] = new
             fixed.extend({"where": key, **f} for f in fixes)

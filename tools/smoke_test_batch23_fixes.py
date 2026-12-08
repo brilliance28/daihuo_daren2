@@ -143,8 +143,7 @@ db.close()
 # ---------- 5 看板模板说明 ----------
 tpl = (Path(__file__).resolve().parents[1] / "app" / "board" / "templates"
        / "board.html.j2").read_text(encoding="utf-8")
-check("模板: 主图说明按实际渲染", "主图暂缺（接口未返回或未补拉）" in tpl and "备选未补拉所以无图" not in tpl)
-check("模板: 占位文案改为 未返回/未补拉", "未返回/未补拉" in tpl)
+check("模板: 主图缺失与加载失败分开说明", "接口未返回主图" in tpl and "已返回主图，加载失败" in tpl)
 
 # ---------- 6 run12 缓存场景端到端（临时库，绝不触碰安装库） ----------
 cache_tmp = Path(tempfile.mkdtemp(prefix="wb23-cache-"))

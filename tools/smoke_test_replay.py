@@ -114,7 +114,7 @@ try:
     vr2 = vd.resolve_video_benchmarks("replay", conn=conn5, keyword="彩妆香氛",
                                      rank="commerce", period="week")
     check("视频无缓存退回样例", vr2.source != "chanmama_replay", vr2.source)
-    check("退回样例时说明原因", "没有视频缓存" in (vr2.note or ""), (vr2.note or "")[:80])
+    check("退回样例时说明原因", "没有匹配的视频缓存" in (vr2.note or ""), (vr2.note or "")[:80])
 finally:
     cm.httpx.get, cm.httpx.post = _orig_get, _orig_post
 

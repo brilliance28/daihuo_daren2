@@ -251,7 +251,8 @@ check("run.py 不再用 9 字段白名单拼 selection",
       '"commission_rate": sel.primary.commission_rate,' not in run_src, "")
 check("run.py 使用 product_public 序列化", "product_public(sel.primary)" in run_src, "")
 check("基础信息补拉覆盖备选（主推+备选）",
-      "[sel.primary, *sel.backups][:basic_cap]" in run_src
+      "enumerate([sel.primary, *sel.backups])" in run_src
+      and "allow_live=allow_live and index < basic_cap" in run_src
       and "basic_info_limit(conn)" in run_src, "")
 
 
@@ -421,7 +422,7 @@ check("表单元格允许断词换行",
       re.search(r"table\.md-table th,table\.md-table td\{[^}]*word-break:break-word", tpl) is not None, "")
 check("条形图数值列可自适应宽度",
       "minmax(76px,auto)" in tpl and "white-space:normal" in tpl, "")
-check("模板标签不自换行（服务模板 A/B/C 同一行）", ".tpltags{display:inline-flex;flex-wrap:nowrap" in tpl, "")
+check("模板及时间码长标签在窄列可换行", ".tpltags{white-space:normal;overflow-wrap:anywhere}" in tpl, "")
 check("选品卡主图 1:1 不被裁切", "aspect-ratio:1/1" in tpl, "")
 
 # —— 4 一品三版：三版齐全、切换互斥 ——
@@ -463,7 +464,7 @@ check("下载前把标签页还原到默认版本",
       't.getAttribute("data-i") === "0"' in tpl and 'p.getAttribute("data-i") === "0"' in tpl, "")
 check("打印前自动展开所有折叠", '"beforeprint"' in tpl and '"afterprint"' in tpl, "")
 check("打印时隐藏操作按钮", "@media print{" in tpl
-      and re.search(r"\.side,\.toast,\.hero-act,\.view-switch,\.review-actions\{display:none !important\}", tpl) is not None, "")
+      and re.search(r"\.side,\.toast,\.hero-act,\.view-switch,\.review-actions,\.tabs\{display:none !important\}", tpl) is not None, "")
 _dl_m = re.search(r'REPORT_NAME = "([^"]*)"', board)
 _dl_name = _dl_m.group(1) if _dl_m else ""
 # Jinja tojson 会把中文转成 \uXXXX，解码后再断言，避免「看起来对但断言失败」

@@ -289,13 +289,13 @@ check("5列素材表与打印固定布局", "使用片段/时间码" in html and
 check("复盘表18个指标可编辑控件", html.count('data-review-field data-version=') == 18
       and html.count('<textarea class="review-textarea"') == 3
       and html.count('aria-label="') >= 18)
-check("复盘表统计周期可编辑", 'id="reviewPeriod"' in html and 'data-review-period' in html)
+check("复盘表选品周期只读、节点为固定下拉", 'id="selectionPeriod"' in html and '<select class="review-input" id="reviewNode">' in html)
 check("复盘表清空与CSV导出按钮", 'id="clearReviewBtn"' in html and 'id="exportReviewBtn"' in html)
 check("复盘表按商品运行隔离本地暂存", "localStorage.setItem(REVIEW_KEY" in html
       and "localStorage.getItem(REVIEW_KEY" in html and "localStorage.removeItem(REVIEW_KEY" in html
       and 'REVIEW_META.generatedAt' in html and "meika_ops_review_v1:" in html)
 check("CSV带UTF8_BOM且列完整", r'"\uFEFF" + rows.map' in html
-      and '["商品名", "统计周期", "版本", "播放", "互动", "商品点击", "成交", "退款", "评论新增疑问"]' in html
+      and '["商品名", "选品周期（只读）", "发布后复盘节点", "版本", "播放", "互动", "商品点击", "成交", "退款", "评论新增疑问"]' in html
       and 'a.download = "运营复盘-"' in html and "charset=utf-8" in html)
 check("打印显示复盘镜像与勾选状态", "syncReviewMirrors" in html
       and 'data-print-check=' in html and '.review-print-value,.review-print-check{display:inline !important' in html

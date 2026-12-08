@@ -7,8 +7,9 @@ header h1 b{color:#E11D48}
 header .sp{flex:1}
 header .who{font-size:13px;color:#64748B}
 main{max-width:1280px;margin:0 auto;padding:20px}
-.grid{display:grid;grid-template-columns:380px 1fr;gap:18px;align-items:start}
-@media(max-width:900px){.grid{grid-template-columns:1fr}}
+.grid{display:grid;grid-template-columns:380px minmax(0,1fr);gap:18px;align-items:start}
+.grid > div{min-width:0}
+@media(max-width:900px){.grid{grid-template-columns:minmax(0,1fr)}}
 .card{background:#fff;border-radius:14px;box-shadow:0 1px 4px rgba(15,23,42,.08);padding:18px 20px;margin-bottom:16px}
 .card h2{margin:0 0 12px;font-size:16px}
 .card h3{font-size:14px;margin:16px 0 6px}

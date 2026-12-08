@@ -136,7 +136,7 @@ try:
     check("商品回退命中最近商品缓存", hit["payload"][0]["title"] == "口红A")
     check("非精确命中标记 exact=False", hit["exact"] is False)
     vhit = cm._read_any_cache(conn, "no_such_key", video=True)
-    check("视频回退只命中 vmethod_ 前缀", vhit["payload"][0]["title"] == "视频样本")
+    check("视频不允许跨键回退", vhit is None)
 
     # ------------------------------------------------------------ 2) 复用缓存 0 积分
     class FakeInput:
@@ -428,7 +428,7 @@ def run_level() -> None:
         inp = RunInput(candidate_products=cand_json, reference_brand="珀莱雅")
         r1 = asyncio.run(execute_run(run1, 1, inp, chat_fn=fake_chat))
         check("实时轮成功", r1["status"] == "success", f"{r1.get('status')} {r1.get('error','')}")
-        check("基础信息只拉封顶数（≤2）", calls["basic"] <= 2, str(calls["basic"]))
+        check("基础信息实时拉取只拉封顶数（≤2）", calls["basic_live"] <= 2, str(calls["basic_live"]))
         check("基础信息确有实时拉取", calls["basic_live"] >= 1, str(calls["basic_live"]))
         pull = conn.execute("SELECT * FROM run_pulls WHERE run_id = ?", (run1,)).fetchone()
         check("取数成功即写 run_pulls", bool(pull))

@@ -368,7 +368,7 @@ check("06-B 定位非空", bool(b["position"]))
 check("06-B 时间轴 5 段", len(b["segments"]) == 5, str(len(b["segments"])))
 check("06-B 片段时间段", [s["time"] for s in b["segments"]] == ["0-3s", "3-15s", "15-35s", "35-50s", "50-58s"])
 check("06-B 剪映参数非空", len(b["jianying"]) == 7, str(len(b["jianying"])))
-check("06-B PR 非空", len(b["pr"]) == 5)
+check("06-B 旧版专用工程段被去掉", "pr" not in b and "PR 工程" not in b["raw"])
 check("06-B 转化帧 2 个", len(b["frames"]) == 2)
 check("06-B 素材 3 条", len(b["material_rows"]) == 3, str(len(b["material_rows"])))
 check("06-B 导出含 9:16 原始写法",
@@ -381,11 +381,11 @@ check("06-C 剪映含主视频轨", any("主视频轨" in x["k"] for x in c["jia
 check("06-C 无兜底标记（原文齐全时）", not c["fallbacks"], str(c["fallbacks"]))
 
 empty = P.complete_plan(P.parse_edit_plan(""), P.parse_script(SCRIPT), PRIMARY.full_name)
-check("06 空文本兜底出 6 件套",
-      len(empty["segments"]) == 5 and len(empty["jianying"]) >= 4 and len(empty["pr"]) >= 3
+check("06 空文本兜底出 5 项",
+      len(empty["segments"]) == 5 and len(empty["jianying"]) >= 4
       and len(empty["frames"]) == 2 and len(empty["material_rows"]) >= 3 and len(empty["export"]) >= 5,
-      json.dumps({k: len(empty[k]) for k in ("segments", "jianying", "pr", "frames", "material_rows", "export")}, ensure_ascii=False))
-check("06 兜底逐项留痕", set(empty["fallbacks"]) >= {"5 段时间轴", "剪映工程参数", "PR 工程适配", "2 个核心转化帧", "素材需求清单", "导出规格"})
+      json.dumps({k: len(empty[k]) for k in ("segments", "jianying", "frames", "material_rows", "export")}, ensure_ascii=False))
+check("06 兜底逐项留痕", set(empty["fallbacks"]) >= {"5 段时间轴", "剪映工程参数", "2 个核心转化帧", "素材需求清单", "导出规格"})
 
 # ---------------------------------------------------------------- 3 03 章
 bd = {x["title"]: x for x in P.parse_breakdown(BREAKDOWN)}

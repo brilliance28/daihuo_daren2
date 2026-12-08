@@ -31,15 +31,18 @@ async def breakdown(
         ][: 3 - len(titles)]
     titles += [""] * (3 - len(titles))
 
+    evidence = video_evidence or (
+        "未获取：本次没有蝉妈妈爆款视频榜证据，按共性拆解方法并应用到主推商品，禁止编造视频数据。"
+    )
+    if video_source == "unavailable":
+        evidence += "\n本轮未匹配自动视频样本。仅提供通用方法；手工输入如无可核实内容，只标为待核，不得写作真实样本结论。"
     ctx = {
         "primary_product_name": primary.full_name,
         "benchmark_1": titles[0],
         "benchmark_2": titles[1],
         "benchmark_3": titles[2],
         "finished_video": inp.finished_video,
-        "video_evidence": video_evidence or (
-            "未获取：本次没有蝉妈妈爆款视频榜证据，按共性拆解方法并应用到主推商品，禁止编造视频数据。"
-        ),
+        "video_evidence": evidence,
     }
     res, duration_ms = await call_llm("breakdown", ctx, cfg, chat_fn)
     return res.text, res, duration_ms

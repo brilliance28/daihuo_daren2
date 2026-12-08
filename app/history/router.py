@@ -90,6 +90,17 @@ def get_run(
     d["inputs"] = json.loads(d.pop("inputs_json") or "{}")
     d["result"] = json.loads(d.pop("result_json") or "{}")
     d["steps"] = [dict(s) for s in steps]
+    from app.workflow.run import RUN_PROGRESS_STEPS
+
+    terminal = {s["step"] for s in steps if s["status"] in {"success", "done", "failed"}}
+    planned = () if d["inputs"].get("query_scope") == "trend" else RUN_PROGRESS_STEPS
+    # 视频基准允许降级：失败的可选步骤仍已结束，其状态在步骤表中保留。
+    d["progress"] = {
+        "completed": len(terminal.intersection(planned)),
+        "total": len(planned),
+        "duration_ms": sum(s["duration_ms"] or 0 for s in steps),
+        "tokens": sum(s["tokens"] or 0 for s in steps),
+    }
     # 前端据此把「一键重试」标成「复用已取数、0 积分」或「会重新取数」
     d["can_resume"] = bool(pull_info and pull_info["products"])
     d["pull"] = pull_info

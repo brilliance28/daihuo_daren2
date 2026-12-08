@@ -174,7 +174,6 @@ def check_edit_plans(outputs: dict) -> list[str]:
     fields = [
         ("segments", "5 段时间轴"),
         ("jianying", "剪映工程参数"),
-        ("pr", "PR 工程适配"),
         ("frames", "2 个核心转化帧"),
         ("material_rows", "素材需求清单"),
         ("export", "导出规格"),

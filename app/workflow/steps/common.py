@@ -1,9 +1,17 @@
 # -*- coding: utf-8 -*-
 """步骤公共 helper：调模型 + 追加【商品事实】块。"""
+import re
 import time
 
 from app.llm import client as llm_client
 from app.workflow import prompts as P
+
+
+_IMAGE_DATA = re.compile(r"data:(?:image/[^;,\s]+|application/octet-stream);base64,[A-Za-z0-9+/_=-]*", re.I)
+
+
+def strip_prompt_images(text: str) -> str:
+    return _IMAGE_DATA.sub("[图片仅用于看板]", text)
 
 
 async def call_llm(
@@ -26,6 +34,7 @@ async def call_llm(
             messages[0],
             {"role": "user", "content": messages[1]["content"] + "\n" + facts},
         ]
+    messages = [{**message, "content": strip_prompt_images(message["content"])} for message in messages]
     started = time.perf_counter()
     res = await fn(cfg, messages)
     return res, int((time.perf_counter() - started) * 1000)

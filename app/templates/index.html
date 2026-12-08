@@ -89,12 +89,6 @@
         <label>达人阶段（仅在达标商品内调节排序）</label>
         <select id="audience_stage"><option value="newbie">新手跑量</option><option value="waist">腰部抢空位</option><option value="head">头部稳大盘</option></select>
         <label>成品视频（可空）</label><input id="finished_video" placeholder="已有成品视频链接或描述">
-        <label>候选商品 JSON（留空 = 用测试样例）</label>
-        <textarea id="candidate_products" rows="6" placeholder="留空使用测试样例；或粘贴候选商品 JSON 数组"></textarea>
-        <div class="row" style="margin-top:6px">
-          <button class="btn ghost small" id="loadCandidatesBtn">加载当前候选表</button>
-          <button class="btn ghost small" id="clearCandidatesBtn">恢复样例默认</button>
-        </div>
         </details>
         <div style="margin-top:16px"><button class="btn" id="runBtn">生成内容</button></div>
         <div id="runErr"></div>

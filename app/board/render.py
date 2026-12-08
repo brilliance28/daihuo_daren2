@@ -16,9 +16,13 @@ from datetime import datetime
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
+from markupsafe import Markup
 
 from app.board import md as MD
 from app.board import parse as P
+from app.workflow.products import BACKUP_GUIDANCE, PRICE_GUIDANCE
+from app.workflow.sanitize import display_wording_names
+from app.workflow.steps.select import backup_evidence, normalize_price_guidance, source_label
 
 TEMPLATE_DIR = Path(__file__).resolve().parent / "templates"
 
@@ -48,7 +52,8 @@ def _fix_terms(text: str) -> str:
 def _finalize(value):
     """Jinja finalize：所有 `{{ }}` 输出统一过一遍术语修正（含 |safe 的 HTML 片段）。"""
     if isinstance(value, str):
-        return _fix_terms(value)
+        normalized = display_wording_names(normalize_price_guidance(_fix_terms(value)))
+        return Markup(normalized) if isinstance(value, Markup) else normalized
     return value
 
 
@@ -257,6 +262,7 @@ def _admission(ctx_admission: dict, primary) -> dict:
             "value": c.get("value", ""),
             "status": status,
             "action": c.get("action", ""),
+            "owner": c.get("owner") or ("商家" if "待核实" in status or "确认为空" in status else ""),
             "tone": tone,
         })
     checks_sorted = sorted(checks, key=lambda x: {"bad": 0, "warn": 1, "ok": 2, "neutral": 3}.get(x["tone"], 4))
@@ -264,6 +270,8 @@ def _admission(ctx_admission: dict, primary) -> dict:
     a.update({
         "checks": checks_sorted,
         "pending_count": len(pending),
+        "merchant_pending": sum(c["owner"] == "商家" for c in pending),
+        "operator_pending": sum(c["owner"] == "达人/运营" for c in pending),
         "ok_count": len([c for c in checks if c["tone"] == "ok"]),
         "target": primary.full_name,
         "badge": ("blocked" if a.get("blocked") else ("warn" if pending else "ok")),
@@ -395,8 +403,9 @@ def _plans(outputs: dict, script_segments: list[dict] | None = None,
     out = []
     for key, name, slogan, field in meta:
         plan = P.parse_edit_plan(outputs.get(field, ""))
-        # 六件套硬兜底：时间轴/剪映/PR/2 转化帧/素材/导出 缺任一都不许空白
+        # 五项硬兜底：时间轴、剪映、转化帧、素材、导出。
         plan = P.complete_plan(plan, script_segments, product_name)
+        plan["export_cards"] = P.export_cards(plan["export"])
         plan.update({"key": key, "name": name, "slogan": slogan,
                      "raw_html": MD.to_html(plan["raw"])})
         out.append(plan)
@@ -475,19 +484,25 @@ def render_board(result: dict, selection) -> dict:
         row["timecode"] = seg.get("label") or "按脚本对应段"
         row["picture"] = row.get("content") or "按原拍摄方案"
         row["requirement"] = "原相机、稳定对焦、保留操作过程；以现场光线为准"
-        row["shared"] = "共用" if not row.get("tpl") or len(set(row.get("tpl", "").replace("、", ""))) > 1 else "专用"
+        letters = list(dict.fromkeys(re.findall(r"[ABC]", str(row.get("tpl") or "").upper())))
+        row["shared"] = "通用" if len(letters) == 3 else ("共用" if len(letters) == 2 else ("专用" if letters else "待确认"))
+        row["template_usage"] = (f"模板 {'/'.join(letters)} {row['shared']}（{row['timecode']}）"
+                                 if letters else f"模板待确认（{row['timecode']}）")
     copy_txt = "\n\n".join(s["line"] for s in script_segments if s.get("line"))
 
     ds = result.get("data_source") or {}
-    data_source_note = ds.get("note") or sel.get("data_source") or "测试样例数据"
     mode = ds.get("mode") or "sample"
-    mode_label = {"replay": "本地缓存回放", "chanmama": "蝉妈妈实时", "sample": "测试样例"}.get(mode, mode)
+    mode_label = source_label(mode, ds.get("source") or "", ds.get("from_cache", False))
+    data_source_note = ds.get("note") or mode_label
     extras = result.get("extras") or {}
-    if ds.get("source") == "chanmama_cache":
-        mode_label = "蝉妈妈实时（缓存）"
 
     cards = [_product_card(primary, "主推", True)]
-    cards += [_product_card(b, f"备选 {i + 1}", False) for i, b in enumerate(backups)]
+    backup_scenarios = []
+    for i, b in enumerate(backups, 1):
+        reason, scenario = backup_evidence(b, primary, i)
+        cards.append({**_product_card(b, f"备选 {i}", False), "reason": reason})
+        backup_scenarios.append({"name": b.full_name, "scenario": scenario,
+                                 "pending": "到手价、库存、蝉选佣金、备案/注册证、发货时效"})
 
     breakdown = []
     for sec in P.parse_breakdown(outputs.get("breakdown_report", "")):
@@ -512,8 +527,7 @@ def render_board(result: dict, selection) -> dict:
         "label": "到手价",
         "status": (f"{primary.price} 元" if primary.price else "待核对"),
         "missing": not bool(primary.price),
-        "note": primary.price_status or ("接口未返回到手价，需人工核对后补录"
-                                         if not primary.price else "候选表到手价（口径见交付单）"),
+        "note": PRICE_GUIDANCE if not primary.price else (primary.price_status or "候选表到手价（口径见交付单）"),
     }
 
     videos_raw = extras.get("video_benchmarks") or []
@@ -524,22 +538,27 @@ def render_board(result: dict, selection) -> dict:
     common_shots = list(dict.fromkeys(str(v.get("title") or "") for v in videos_raw))[:3]
     hypotheses = ["优先验证：开场 3 秒是否先点明目标人群与使用场景"]
     hypotheses += [f"评论疑问优先回应：{q}" for q in questions[:3]]
-    if not questions:
+    if not videos_raw:
+        hypotheses.append("本轮无有效视频样本：可先测试上手演示与细节特写，不作为样本结论。")
+    elif not questions:
         hypotheses.append("首轮测试：同款样本是否共同使用上手演示与细节特写（接口未提供评论疑问，待人工复核）")
+
+    selection_period = primary.stat_window or extras.get("selection_period") or "未记录选品周期"
 
     ctx = {
         "timeline": timeline,
         "cross_hypotheses": hypotheses,
         "reproducibility": extras.get("reproducibility") or {},
-        "backup_scenarios": [
-            {"name": b.full_name, "scenario": "主推开拍前核价失败、佣金变动或主推断货时替换；先按同一口径复核。",
-             "pending": "到手价、库存、蝉选佣金、备案/注册证、发货时效"} for b in backups
-        ],
+        "backup_scenarios": backup_scenarios,
+        "backup_guidance": BACKUP_GUIDANCE if any(
+            b.shop_score in (None, "", 0, "0") or b.good_rate in (None, "") or not b.filing_no for b in backups
+        ) else "",
         "meta": {
             "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
             "mode_label": mode_label,
             "data_source_note": data_source_note,
             "stat_window": primary.stat_window or extras.get("video_stat_window") or "",
+            "selection_period": selection_period,
             "primary_name": primary.full_name,
             "download_name": _download_name(primary),
         },

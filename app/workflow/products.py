@@ -14,6 +14,10 @@ import re
 from dataclasses import asdict, dataclass, field
 
 
+PRICE_GUIDANCE = "蝉妈妈开放接口不返回实时到手价/券后价，请点击商品页链接或向商家实时核对"
+BACKUP_GUIDANCE = "为节省蝉妈妈积分，系统默认仅核查主推品详情；如需替换备选品，请先点击商品页或蝉妈妈详情核对"
+
+
 class CandidateError(Exception):
     """候选数据问题（无候选 / 格式错误 / 模型编造品名）。"""
 
@@ -82,7 +86,7 @@ class Product:
         return f"{self.price} 元" if self.price else "待核对（接口未返回）"
 
     def facts_line(self) -> str:
-        price_txt = f"到手价 {self.price} 元" if self.price else "到手价待核对（接口未返回，禁止补写）"
+        price_txt = f"到手价 {self.price} 元" if self.price else f"到手价待核对（{PRICE_GUIDANCE}；禁止补写）"
         rate_txt = f"佣金率 {self.commission_rate}（蝉选口径）" if self.commission_rate else "佣金率待核实（未参加蝉选且接口不返回公开佣金率）"
         return (
             f"{self.full_name}，{price_txt}，{rate_txt}"
@@ -129,24 +133,38 @@ _EXTRA_FIELDS = (
 
 
 _IMAGE_KEYS = (
-    "main_image", "商品主图", "商品图片", "主图", "封面", "商品封面",
-    "cover", "image", "img", "pic",
+    "main_image", "商品主图", "商品图片", "主图", "封面", "商品封面", "图片",
+    "cover", "image", "img", "pic", "image_url", "image_urls", "cover_url", "main_image_url", "主图链接",
 )
 _LINK_KEYS = (
     "product_link", "抖音商品地址", "商品链接", "商品地址", "detail_url", "url",
 )
 
 
-def _pick_image(item: dict) -> str:
+def pick_product_image(item: dict) -> str:
     """从各种可能的字段名里取一张图 URL；只接受 http(s)，其余留空走占位图。"""
-    for k in _IMAGE_KEYS:
-        v = item.get(k)
-        if isinstance(v, str) and v.strip().startswith(("http://", "https://")):
-            return v.strip()
-        if isinstance(v, (list, tuple)) and v:
-            first = v[0]
-            if isinstance(first, str) and first.strip().startswith(("http://", "https://")):
-                return first.strip()
+    def image_url(value, depth=0):
+        if depth > 4:
+            return ""
+        if isinstance(value, str):
+            value = value.strip()
+            if value.startswith("//"):
+                return "https:" + value
+            if value.startswith(("http://", "https://")):
+                return value
+        elif isinstance(value, (list, tuple)):
+            for item in value:
+                if url := image_url(item, depth + 1):
+                    return url
+        elif isinstance(value, dict):
+            for key in ("url", "url_list", "urls", "image_url", "图片地址", "链接"):
+                if url := image_url(value.get(key), depth + 1):
+                    return url
+        return ""
+
+    for key in _IMAGE_KEYS:
+        if url := image_url(item.get(key)):
+            return url
     return ""
 
 
@@ -202,7 +220,7 @@ def parse_candidates(text: str, reference_brand: str = "") -> list[Product]:
         extra.setdefault("confirmed_commission_rate", str(item.get("commission_rate") or "").strip())
         # 图片/链接的字段名各接口不一致，统一在这里挑一遍；取不到就留空，
         # 由看板用 SVG 占位图兜底（绝不伪造商品图）。
-        _img = _pick_image(item)
+        _img = pick_product_image(item)
         if _img:
             extra["main_image"] = _img
         _link = _pick_link(item)

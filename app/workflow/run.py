@@ -15,6 +15,8 @@ import sqlite3
 import threading
 import time
 
+from dataclasses import replace
+
 from app.chanmama import videos as cm_videos
 from app.db.base import connect
 from app.llm import client as llm_client
@@ -50,6 +52,10 @@ from app.workflow.steps import templates as step_templates
 from app.workflow.validate import validate_run
 
 TASKS: dict[int, threading.Thread] = {}
+RUN_PROGRESS_STEPS = (
+    "auto_select", "video_benchmark", "analyze", "breakdown", "rewrite_script",
+    "risk_screen", "compliance", "templates", "shooting", "aggregate",
+)
 
 
 def get_setting(conn: sqlite3.Connection, key: str, default: str = "") -> str:
@@ -126,43 +132,36 @@ def _maybe_embed_image(conn: sqlite3.Connection, product) -> None:
         return
     if _setting_str(conn, "chanmama_embed_images", "0") != "1":
         return
+    embedded = _download_image_uri(url, product_image=True)
+    if embedded:
+        product.main_image = embedded
+
+
+def _download_image_uri(url: str, *, product_image: bool = False) -> str:
+    """图片拉取失败时有限重试；商品主图另试来源站 Referer。"""
+    import base64
+    from urllib.parse import urlsplit
+
+    import httpx
+
     try:
-        import base64
-        import httpx
-
-        resp = httpx.get(url, timeout=10.0, follow_redirects=True,
-                         headers={"User-Agent": "Mozilla/5.0", "Referer": ""})
-        resp.raise_for_status()
-        data = resp.content
-        if not data or len(data) > 800 * 1024:
-            return
-        ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
-        if not ctype.startswith("image/"):
-            return
-        product.main_image = "data:%s;base64,%s" % (
-            ctype, base64.b64encode(data).decode("ascii"))
-    except Exception:
-        pass
-
-
-def _download_image_uri(url: str) -> str:
-    """把图片外链下载成 base64 data URI；失败/超限返回空串。"""
-    try:
-        import base64
-        import httpx
-
-        resp = httpx.get(url, timeout=10.0, follow_redirects=True,
-                         headers={"User-Agent": "Mozilla/5.0", "Referer": ""})
-        resp.raise_for_status()
-        data = resp.content
-        if not data or len(data) > 800 * 1024:
-            return ""
-        ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
-        if not ctype.startswith("image/"):
-            return ""
-        return "data:%s;base64,%s" % (ctype, base64.b64encode(data).decode("ascii"))
-    except Exception:
+        parts = urlsplit(url)
+    except ValueError:
         return ""
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return ""
+    referers = ("", "https://www.chanmama.com/", f"{parts.scheme}://{parts.netloc}/") if product_image else ("",)
+    for referer in dict.fromkeys(referers):
+        try:
+            resp = httpx.get(url, timeout=5.0 if product_image else 10.0, follow_redirects=True,
+                             headers={"User-Agent": "Mozilla/5.0", "Referer": referer})
+            resp.raise_for_status()
+            ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
+            if 0 < len(resp.content) <= 800 * 1024 and ctype.startswith("image/"):
+                return f"data:{ctype};base64," + base64.b64encode(resp.content).decode("ascii")
+        except (httpx.HTTPError, ValueError):
+            continue
+    return ""
 
 
 def _default_video_cover_uri(conn: sqlite3.Connection) -> str:
@@ -293,17 +292,20 @@ def load_pull_snapshot(conn: sqlite3.Connection, run_id: int) -> dict | None:
 
 
 def _video_result_from_pull(pull: dict):
-    from app.chanmama.videos import VideoBenchmarkResult
+    from app.chanmama.videos import VideoBenchmarkResult, build_method_clues, filter_beauty_videos, format_evidence
 
     v = pull.get("video") or {}
+    videos = filter_beauty_videos(v.get("videos") or [])
+    note = str(v.get("note") or "") if videos else "本轮快照无有效视频样本，仅提供共性方法。"
+    window = str(v.get("stat_window") or "")
     return VideoBenchmarkResult(
-        videos=list(v.get("videos") or []),
-        source=str(v.get("source") or "chanmama_resume"),
+        videos=videos,
+        source=str(v.get("source") or "chanmama_resume") if videos else "unavailable",
         from_cache=True,
-        note=str(v.get("note") or ""),
-        evidence=str(v.get("evidence") or ""),
-        stat_window=str(v.get("stat_window") or ""),
-        method=str(v.get("method") or ""),
+        note=note,
+        evidence=format_evidence(videos, note, window),
+        stat_window=window,
+        method=build_method_clues(videos),
     )
 
 
@@ -443,6 +445,8 @@ async def execute_run(
                 )
                 if not c_decision.exhausted:
                     decision, pool, ranked, gates_map = c_decision, c_pool, c_ranked, c_gates
+                    chanmama_result.source = plan_c.source
+                    chanmama_result.from_cache = plan_c.from_cache
                     chanmama_result.note += "｜" + plan_c.note
         if decision.exhausted:
             raise qualification.NoQualifiedProduct(
@@ -519,6 +523,8 @@ async def execute_run(
         }
         # 主推兜底：模型若选了合规/能卖 ❌ 的品，按四关排序强制换回可用品并留痕
         primary_gate = gates_map.get(sel.primary.full_name) or biz_rules.four_gates(sel.primary)
+        original_name = sel.original_name
+        failed_gates = []
         if primary_gate["compliance"]["status"] == "❌" or primary_gate["sell"]["status"] == "❌":
             replacement = next(
                 (p for p in candidates if biz_rules.four_gates(p)["compliance"]["status"] != "❌"
@@ -530,10 +536,23 @@ async def execute_run(
                     f"主推兜底：模型选中的 {sel.primary.full_name} 未通过四关"
                     f"（{primary_gate['summary']}），已按确定性排序改为 {replacement.full_name}"
                 )
-                sel.backups = [x for x in [sel.primary, *sel.backups] if x.full_name != replacement.full_name][:2]
-                sel.primary = replacement
+                original_name = original_name or sel.primary.full_name
+                failed_gates = [primary_gate[k]["reason"] for k in ("compliance", "sell")
+                                if primary_gate[k]["status"] == "❌"]
+                sel.backups = [x for x in sel.backups if x.full_name != replacement.full_name][:2]
+                sel.primary = replace(replacement)
                 primary_gate = gates_map.get(replacement.full_name) or biz_rules.four_gates(replacement)
-        sel.data_source = chanmama_result.note
+        sel.data_source = step_select.source_label(mode, chanmama_result.source, chanmama_result.from_cache)
+        if original_name:
+            # 初选特有的机会/风险不能移植到最终主推。
+            sel.opportunities = []
+            sel.risks = []
+        sel.risks = list(dict.fromkeys(step_select.normalize_price_guidance(x) for x in sel.risks))
+        if not sel.primary.price and step_select.PRICE_GUIDANCE not in sel.risks:
+            sel.risks.append(step_select.PRICE_GUIDANCE)
+        if any(b.shop_score in (None, "", 0, "0") or b.good_rate in (None, "") or not b.filing_no for b in sel.backups):
+            if step_select.BACKUP_GUIDANCE not in sel.risks:
+                sel.risks.append(step_select.BACKUP_GUIDANCE)
 
         # 1a 商品准入闸（SOP v2.0 环节①·5）：先确认「我能说什么」。
         # 备案号/好评率/优惠券不在商品搜索接口里，需单独拉 product_basic_info；
@@ -552,14 +571,14 @@ async def execute_run(
         allow_live = not (reuse_cache or pull is not None)
         basic_map: dict = {}
         if mode == "chanmama" and backfill_on:
-            for p in [sel.primary, *sel.backups][:basic_cap]:
+            for index, p in enumerate([sel.primary, *sel.backups]):
                 if not p.promotion_id:
                     continue
                 try:
                     basic = (pull or {}).get("basic", {}).get(p.promotion_id) or {}
                     if not basic:
                         basic = cm.fetch_basic_info(
-                            p.promotion_id, conn, allow_live=allow_live
+                            p.promotion_id, conn, allow_live=allow_live and index < basic_cap
                         )
                 except Exception:
                     basic = {}
@@ -586,8 +605,6 @@ async def execute_run(
                     p.commission_rate = basic["cmm_commission"]
                     p.confirmed_commission_rate = basic["cmm_commission"]
                     p.commission_rate_status = "已核实：蝉选佣金率（基础信息回填）"
-                # 主推/备选统一内嵌：外链图会因 CDN 防盗链在浏览器空白
-                _maybe_embed_image(conn, p)
                 if p is sel.primary:
                     basic_verified = True
             # 基础信息也写进本轮快照：断点重试时无需再拉（本接口 1 积分/品）
@@ -621,24 +638,22 @@ async def execute_run(
             if mode == "chanmama" and sel.primary.promotion_id:
                 video_result = cm_videos.resolve_product_video_funnel(
                     mode, sel.primary, conn, reuse_cache=reuse_cache,
+                    keyword=cm_videos.video_search_keyword(inp),
+                    rank=rank_ctx["video_rank"], period=rank_ctx["period"],
+                    min_fetched_at=chanmama_result.fetched_at,
                 )
             else:
                 video_result = cm_videos.resolve_video_benchmarks(
                     mode, conn=conn,
                     keyword=cm_videos.video_search_keyword(inp),
                     rank=rank_ctx["video_rank"], period=rank_ctx["period"],
-                    reuse_cache=reuse_cache,
+                    reuse_cache=reuse_cache, min_fetched_at=chanmama_result.fetched_at,
                 )
         _record_step(conn, run_id, "video_benchmark",
-                     "success" if video_result.source != "unavailable" else "failed",
+                     "success",  # 无匹配样本是可正常降级的业务结果
                      int((time.perf_counter() - t_vid) * 1000), 0,
                      "" if video_result.source != "unavailable" else video_result.note)
-        # 视频封面兜底：详情带回的真封面优先（可内嵌），其余套统一默认封面。
-        # 必须在 save_pull_snapshot 之前做，封面才会固化进快照供断点重试复用。
-        try:
-            _apply_video_covers(conn, video_result.videos or [])
-        except Exception:
-            pass
+        # 快照保存原始外链；展示用内嵌图只在看板阶段构造。
         # 取数成功即固化快照：后续大模型/校验失败，一键重试可零积分续跑。
         if mode == "chanmama" and pull is None and not str(chanmama_result.source).startswith("sample"):
             save_pull_snapshot(conn, run_id, mode, candidates, video_result, basic_map)
@@ -659,6 +674,7 @@ async def execute_run(
             "product_rank_label": product_label(rank_ctx["product_rank"]),
             "video_rank_label": video_label(rank_ctx["video_rank"]),
             "rank_period_label": period_label(rank_ctx["period"]),
+            "selection_period": inp.filter_sales_period or period_label(rank_ctx["period"]),
             "rank_notice": rank_ctx["notice"],
             "admission": admission,
             "reproducibility": reproducibility,
@@ -679,6 +695,9 @@ async def execute_run(
         # 主体可能在「四关兜底」被换成候选里的另一个品，且 1a 刚从
         # product_basic_info 补到备案号/主图/商品地址；此处必须重写一次，
         # 否则结果 JSON 里留下的是替换前、补图前的旧快照。
+        if original_name:
+            sel.primary.selection_reason = step_select.fallback_reason(sel.primary, original_name, failed_gates)
+        outputs["selection"].update(data_source=sel.data_source, opportunities=sel.opportunities, risks=sel.risks)
         outputs["selection"]["primary"] = product_public(sel.primary)
         outputs["selection"]["backups"] = [product_public(b) for b in sel.backups]
         # 方法只往后传"手法"，不把样本视频的商品事实带给下游步骤。
@@ -710,10 +729,11 @@ async def execute_run(
         all_products = [sel.primary, *sel.backups]
 
         # 2 选品分析
+        analyze_payload = step_analyze.analysis_payload(outputs["selection"])
         text, _, _ = await _step(
-            "analyze", step_analyze.analyze(inp, sel.raw_text, cfg, chat_fn)
+            "analyze", step_analyze.analyze(inp, analyze_payload, cfg, chat_fn)
         )
-        outputs["selection_report"] = text
+        outputs["selection_report"] = step_select.selection_report(text, sel, changed=bool(original_name))
 
         # 3 爆款拆解
         text, _, _ = await _step(
@@ -772,14 +792,16 @@ async def execute_run(
             _record_step(conn, run_id, "templates", "failed",
                          int((time.perf_counter() - t0) * 1000), 0, str(exc))
             raise
+        from app.board.parse import jianying_only, normalize_template_materials
+
         for key, (text, _, _) in tpl.items():
-            outputs[key] = text
+            outputs[key] = normalize_template_materials(jianying_only(text))
 
         # 8 拍摄执行单：按三套骨架的最大公约数一次拍齐
         skeleton = (
             "\n【三套剪辑骨架素材需求（后端真值，先于拍摄单生成）】\n"
             + "\n\n".join(
-                f"===== {k} =====\n" + (outputs.get(k) or "")[:1200]
+                f"===== 模板 {k[-1]} =====\n" + (outputs.get(k) or "")[:1200]
                 for k in ("edit_list_A", "edit_list_B", "edit_list_C")
             )
             + "\n拍摄清单必须覆盖三套骨架的素材需求，并标注每个素材服务哪套模板。"
@@ -891,11 +913,11 @@ async def execute_run(
             "数据更新为 T+1，当日数据不可用；近 7 天为最近一个完整自然周，近 30 天结束日期为昨日。",
             "榜单口径与视频详情口径分别记录，不得混用；所有引用均标注查询时间。",
             "销量、销售额为平台区间值，带 + 为截断上限标识；禁止加减乘除、求和、取平均，只做定性对比并原样展示。",
-            "本次商品来源：" + (chanmama_result.note or "样例数据"),
+            "本次商品来源：" + sel.data_source,
             "本次视频来源：" + video_result.note,
             "",
             "## 十一、交付清单与效果回流（SOP ⑦，发布后回填）",
-            "交付清单：三套成片 / 时间码表 / .srt 字幕 / 字体包 / BGM 授权说明 / 剪映与 PR 工程文件 / 拍摄原片 / 替换记录表 / 商家核实清单（如有阻断项）。",
+            "交付清单：三套成片 / 时间码表 / .srt 字幕 / 字体包 / BGM 授权说明 / 剪映工程文件 / 拍摄原片 / 替换记录表 / 商家核实清单（如有阻断项）。",
             "效果回流：分别记录 A/B/C 三套模板的播放、互动、转化；2 个核心转化帧的点击与停留；评论区新增疑问；合规审核是否通过。",
             "回流用途：判定该品类更有效模板、优化转化帧位置与角标、更新决策障碍清单、更新五类词规则表。",
             outputs["script_variants"],
@@ -915,6 +937,12 @@ async def execute_run(
             outputs["final_deliverable"] = outputs["final_deliverable"].replace(
                 _old_summary, extras["surfaces"]["summary"]
             )
+
+        outputs["final_deliverable"] = compliance_sanitize.display_wording_names(
+            step_select.normalize_price_guidance(outputs["final_deliverable"])
+        )
+        # 终检只读最终脚本，避免把净化前的命中记录当作残留。
+        outputs["_compliance_remaining_hits"], _ = step_compliance.regex_screen(outputs["script_final"], patterns)
 
         # --- 校验门禁
         allowed_prices = {p.price for p in all_products}
@@ -956,7 +984,14 @@ async def execute_run(
         try:
             from app.board.render import render_board
 
-            board = render_board(result, sel)
+            # 只在展示副本里内嵌图片；缓存复用不追拉任何外链。
+            display_sel = replace(sel, primary=replace(sel.primary), backups=[replace(p) for p in sel.backups])
+            display_videos = [dict(v) for v in video_result.videos]
+            if allow_live:
+                for product in [display_sel.primary, *display_sel.backups]:
+                    _maybe_embed_image(conn, product)
+                _apply_video_covers(conn, display_videos)
+            board = render_board({**result, "extras": {**extras, "video_benchmarks": display_videos}}, display_sel)
             result["dashboard_html"] = board["dashboard_html"]
             result["guide_tip"] = board["guide_tip"] + "｜选品决策：" + decision.notice
         except Exception as exc:

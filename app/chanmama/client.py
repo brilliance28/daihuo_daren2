@@ -58,7 +58,7 @@ from app.workflow.inputs import (
     normalize_category,
     normalize_target_categories,
 )
-from app.workflow.products import Product, parse_candidates
+from app.workflow.products import PRICE_GUIDANCE, Product, parse_candidates, pick_product_image
 from app.workflow.rules import interval_lower
 from app import observability
 
@@ -476,15 +476,12 @@ def _read_any_cache(conn: sqlite3.Connection, key: str, video: bool = False,
     exact = row is not None
     if row is None:
         if video:
-            sql = ("SELECT cache_key, payload_json, fetched_at, expires_at FROM chanmama_cache"
-                   " WHERE cache_key LIKE ? ORDER BY fetched_at DESC LIMIT 1")
-            args = ("vmethod_%",)
-            r = conn.execute(sql, args).fetchone()
+            return None  # 视频没有可证明条件等价的跨键回退
         else:
             sql = ("SELECT cache_key, payload_json, fetched_at, expires_at FROM chanmama_cache"
-                   " WHERE cache_key NOT LIKE ? AND cache_key NOT LIKE ? AND cache_key NOT LIKE ?"
+                   " WHERE cache_key NOT LIKE ? AND cache_key NOT LIKE ? AND cache_key NOT LIKE ? AND cache_key NOT LIKE ?"
                    " ORDER BY fetched_at DESC LIMIT 5")
-            args = ("vmethod_%", "basic_%", "flex_%")
+            args = ("vmethod_%", "basic_%", "flex_%", "v21_same_%")
             rows = conn.execute(sql, args).fetchall()
             r = None
             if rows:
@@ -963,7 +960,7 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
         "title": str(raw.get("商品的标题") or "").strip(),
         "brand": str(raw.get("所属品牌名称") or "").strip() or brand,
         "price": "",  # 接口未返回到手价，严禁推断
-        "price_status": "缺失：蝉妈妈接口未返回到手价，需人工核对后补录",
+        "price_status": PRICE_GUIDANCE,
         "commission_rate": cmm_rate,
         "commission_rate_status": (source_note or "已核实：蝉选佣金率") if cmm_rate else "待核实：无可用佣金率",
         "chanxuan_commission_rate": (
@@ -997,6 +994,7 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
         "author_channel_sales_7d": str(raw.get("周期内的视频销售额") or "暂无"),
         "channel": "未标注（达人号口径需人工核对）",
         "main_efficacy": "、".join(tags),
+        "main_image": pick_product_image(raw),
         "product_link": str(raw.get("抖音商品地址") or ""),
         "data_source": "蝉妈妈官方 API 实时响应",
         "is_live": True,
@@ -1771,9 +1769,7 @@ def fetch_basic_info(promotion_id: str, conn: sqlite3.Connection,
                         return x.strip()
         return ""
 
-    image = _first_url(info, ("商品主图", "主图", "商品图片", "商品封面", "封面", "图片"))
-    if not image:
-        image = _first_url(data, ("商品主图", "主图", "商品图片"))
+    image = pick_product_image(info) or pick_product_image(data)
     link = _first_url(info, ("抖音商品地址", "商品链接", "商品地址", "详情页地址", "链接"))
     if not link:
         link = _first_url(data, ("抖音商品地址", "商品链接", "商品地址"))
