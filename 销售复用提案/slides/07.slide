@@ -1,0 +1,39 @@
+<Slide style={{ width: 1280, height: 720, background: '#F8F5F0', padding: 60, flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#102224', fontWeight: 'bold' }}>从分镜到成片清单，时长按秒锁死</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D9CFC2', marginTop: 16 }} />
+  <Text style={{ fontSize: 18, color: '#6C7C7C', marginTop: 22 }}>项目常量锁定 58 秒五段，校验器拦截错段、缺段与「约 45 秒」这类模糊表述。</Text>
+  <Box style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 0, marginTop: 34 }}>
+    {[
+      { s: '0–3s', n: '开场钩子', w: 96 },
+      { s: '3–15s', n: '痛点共鸣', w: 232 },
+      { s: '15–35s', n: '卖点演示', w: 388 },
+      { s: '35–50s', n: '信任背书', w: 288 },
+      { s: '50–58s', n: '行动收口', w: 152 },
+    ].map((v, i) => (
+      <Box key={i} style={{ width: v.w, borderTop: i === 2 ? '5px solid #F26A4B' : '5px solid #D9CFC2', paddingTop: 12, paddingRight: 10 }}>
+        <Text style={{ fontSize: 17, color: i === 2 ? '#F26A4B' : '#102224', fontWeight: 'bold' }}>{v.s}</Text>
+        <Text style={{ fontSize: 16, color: '#6C7C7C', marginTop: 4 }}>{v.n}</Text>
+      </Box>
+    ))}
+  </Box>
+  <Box style={{ width: 1156, height: 1, background: '#D9CFC2', marginTop: 0 }} />
+  <Text style={{ fontSize: 18, color: '#102224', fontWeight: 'bold', marginTop: 36 }}>拍摄清单：P0 刚性镜头不可省略</Text>
+  <Text style={{ fontSize: 16, color: '#6C7C7C', lineHeight: 1.5, marginTop: 8 }}>拍摄要点 + 分镜 + 道具清单一次给出；P0 镜头缺失即判定不通过，拍摄现场照单执行。</Text>
+  <Text style={{ fontSize: 18, color: '#102224', fontWeight: 'bold', marginTop: 26 }}>三套剪辑方案</Text>
+  <Box style={{ flexDirection: 'row', gap: 24, marginTop: 12 }}>
+    {[
+      { t: '快节奏版', d: '强钩子 + 快切，适合冷启动' },
+      { t: '讲解版', d: '保留完整演示，适合高客单' },
+      { t: '口碑版', d: '体感描述为主，适合复投' },
+    ].map((v, i) => (
+      <Box key={i} style={{ flex: 1, padding: 16, background: '#FFFFFF' }}>
+        <Text style={{ fontSize: 20, color: '#F26A4B', fontWeight: 'bold' }}>{v.t}</Text>
+        <Text style={{ fontSize: 16, color: '#1D2B2C', lineHeight: 1.5, marginTop: 6 }}>{v.d}</Text>
+      </Box>
+    ))}
+  </Box>
+  <Box style={{ marginTop: 'auto', flexDirection: 'row', justifyContent: 'space-between' }}>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>美妆带货智能体工作台 · 同行复用方案</Text>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>07 / 11</Text>
+  </Box>
+</Slide>

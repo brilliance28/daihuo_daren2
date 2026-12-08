@@ -1,0 +1,132 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>后台管理 · 美妆带货智能体工作台</title><link rel="stylesheet" href="/static/styles.css"></head><body>
+<header><h1>后台管理 <b>· 美妆带货工作台</b></h1><span class="sp"></span>
+<button class="btn ghost small" onclick="location.href='/'">返回工作台</button>
+<button class="btn ghost small" id="logoutBtn">退出登录</button></header>
+<main>
+<div id="needLogin" class="card login" style="display:none"><h2>请先登录</h2><p class="muted">后台管理仅管理员可用，请先在<a href="/">工作台</a>登录管理员账号。</p></div>
+<div id="adminBody" style="display:none">
+  <div class="tabs" id="adminTabs">
+    <button data-tab="llm" class="on">模型配置</button>
+    <button data-tab="words">违禁词库</button>
+    <button data-tab="data">数据源</button>
+    <button data-tab="users">账号</button>
+    <button data-tab="audit">审计日志</button>
+  </div>
+  <div id="tab-llm" class="card">
+    <h2>模型配置</h2>
+    <p class="muted">API Key 只由管理员在此录入，加密存储、掩码显示；分发包与代码里不含真实 Key。<b>天翼 AI（星辰）请直接选同名供应商</b>，地址和模型名会自动填好；豆包（火山方舟）的 model 字段须填推理接入点 Endpoint ID（ep- 开头），不是模型名。</p>
+    <div id="llmList"></div>
+    <h3 id="llmFormTitle">新增配置</h3>
+    <label>名称</label><input id="llmLabel" placeholder="例：星河-Xing4.1">
+    <label>供应商</label><select id="llmProvider"><option value="teleai">天翼 AI（星辰）</option><option value="doubao">豆包（火山方舟）</option><option value="deepseek">DeepSeek</option><option value="openai">OpenAI 兼容</option><option value="mock">Mock（测试替身，不联网）</option></select>
+    <label>Base URL（选供应商会自动填入，可改）</label><input id="llmBaseUrl" placeholder="例：https://api-maas.teleai.com.cn/v1">
+    <label>Model / Endpoint ID（选供应商会自动填入，可改）</label><input id="llmModel" placeholder="例：Xing4.1-Preview">
+    <label>API Key（留空 = 不填 / 编辑时不改）</label><input id="llmKey" type="password" autocomplete="off">
+    <div style="margin-top:10px" class="row"><button class="btn" id="llmAddBtn">新增配置</button><button class="btn ghost small" id="llmCancelBtn" style="display:none">取消编辑</button></div>
+    <div id="llmMsg"></div>
+  </div>
+  <div id="tab-words" class="card" style="display:none">
+    <h2>违禁词库</h2>
+    <p class="muted">词条按正则匹配（与 Coze 初筛节点同款逻辑）。新增后即刻生效于下一轮运行。</p>
+    <div id="wordsList"></div>
+    <h3>新增词条</h3>
+    <label>词条（支持正则，如 最[好强快]）</label><input id="wordText" placeholder="例：祛痘">
+    <label>分类</label><input id="wordCat" value="医疗功效">
+    <label>替换建议</label><input id="wordRepl" placeholder="例：改善痘痘肌状态">
+    <div style="margin-top:10px"><button class="btn" id="wordAddBtn">新增词条</button></div>
+    <div id="wordMsg"></div>
+  </div>
+  <div id="tab-data" class="card" style="display:none">
+    <h2>数据源</h2>
+    <div id="chanmamaStatus" class="muted">加载中…</div>
+    <label>数据源模式</label>
+    <select id="dataMode"><option value="sample">测试样例模式（默认）</option><option value="chanmama">蝉妈妈实时接口模式</option><option value="replay">本地缓存回放（真实历史数据，不计积分）</option></select>
+    <div style="margin-top:10px" class="row">
+      <button class="btn" id="saveModeBtn">保存模式</button>
+      <button class="btn ghost" id="refreshChanmamaBtn">手动刷新实时数据</button>
+    </div>
+    <p class="muted">实时模式需先在下方录入蝉妈妈 API Key 与接口地址（加密存储）。未接通时切到实时模式，运行会明确报错，不会用假数据。</p>
+    <h3>省积分硬护栏（单轮取数封顶）</h3>
+    <p class="muted">默认取最小够用值。商品搜索固定只拉第 1 页；详情接口按积分计费，调小立省。</p>
+    <label>缓存时长（落盘 data/，重启工作台仍有效）</label>
+    <select id="cacheTtl">
+      <option value="60">60 分钟（默认）</option>
+      <option value="1440">24 小时</option>
+      <option value="10080">7 天</option>
+    </select>
+    <label>单轮视频榜样本上限</label>
+    <select id="videoLimit">
+      <option value="1">1 条（最省）</option>
+      <option value="2">2 条</option>
+      <option value="3" selected>3 条（默认）</option>
+      <option value="4">4 条</option>
+      <option value="5">5 条</option>
+      <option value="6">6 条</option>
+    </select>
+    <label>单轮视频详情上限（按积分计费）</label>
+    <select id="videoDetailLimit">
+      <option value="1">1 条（联调期最省）</option>
+      <option value="2" selected>2 条（默认）</option>
+      <option value="3">3 条</option>
+    </select>
+    <label>单轮商品基础信息补拉（1 积分/品）
+
+      <span class="muted" style="font-weight:400">主推 1 个默认最省；要看备选的备案号/好评率/主图再切 3 个</span>
+    </label>
+    <select id="basicInfoLimit">
+      <option value="1" selected>仅主推（1 积分，默认省分档）</option>
+      <option value="2">主推 + 1 备选（2 积分）</option>
+      <option value="3">主推 + 2 备选（3 积分，图文档完整）</option>
+    </select>
+    <label>未提价格时的默认价格带</label>
+    <select id="priceDefaultMode">
+      <option value="auto" selected>自动分档：彩妆 39-199 元 / 护肤 59-299 元（默认）</option>
+      <option value="none">不限价格（候选更多，积分不变）</option>
+    </select>
+    <div class="muted" style="font-size:12px">自动分档会明填进工作台价格框并可随时改；选“不限”则请求不传价格条件。</div>
+    <label>统一默认视频封面（本地图片路径或 http(s) 图片链接）
+      <span class="muted" style="font-weight:400">视频榜前 2 条会从详情接口取真实封面；第 3 条起没有封面时显示这张默认图，避免看板空白</span>
+    </label>
+    <input id="defaultVideoCover" placeholder="例如 C:\covers\default.jpg 或 https://…/cover.jpg">
+    <label>趋势与达人复现核验（默认关闭；仅主推 1 品，合计最多 2 次）</label>
+    <select id="trendAuthorCheck"><option value="0">关闭（默认，跳过并标注待人工复核）</option><option value="1">开启（余额 ≥30 分时才调用）</option></select>
+    <label>近 7 天销售额硬门槛（区间下限，元）</label>
+    <input id="minSalesAmount" type="number" min="0" step="1000" value="25000">
+    <label>低余额二次确认阈值（分）</label>
+    <input id="lowCreditThreshold" type="number" min="0" step="1" value="20">
+    <div style="margin-top:10px" class="row">
+      <button class="btn" id="saveGuardBtn">保存省积分配置</button>
+    </div>
+    <div id="guardMsg"></div>
+    <label>蝉妈妈接口地址（Base URL）</label><input id="chanmamaBaseUrl" value="https://ai-api.chanmama.com" placeholder="https://ai-api.chanmama.com">
+    <label>最低佣金（%）</label><input id="chanmamaMinCommission" value="15" type="number" min="0" max="100" step="1">
+    <label>商品准入闸</label>
+    <select id="admissionGateMode"><option value="strict">严格阻断（SOP v2.0 默认：备案/特妆证/佣金未核实不出脚本）</option><option value="warn">提示模式（只输出核实清单，不阻断）</option></select>
+    <label>蝉妈妈 API Key（加密存储，掩码显示；不填 = 保持原 Key 不变，填新值 = 覆盖旧 Key）</label><input id="chanmamaKey" type="password" autocomplete="off" placeholder="蝉妈妈 AI 个人中心的 API Key">
+    <div style="margin-top:10px" class="row">
+      <button class="btn" id="saveChanmamaUrlBtn">保存蝉妈妈接口配置</button>
+      <button class="btn ghost" id="testChanmamaBtn">连接测试</button>
+      <button class="btn ghost" id="clearChanmamaKeyBtn">清除 Key</button>
+    </div>
+    <p class="muted">Key 只保存在本机 data/ 数据库（Fernet 加密），界面只显示掩码；不允许写入代码、模板或分发包。填一次即可长期使用，重装也不会丢；需要换账号时填新 Key 保存即可覆盖。连接测试若发现输入框里有新 Key，会先保存再测；不填则测试本机已保存的 Key。连接测试调用权限接口，不消耗数据查询积分。</p>
+    <div id="dataMsg"></div>
+  </div>
+  <div id="tab-users" class="card" style="display:none">
+    <h2>账号</h2>
+    <div id="usersList"></div>
+    <h3>新增账号</h3>
+    <label>用户名</label><input id="newUserName">
+    <label>密码（至少 8 位）</label><input id="newUserPass" type="password" autocomplete="off">
+    <label>角色</label><select id="newUserRole"><option value="staff">员工</option><option value="admin">管理员</option></select>
+    <div style="margin-top:10px"><button class="btn" id="userAddBtn">新增账号</button></div>
+    <div id="userMsg"></div>
+  </div>
+  <div id="tab-audit" class="card" style="display:none">
+    <h2>审计日志</h2>
+    <div id="auditList" class="muted">加载中…</div>
+  </div>
+</div>
+</main>
+<script src="/static/admin.js"></script>
+</body></html>

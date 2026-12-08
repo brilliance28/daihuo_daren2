@@ -1,0 +1,19 @@
+<Slide style={{ width: 1280, height: 720, background: '#F8F5F0', padding: 60, flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#102224', fontWeight: 'bold' }}>内容大纲</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D9CFC2', marginTop: 16, marginBottom: 30 }} />
+  <Box style={{ flexDirection: 'column', gap: 22 }}>
+    {[
+      { no: '01', name: '行业现状', desc: '同行带货公司在选品、脚本、合规与部署上的四道坎' },
+      { no: '02', name: '解决方案', desc: '从选品到看板的全链路，本地单机闭环' },
+      { no: '03', name: '核心能力', desc: '选品分层、脚本合规、拍摄剪辑与看板导出' },
+      { no: '04', name: '实测证据', desc: '蝉妈妈真实联调与 190 项自测结果' },
+      { no: '05', name: '合作与交付', desc: '绿色包、多机复用与管理员 Key 录入' },
+    ].map((it, i) => (
+      <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 28, paddingBottom: 18, borderBottom: i < 4 ? '1px solid #D9CFC2' : 'none' }}>
+        <Text style={{ fontSize: 24, color: '#F26A4B', fontWeight: 'bold', width: 64 }}>{it.no}</Text>
+        <Text style={{ fontSize: 24, color: '#102224', fontWeight: 'bold', width: 190 }}>{it.name}</Text>
+        <Text style={{ fontSize: 16, color: '#6C7C7C', lineHeight: 1.4 }}>{it.desc}</Text>
+      </Box>
+    ))}
+  </Box>
+</Slide>

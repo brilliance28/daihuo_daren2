@@ -1,0 +1,21 @@
+<Slide style={{ width: 1280, height: 720, background: '#102224', padding: 60, flexDirection: 'column', justifyContent: 'space-between' }}>
+  <Box style={{ position: 'absolute', right: 60, bottom: 60, width: 260, height: 260, zIndex: 0 }}>
+    <svg width={260} height={260} viewBox='0 0 260 260'>
+      <circle cx='130' cy='130' r='124' fill='none' stroke='#D9CFC2' strokeWidth='1' opacity='0.22' />
+      <circle cx='130' cy='130' r='92' fill='none' stroke='#D9CFC2' strokeWidth='1' opacity='0.34' />
+      <circle cx='130' cy='130' r='60' fill='none' stroke='#F26A4B' strokeWidth='2' opacity='0.85' />
+      <circle cx='130' cy='130' r='28' fill='none' stroke='#D9CFC2' strokeWidth='1' opacity='0.5' />
+      <line x1='130' y1='0' x2='130' y2='260' stroke='#D9CFC2' strokeWidth='1' opacity='0.14' />
+      <line x1='0' y1='130' x2='260' y2='130' stroke='#D9CFC2' strokeWidth='1' opacity='0.14' />
+    </svg>
+  </Box>
+  <Box style={{ position: 'relative', zIndex: 1, marginTop: 70 }}>
+    <Text style={{ fontSize: 20, color: '#F26A4B', fontWeight: 'bold', letterSpacing: 2 }}>TO BE AUTOMATED · TO BE REUSED</Text>
+    <Text style={{ fontSize: 56, color: '#F8F5F0', fontWeight: 'bold', lineHeight: 1.18, marginTop: 24 }}>美妆带货智能体工作台</Text>
+    <Box style={{ width: 720, height: 1, background: '#D9CFC2', opacity: 0.45, marginTop: 24 }} />
+    <Text style={{ fontSize: 22, color: '#D9CFC2', lineHeight: 1.5, marginTop: 22 }}>给同行的可复用方案 · 脱离扣子 / 免服务器 / 绿色分发</Text>
+  </Box>
+  <Box style={{ position: 'relative', zIndex: 1, alignItems: 'flex-end' }}>
+    <Text style={{ fontSize: 18, color: '#D9CFC2' }}>2026.12</Text>
+  </Box>
+</Slide>

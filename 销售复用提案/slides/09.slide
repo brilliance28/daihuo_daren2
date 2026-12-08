@@ -1,0 +1,28 @@
+<Slide style={{ width: 1280, height: 720, background: '#102224', padding: 60, flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#F8F5F0', fontWeight: 'bold' }}>不是 PPT 里的能力，是跑通过的工程</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D9CFC2', opacity: 0.4, marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 56, marginTop: 40 }}>
+    <Box style={{ width: 520 }}>
+      <Text style={{ fontSize: 72, color: '#F26A4B', fontWeight: 'bold', lineHeight: 1.1 }}>190</Text>
+      <Text style={{ fontSize: 22, color: '#F8F5F0', fontWeight: 'bold', marginTop: 4 }}>项自测全部通过</Text>
+      <Text style={{ fontSize: 16, color: '#D9CFC2', lineHeight: 1.55, marginTop: 12 }}>六组测试覆盖骨架权限、零改价、蝉妈妈双模式、看板前端、打包跨端与真实快照端到端。</Text>
+    </Box>
+    <Box style={{ flex: 1, paddingTop: 46 }}>
+      <Text style={{ fontSize: 60, color: '#F8F5F0', fontWeight: 'bold', lineHeight: 1.1 }}>79</Text>
+      <Text style={{ fontSize: 20, color: '#D9CFC2', fontWeight: 'bold', marginTop: 4 }}>个可用模块 · 权限组 group_id=4</Text>
+      <Box style={{ width: 400, height: 1, background: '#D9CFC2', opacity: 0.4, marginTop: 26, marginBottom: 24 }} />
+      <Box style={{ flexDirection: 'row', alignItems: 'flex-end' }}>
+        <Text style={{ fontSize: 48, color: '#F26A4B', fontWeight: 'bold', lineHeight: 1.1 }}>21.8</Text>
+        <Text style={{ fontSize: 22, color: '#F26A4B', fontWeight: 'bold', paddingBottom: 6, marginLeft: 8 }}>MB</Text>
+      </Box>
+      <Text style={{ fontSize: 17, color: '#D9CFC2', marginTop: 4 }}>Windows 绿色分发包，自带运行时</Text>
+    </Box>
+  </Box>
+  <Box style={{ marginTop: 'auto', padding: 18, background: '#1A3234' }}>
+    <Text style={{ fontSize: 15, color: '#D9CFC2', lineHeight: 1.5 }}>口径：蝉妈妈权限与模块数取自 2026-12-04 联调响应；190 项为本地 Mock / 夹具自测，不联网、不耗积分；包体积为 Windows v1 分发 zip。样例快照已标注非实时，不冒充运行结果。</Text>
+  </Box>
+  <Box style={{ marginTop: 14, flexDirection: 'row', justifyContent: 'space-between' }}>
+    <Text style={{ fontSize: 14, color: '#D9CFC2' }}>美妆带货智能体工作台 · 同行复用方案</Text>
+    <Text style={{ fontSize: 14, color: '#D9CFC2' }}>09 / 11</Text>
+  </Box>
+</Slide>

@@ -1,0 +1,15 @@
+{
+  "rid": "997672fbb0e66ed21e4b0d7c316dde3a",
+  "code": 0,
+  "msg": "success",
+  "data": {
+    "data": [
+      {
+        "category_id": 176,
+        "category_name": "护肤品"
+      }
+    ],
+    "remaining_ai_score": 100,
+    "remaining_ai_score_decimal": "100.00"
+  }
+}

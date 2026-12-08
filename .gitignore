@@ -1,0 +1,78 @@
+# ============================================================
+# 美妆带货智能体工作台 · Git 忽略规则
+# 原则：源码入库，密钥/数据库/运行产物/构建产物一律不入库
+# ============================================================
+
+# ---------- 敏感凭据（绝对禁止入库） ----------
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*secret*.json
+credentials*.json
+
+# ---------- 本地数据与数据库 ----------
+# data/ 下除 samples 样例数据外，全部为运行时状态（含 .jwt.key / .fernet.key / workbench.db）
+data/*
+!data/samples/
+!data/samples/*.json
+*.db
+*.db-*
+*.db.bak*
+*.sqlite
+*.sqlite3
+*.db-journal
+*.db-wal
+*.db-shm
+
+# ---------- Python 运行环境与缓存 ----------
+__pycache__/
+*.py[cod]
+*.pyo
+*.egg-info/
+.eggs/
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# ---------- 构建/打包产物 ----------
+dist/
+build/
+*.spec
+runtime/
+outputs/
+
+# ---------- 生成的看板 / 交付物（体积大，属产物而非源码） ----------
+带货全案看板-*.html
+回放演练看板*.html
+缓存回放看板-*.html
+data/*.pdf
+data/*.html
+
+# ---------- 工具与临时文件 ----------
+.workbuddy/
+.slidep/
+*.log
+logs/
+*.tmp
+*.bak
+*.bak-*
+*.orig
+*.rej
+~$*
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# ---------- 编辑器 ----------
+.idea/
+.vscode/
+*.swp
+*.swo

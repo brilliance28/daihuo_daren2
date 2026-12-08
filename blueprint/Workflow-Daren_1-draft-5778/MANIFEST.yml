@@ -1,0 +1,11 @@
+type: Workflow
+version: 1.0.0
+main:
+    id: 7714644719469199395
+    name: Daren_1
+    desc: 美妆达人抖音电商全链路内容工作流：自动选品、选品分析、爆款拆解、脚本重写、违规词检查、拍摄提示与三套剪辑清单，面向抖音美妆带货口播视频。
+    icon: plugin_icon/workflow.png
+    version: ""
+    flowMode: 0
+    commitId: ""
+sub: []

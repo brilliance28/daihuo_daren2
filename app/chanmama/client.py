@@ -1,0 +1,1982 @@
+# -*- coding: utf-8 -*-
+"""蝉妈妈双模式客户端。
+
+模式：
+- sample：本地种子候选表（app/seeds/sample_products.json），
+  标注“测试样例数据”。不联网、不记调用日志。
+- chanmama：真实接口（待接通）。调用前检查配置（接口地址 +
+  API Key），未配置时报 NotConfiguredError；已配置时走缓存 →
+  节流 → 重试 → 调接口 → 写缓存 → 记调用日志的完整链路。
+
+缓存：SQLite chanmama_cache，TTL 默认 60 分钟（设置 chanmama_cache_ttl_min）。
+节流：同 key 单飞锁（并发只发一次请求）；两次真实请求之间最小间隔
+默认 5 秒（设置 chanmama_min_interval_s），间隔内有缓存则返回缓存。
+重试：仅网络错 / 5xx / 429 重试，最多 3 次（设置 chanmama_max_retries），
+指数退避；配置缺失、4xx 不重试。
+
+真实接口待确认清单（YAML 占位节点已知信息）：
+- 方法 GET；重试 3 次；超时 120 秒；鉴权 BEARER_AUTH（但 authOpen=false，
+  Authorization 头为空格占位——说明导出时未填真实鉴权方式）。
+- 待拿到：接口地址、路径与参数、返回字段、配额与限流说明、API Key。
+  拿到后只补 _fetch_live() 一个方法，其余链路不动。
+
+线程安全：同一个 sqlite3 连接不允许并发使用。get_candidates() 按缓存
+key 加锁，整个“读配置 → 读缓存 → 调接口 → 写缓存”都在同一把锁内；
+不同 key 的并发调用必须用不同的连接（client 不传 conn 时每次新建）。
+"""
+import calendar
+import hashlib
+import json
+import math
+import os
+import re
+import socket
+import sqlite3
+import threading
+import time
+import httpx
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation
+
+from app.db.base import connect
+from app.chanmama.rankings import product_query_options
+from app.chanmama.taxonomy import (
+    CROSS_CATEGORY_AMBIGUOUS_TERMS,
+    KNOWN_NON_BEAUTY_CATEGORY_IDS,
+    SAFE_CATEGORY_IDS,
+    SAFE_SUB_CATEGORY_IDS,
+    default_price,
+    default_price_label,
+    detect_precise,
+    match_precise,
+    search_terms,
+)
+from app.workflow.inputs import (
+    load_seed_candidates,
+    load_snapshot_candidates,
+    normalize_category,
+    normalize_target_categories,
+)
+from app.workflow.products import Product, parse_candidates
+from app.workflow.rules import interval_lower
+from app import observability
+
+DEFAULT_TTL_MIN = 60
+# 后台「缓存时长」三档：60 分钟 / 24 小时 / 7 天。默认 60 分钟；
+# 联调期管理员可临时拉长，重启工作台后缓存依然有效（落盘在 data/workbench.db）。
+TTL_PRESETS = (60, 1440, 10080)
+DEFAULT_MIN_INTERVAL_S = 5
+DEFAULT_TIMEOUT_S = 120
+DEFAULT_MAX_RETRIES = 3
+DEFAULT_BASE_URL = "https://ai-api.chanmama.com"
+DEFAULT_LOW_CREDIT_THRESHOLD = 20.0
+EXECUTE_PATH = "/v1/cmm/api/execute"
+CATEGORY_PATH = "/v1/cmm/api/execute"  # 同一网关，用 api 字段区分
+PERMISSION_PATH = "/v1/cmm/api/permission/list"
+CATEGORY_CACHE_DAYS = 7
+MAX_CANDIDATES = 12
+# Plan B 弹性池要复用首轮 page=1 的全部 50 条原始报文；
+# 只有下游交付候选仍按 12 条封顶，避免把可用降级品提前截掉。
+MAX_FLEX_CANDIDATES = 50
+# 短视频带货优先（默认 auto 与显式 video）：按视频销售额倒序，
+# 不再向商品库传 most_volume=1，避免硬剔除同时有直播/商品卡出单的真爆款。
+VIDEO_FIRST_SORT = "duration_aweme_amount"
+_VIDEO_FIRST_RANKS = frozenset({"", "auto", "video"})
+
+
+def is_video_first(rank: object) -> bool:
+    """当前取数是否属于“短视频带货优先”模式。"""
+    return str(rank or "").strip().lower() in _VIDEO_FIRST_RANKS
+
+
+def _int_setting(conn: sqlite3.Connection, key: str, default: int) -> int:
+    try:
+        return int(_setting_raw(conn, key, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _setting_raw(conn: sqlite3.Connection, key: str, default: str) -> str:
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    except Exception:
+        return default
+    return row["value"] if row else default
+
+
+def cache_ttl_minutes(conn: sqlite3.Connection, default: int = DEFAULT_TTL_MIN) -> int:
+    """缓存时长（分钟）。允许自定义正数，后台下拉给 60/1440/10080 三档。"""
+    v = _int_setting(conn, "chanmama_cache_ttl_min", default)
+    return v if v > 0 else default
+
+
+def low_credit_threshold(conn: sqlite3.Connection) -> float:
+    """低余额二次确认阈值（分），默认 20 分。"""
+    try:
+        v = float(_setting_raw(conn, "chanmama_low_credit_threshold",
+                               str(DEFAULT_LOW_CREDIT_THRESHOLD)))
+    except (TypeError, ValueError):
+        v = DEFAULT_LOW_CREDIT_THRESHOLD
+    return max(0.0, v)
+
+
+def basic_info_limit(conn: sqlite3.Connection, default: int = 1) -> int:
+    """单轮 product_basic_info 上限：1=仅主推（默认省分档）/ 3=主推+2 备选。
+
+    接口按成功查询计费（1 积分/品），所以默认只查主推；要看备选的备案号/
+    好评率/主图时再在后台切到 3 个。
+    """
+    return max(1, min(3, _int_setting(conn, "chanmama_basic_info_limit", default)))
+
+
+def price_default_mode(conn: sqlite3.Connection) -> str:
+    """未提价格时：auto=按类目分档（默认）/ none=不限价格。"""
+    return (_setting_raw(conn, "chanmama_price_default_mode", "auto") or "auto").strip()
+
+
+_KEY_PREFIX = re.compile(r"^(?:CMM_API_KEY\s*=\s*|BEARER\s+)", re.I)
+_INTERVAL = re.compile(
+    r"^\s*(\d+(?:\.\d+)?)\s*(?:[-~～到至]\s*(\d+(?:\.\d+)?))?\s*(?:元)?\s*$",
+    re.I,
+)
+
+
+def normalize_api_key(value: object) -> str:
+    """清洗误粘贴的赋值/Bearer 前缀；保存与读取共用，兼容旧密文 Key。"""
+    key = str(value or "").strip()
+    while True:
+        cleaned = _KEY_PREFIX.sub("", key, count=1).strip()
+        if cleaned == key:
+            return key
+        key = cleaned
+
+
+def _format_number(value: object) -> str:
+    """接口数值格式：整数不带 .0，非零小数去掉无意义的尾随 0。"""
+    text = "" if value is None else str(value).strip()
+    if not text:
+        return ""
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        return ""
+    if not number.is_finite():
+        return ""
+    if number == number.to_integral_value():
+        return str(int(number))
+    return format(number.normalize(), "f")
+
+
+def _normalize_interval(value: object) -> str:
+    """价格/佣金等区间统一为 最小值-最大值；可只有下限或上限。"""
+    if value is None:
+        return ""
+    if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+        lower = _format_number(value)
+        return f"{lower}-" if lower else ""
+    match = _INTERVAL.fullmatch(str(value).strip())
+    if not match:
+        return ""
+    lower = _format_number(match.group(1))
+    upper = _format_number(match.group(2)) if match.group(2) is not None else ""
+    return f"{lower}-{upper}"
+
+
+def effective_price(conn: sqlite3.Connection, category: str,
+                    raw_price: object) -> tuple[str, str]:
+    """把“用户没提价格”翻译成明确的默认价，并返回一句可展示的口径说明。
+
+    返回 (price, note)。price 为空表示后台选了“不限价格”，请求里不传 price。
+    note 为空表示用户自己填了价格，不额外解释。小数价格保留精度，整数去 .0。
+    """
+    price = _normalize_interval(raw_price)
+    if price:
+        return price, ""
+    if price_default_mode(conn) == "none":
+        return "", "未提价格：后台设为不限价格"
+    d = default_price(category)
+    return d, f"未提价格，按{default_price_label(category)}默认档（可改）"
+
+SAMPLE_NOTE = "测试样例数据：蝉妈妈官方 API 真实响应快照（非实时），实时模式每次重新拉取"
+
+
+class ChanmamaError(Exception):
+    """蝉妈妈模块错误基类。"""
+
+
+class NotConfiguredError(ChanmamaError):
+    """实时接口未接通：缺接口地址 / API Key / 接口文档。"""
+
+
+class RetryableError(ChanmamaError):
+    """可重试的调用失败（网络错 / 5xx / 429）。"""
+
+
+class CandidateFilterError(ChanmamaError):
+    """原始返回有商品、但本地清洗后 0 件：携带完整淘汰明细供透视。
+
+    这类失败不是接口错误（HTTP 200 且已扣分），必须把 rejected 计数与
+    第 1 条原始商品的真实键名/值带出来，才能 0 积分离线定位字段名错配。
+    """
+
+    def __init__(self, message: str, detail: dict | None = None):
+        super().__init__(message)
+        self.detail = detail or {}
+
+
+def _pct(value: object) -> str:
+    s = str(value or "").strip()
+    if not s:
+        return ""
+    try:
+        n = float(s)
+    except ValueError:
+        return ""
+    return f"{n:g}%" if 0 < n <= 100 else ""
+
+
+def _rate_lower(value: object) -> float | None:
+    """取佣金字段的百分率下限，兼容 '20'、'20%'、'20%~50%'、'1-5%'、'3.5'。
+
+    只接受 0<n<=100 的率；>100 视为单件佣金金额（元）而非率，返回 None，
+    避免历史已确认的「商品公开佣金=元」被误当佣金率参与门槛判断。
+    """
+    s = str(value or "").strip().replace("％", "%")
+    if not s or s in {"-", "--", "暂无", "无", "0", "0.0"}:
+        return None
+    m = re.search(r"(\d+(?:\.\d+)?)", s)
+    if not m:
+        return None
+    try:
+        n = float(m.group(1))
+    except ValueError:
+        return None
+    return n if 0 < n <= 100 else None
+
+
+# 佣金取值优先级（2026-12-07）：蝉选 → 相似高佣/最高可用佣金 → 公开佣金率。
+# 美妆爆款多数无蝉选佣金，缺该字段不再直接误杀，改按下一级可用率判断。
+_COMMISSION_SOURCES = (
+    ("蝉选佣金", ("蝉选佣金比例", "蝉选佣金率", "蝉选佣金"),
+     "已核实：蝉选佣金率"),
+    ("相似高佣", ("相似高佣", "最高可用佣金", "最高可用佣金率"),
+     "相似高佣，开拍前需申领团长高佣（以申领后实际比例为准）"),
+    ("公开佣金", ("公开佣金率", "公开佣金比例", "公开佣金"),
+     "公开佣金率，开拍前需核实实际结算比例"),
+)
+
+
+def _pick_commission(raw: dict) -> tuple[str, str, str]:
+    """返回 (采用佣金率文本, 来源类型, 来源标注)；无可用率时三项为空。
+
+    来源标注只用于看板/核实清单提示，不参与数值口径，也不改变门槛判断。
+    """
+    for source, keys, note in _COMMISSION_SOURCES:
+        for k in keys:
+            value = raw.get(k)
+            # 裸「公开佣金」仅在带 % 时视为率，避免与单件金额（元）混用
+            if k == "公开佣金" and "%" not in str(value or ""):
+                continue
+            n = _rate_lower(value)
+            if n is not None:
+                return f"{n:g}%", source, note
+    return "", "", ""
+
+
+def _positive_interval(value: object) -> bool:
+    """区间字符串是否表达“有出单”。
+
+    蝉妈妈把销售额/销量返回成 '0~250'、'1w~2.5w' 这样的区间；
+    interval_lower('0~250') == 0，但不能据此判定完全没有视频出单。
+    这里只看区间里是否存在任何 >0 的数（'0' / '-' / '暂无' 才是真 0）。
+    """
+    s = str(value or "").strip().lower().replace(",", "")
+    if not s or s in {"暂无", "-", "--", "无", "0", "0.0"}:
+        return False
+    for num, unit in re.findall(r"(\d+(?:\.\d+)?)\s*([w万k千]?)", s):
+        try:
+            n = float(num)
+        except ValueError:
+            continue
+        if unit in ("w", "万"):
+            n *= 10_000
+        elif unit in ("k", "千"):
+            n *= 1000
+        if n > 0:
+            return True
+    return False
+
+
+def _has_video_orders(raw: dict) -> bool:
+    """短视频带货优先时的轻量保底：视频销售额或视频销量 > 0 即可。
+
+    有直播/商品卡出单不算违规；纯直播、纯商品卡（视频口径全 0）才剔除。
+    主字段缺失时才看“指数”字段，避免误把显式 0 当成有出单。
+    """
+    main = (raw.get("周期内的视频销售额"), raw.get("周期内视频销量"))
+    if any(str(v or "").strip() for v in main):
+        return any(_positive_interval(v) for v in main)
+    return any(_positive_interval(raw.get(k)) for k in (
+        "周期内的视频销售额指数", "周期内视频销量指数"))
+
+
+def _subcategory_rejected(exc: Exception) -> bool:
+    """精准子类目是否被网关以 -1 拒绝（0 积分，可安全回退大类）。"""
+    code = getattr(exc, "api_code", None)
+    if code in (-1, "-1"):
+        return True
+    return bool(re.search(r"返回错误[：:]\s*-1\b", str(exc)))
+
+
+def _amount(value: object) -> str:
+    """单件佣金金额（元）。
+
+    2026-12-05 用 50 条真实搜索响应核实：`商品公开佣金`/`公开佣金` 的单位
+    是「元」（出现 134.55 这类 >100 的值；传了 mulit_commission_rate=15- 仍
+    返回 3.00/4.45 等远低于 15 的值），是单件预估佣金金额，不是佣金率。
+    严禁把它当率显示或参与 15% 门槛判断。
+    """
+    s = str(value or "").strip().rstrip("元").strip()
+    if not s:
+        return ""
+    try:
+        n = float(s)
+    except ValueError:
+        return ""
+    return f"{n:g}" if n >= 0 else ""
+
+
+# 类目接口已验证的关键词（2026-12-04 官方网关实测）：先用"护肤品"命中稳定。
+# 用户侧"美妆护肤/美妆榜单/彩妆香氛"等措辞不能直接当类目名查。
+_CATEGORY_API_KEYWORDS = {
+    "美妆护肤": "护肤品",
+    "彩妆香氛": "彩妆",
+}
+_CATEGORY_API_FALLBACKS = ["护肤品", "美妆", "彩妆", "彩妆香氛"]
+_CATEGORY_SAFE_IDS = {"护肤品": "176", "护肤": "176", "美妆": "8",
+                      "彩妆": "8", "彩妆香氛": "8"}
+
+
+def category_api_keyword(raw: object) -> str:
+    """表单类目 → 蝉妈妈 product_category_search 可用的检索词。"""
+    return _CATEGORY_API_KEYWORDS.get(normalize_category(raw), "护肤品")
+
+
+@dataclass
+class ChanmamaResult:
+    products: list[Product] = field(default_factory=list)
+    source: str = "sample"  # sample | chanmama | chanmama_cache
+    from_cache: bool = False
+    fetched_at: float = 0.0
+    note: str = SAMPLE_NOTE
+    # Plan B 专用：首轮 50 条原始报文中「未达 Plan A 但守住硬底线」的候选。
+    # 与 products 同源同次取数，本地降级筛选用，绝不二次调用接口。
+    flex_products: list[Product] = field(default_factory=list)
+
+
+def _setting(conn: sqlite3.Connection, key: str, default: str) -> str:
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    if not row:
+        return default
+    return row["value"] if isinstance(row, sqlite3.Row) else row[0]
+
+
+def get_mode(conn: sqlite3.Connection) -> str:
+    return _setting(conn, "data_source_mode", "sample") or "sample"
+
+
+def cache_key(category: str, sales_period: str, price_range: str,
+              efficacy: str, brand: str, rank: str = "", period: str = "",
+              precise: str = "") -> str:
+    # 榜单与周期必须进缓存 key：否则"销量榜"和"热推榜"会互相命中同一份缓存。
+    # 细分品类只在非空时追加，保证旧缓存 key 不变（历史回放还能命中）。
+    parts = [category, sales_period, price_range, efficacy, brand,
+             rank or "auto", period or "auto"]
+    if precise:
+        parts.append("p:" + str(precise))
+    raw = "|".join(parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+_LOCKS: dict[str, threading.Lock] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _lock_for(key: str) -> threading.Lock:
+    with _LOCKS_GUARD:
+        return _LOCKS.setdefault(key, threading.Lock())
+
+
+def _read_cache(conn: sqlite3.Connection, key: str):
+    row = conn.execute(
+        "SELECT payload_json, fetched_at, expires_at FROM chanmama_cache WHERE cache_key = ?",
+        (key,),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "payload": json.loads(row["payload_json"]),
+        "fetched_at": float(row["fetched_at"]),
+        "expires_at": float(row["expires_at"]),
+        "fresh": time.time() < float(row["expires_at"]),
+    }
+
+
+def _flex_from_cache(conn: sqlite3.Connection, key: str, brand: str = "") -> list:
+    """读 Plan B 弹性池缓存；没有就是空池，绝不联网补取。"""
+    row = _read_cache(conn, key)
+    if not row:
+        return []
+    try:
+        return parse_candidates(json.dumps(row["payload"], ensure_ascii=False), brand)
+    except Exception:
+        return []
+
+
+def _payload_group(payload) -> str:
+    """判断一批候选缓存属于彩妆还是护肤（按品类/标题投票，纯本地判断）。
+
+    回放时同一台机器上往往并存“护肤批次”和“彩妆批次”，若只按抓取时间
+    取最近一条，会出现“问彩妆却拿护肤批次、配彩妆视频”的错位。
+    """
+    from app.chanmama.taxonomy import SUBCATEGORY
+
+    if not isinstance(payload, list):
+        return ""
+    score = {"彩妆香氛": 0, "美妆护肤": 0}
+    for it in payload:
+        if not isinstance(it, dict):
+            continue
+        txt = f"{it.get('category') or ''} {it.get('title') or ''}".lower()
+        for grp, words in SUBCATEGORY.items():
+            if any(w in txt for w in words):
+                score[grp] += 1
+                break
+    if not any(score.values()):
+        return ""
+    # 彩妆/护肤打平（混合批次）时判为彩妆：这类批次通常含粉底、气垫、
+    # 眼影等高客单彩妆，是达人最常拍的品；判成护肤会让“查彩妆”错配面霜。
+    return max(score, key=score.get)
+
+
+def _read_any_cache(conn: sqlite3.Connection, key: str, video: bool = False,
+                    category_hint: str = ""):
+    """回放/复用模式取缓存：优先精确命中，miss 时退到最贴近的同类缓存。
+
+    返回 dict（含 exact 标记）或 None。过期也照用——回放的目的就是
+    “不再花钱也要跑通流程”，但必须让调用方知道这不是实时数据。
+    商品缓存必须排除 basic_<promotion_id>（单品基础信息）与 vmethod_*（视频），
+    否则会拿一份 dict 冒充候选商品列表。
+
+    `category_hint`（彩妆香氛/美妆护肤）只在 miss 时生效：在最近几条商品
+    缓存里挑品类对得上的那一条，避免“查彩妆却回放护肤批次”。
+    """
+    row = _read_cache(conn, key)
+    exact = row is not None
+    if row is None:
+        if video:
+            sql = ("SELECT cache_key, payload_json, fetched_at, expires_at FROM chanmama_cache"
+                   " WHERE cache_key LIKE ? ORDER BY fetched_at DESC LIMIT 1")
+            args = ("vmethod_%",)
+            r = conn.execute(sql, args).fetchone()
+        else:
+            sql = ("SELECT cache_key, payload_json, fetched_at, expires_at FROM chanmama_cache"
+                   " WHERE cache_key NOT LIKE ? AND cache_key NOT LIKE ? AND cache_key NOT LIKE ?"
+                   " ORDER BY fetched_at DESC LIMIT 5")
+            args = ("vmethod_%", "basic_%", "flex_%")
+            rows = conn.execute(sql, args).fetchall()
+            r = None
+            if rows:
+                r = rows[0]  # 默认最近一条
+                if category_hint:
+                    for cand in rows:  # 有类目偏好就先找品类对得上的
+                        pay = json.loads(cand["payload_json"])
+                        if _payload_group(pay) == category_hint:
+                            r = cand
+                            break
+        if not r:
+            return None
+        row = {
+            "payload": json.loads(r["payload_json"]),
+            "fetched_at": float(r["fetched_at"]),
+            "expires_at": float(r["expires_at"]),
+            "fresh": time.time() < float(r["expires_at"]),
+        }
+    row["exact"] = exact
+    return row
+
+
+def _replay_note(row: dict, extra: str = "") -> str:
+    ts = time.strftime("%m-%d %H:%M", time.localtime(row["fetched_at"]))
+    tail = "条件与本次一致" if row.get("exact") else "条件与本次不完全一致，仅供流程演练"
+    return f"本地缓存回放（真实历史数据，抓取于 {ts}，{tail}；非实时、不计积分）｜{extra}"
+
+
+def _reuse_note(row: dict, extra: str = "") -> str:
+    ts = time.strftime("%m-%d %H:%M", time.localtime(row["fetched_at"]))
+    tail = "条件与本次一致" if row.get("exact") else "条件与本次不完全一致"
+    return f"复用本地缓存（真实历史数据，抓取于 {ts}，{tail}；未联网、0 积分）｜{extra}"
+
+
+def _write_cache(conn: sqlite3.Connection, key: str, products: list[Product],
+                 ttl_min: int) -> None:
+    now = time.time()
+    # 保存完整结构化字段，缓存命中后四关判定与实时结果完全一致
+    payload = json.dumps([asdict(p) for p in products], ensure_ascii=False)
+    conn.execute(
+        "INSERT INTO chanmama_cache (cache_key, payload_json, fetched_at, expires_at)"
+        " VALUES (?, ?, ?, ?)"
+        " ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json,"
+        " fetched_at=excluded.fetched_at, expires_at=excluded.expires_at",
+        (key, payload, now, now + ttl_min * 60),
+    )
+    conn.commit()
+
+
+def _log_call(conn: sqlite3.Connection, endpoint: str, status: str,
+              duration_ms: int, error: str = "") -> None:
+    conn.execute(
+        "INSERT INTO chanmama_calls (endpoint, status, duration_ms, error)"
+        " VALUES (?, ?, ?, ?)",
+        (endpoint, status, duration_ms, error),
+    )
+    conn.commit()
+
+
+def _runtime_data_dir(conn: sqlite3.Connection | None) -> str:
+    """解析运行目录的 data 文件夹：优先取数据库连接所在目录，回退到包上级目录。"""
+    try:
+        if conn is not None:
+            row = conn.execute("PRAGMA database_list").fetchone()
+            if row and row[2]:
+                return os.path.dirname(os.path.abspath(row[2]))
+    except Exception:
+        pass
+    # 包内 app/chanmama/client.py -> parents[2] = 安装根；其下 data 即运行目录
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))), "data")
+
+
+def _dump_last_raw_search(raw_list: list, query: dict, conn=None) -> str:
+    """清洗前把原始商品列表原子落盘（脱敏、不含 Key），供 0 积分离线核对真实字段名。
+
+    任何异常都静默跳过——可观测性绝不能拖垮已经扣过积分的取数主流程。
+    返回落盘文件路径；未落盘返回空串。
+    """
+    try:
+        data_dir = _runtime_data_dir(conn)
+        os.makedirs(data_dir, exist_ok=True)
+        target = os.path.join(data_dir, "last_raw_search_products.json")
+        payload = {
+            "dumped_at": datetime.now(timezone(timedelta(hours=8))).isoformat(),
+            "api": "product_library_custom_search_product",
+            "query": observability._redact(query or {}),
+            "raw_count": len(raw_list),
+            "products": observability._redact(raw_list),
+        }
+        tmp = target + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)  # 原子覆盖，避免半截文件
+        return target
+    except Exception:
+        return ""
+
+
+_SUSPECT_FIELD_TOKENS = (
+    "佣金", "销售", "销量", "价格", "价", "额", "amount",
+    "commission", "sales", "price", "volume", "revenue",
+)
+
+
+def _zero_candidate_diagnostic(raw_list: list, rejected: dict,
+                               min_comm: float, min_sales: float,
+                               dump_path: str) -> dict:
+    """构造清洗归零透视明细：淘汰计数 + 第 1 条原始商品键名与疑似字段原值。"""
+    first = raw_list[0] if raw_list else {}
+    keys = sorted(str(k) for k in first.keys()) if isinstance(first, dict) else []
+    suspects = {}
+    if isinstance(first, dict):
+        for k, v in first.items():
+            if any(tok in str(k).lower() for tok in _SUSPECT_FIELD_TOKENS):
+                suspects[str(k)] = v
+    return {
+        "raw_count": len(raw_list),
+        "qualified_count": 0,
+        "rejected": dict(rejected),
+        "min_commission": min_comm,
+        "min_sales_amount": min_sales,
+        "first_product_keys": keys,
+        "first_product_suspect_fields": suspects,
+        "raw_dump_path": dump_path,
+    }
+
+
+def _log_api_failure(conn: sqlite3.Connection | None, api: str, query: dict,
+                     response, http_status: int | None, duration_ms: int,
+                     message: str) -> None:
+    """失败详情落调用表：真实 api + 脱敏完整入参 + 完整网关报文，不截断。"""
+    if conn is None:
+        return
+    detail = {
+        "api": api,
+        "query": observability._redact(query or {}),
+        "response": response,
+        "http_status": http_status,
+        "message": message,
+    }
+    _log_call(conn, api, "error", duration_ms,
+              json.dumps(detail, ensure_ascii=False, default=str))
+
+
+def _mark_logged(exc: Exception) -> Exception:
+    """防止重试外层再用 base URL 覆盖这条带完整报文的主记录。"""
+    exc._observability_logged = True
+    return exc
+
+
+# ---------------------------------------------------------------- 积分台账
+# 真实调用响应里带 remaining_ai_score / remaining_ai_score_decimal，
+# 解析后落 credits_log；delta = 上一次余额 - 本次余额，即该次调用实扣分数。
+_LEDGER = threading.local()
+
+
+def ledger_begin(conn: sqlite3.Connection, run_id: int, snapshot: bool = True) -> None:
+    """标记本轮 run_id，并（可选）记一条 benchmark 余额。
+
+    snapshot=False 用于断点续跑/复用缓存：此时不发起任何蝉妈妈请求。
+    """
+    _LEDGER.run_id = run_id
+    if not snapshot:
+        return
+    try:
+        snap = credit_snapshot(conn, ttl=0, force=True)
+        if snap and snap.get("total") is not None:
+            conn.execute(
+                "INSERT INTO credits_log (run_id, source, remaining_total, delta, note)"
+                " VALUES (?, 'baseline', ?, NULL, '本轮开始前余额')",
+                (run_id, float(snap["total"])),
+            )
+            conn.commit()
+    except Exception:
+        # 余额查询失败不能拖垮主流程：真实扣分仍会在每次 _post 时落账
+        pass
+
+
+def ledger_end() -> None:
+    _LEDGER.run_id = None
+
+
+def current_run_id() -> int | None:
+    return getattr(_LEDGER, "run_id", None)
+
+
+def credit_total_from_fields(score: object, decimal: object) -> float | None:
+    """同一余额的两种表示：小数全量值优先，整数仅为缺失时回退，绝不相加。"""
+    value = decimal if decimal is not None else score
+    if value is None or value == "":
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return round(number, 4)
+
+
+def credit_total_from_response(result: dict) -> float | None:
+    """从 execute 响应逐层取同一余额；缺字段返回 None（不猜、不吞零）。
+
+    各接口返回位置不统一，按 result / result.data / result.data.data 逐层找。
+    """
+    found: dict[str, object] = {}
+
+    def walk(obj, depth: int = 0) -> None:
+        if depth > 3 or not isinstance(obj, dict) or len(found) >= 2:
+            return
+        for k in ("remaining_ai_score_decimal", "remaining_ai_score"):
+            if k in obj and k not in found:
+                found[k] = obj[k]
+        for v in obj.values():
+            if isinstance(v, dict):
+                walk(v, depth + 1)
+
+    walk(result)
+    return credit_total_from_fields(
+        found.get("remaining_ai_score"), found.get("remaining_ai_score_decimal")
+    )
+
+
+def _record_credit(conn: sqlite3.Connection | None, result: dict, api: str,
+                   run_id: int | None = None) -> dict | None:
+    """解析余额并落台账；返回 {remaining_total, delta}（解析不到返回 None）。"""
+    total = credit_total_from_response(result)
+    if total is None:
+        return None
+    # 实时余额同步给状态条，省掉一次权限接口调用
+    _CREDIT_CACHE.update(ts=time.time(), data={
+        "score": None, "decimal": None, "total": total,
+    })
+    if conn is None:
+        return {"remaining_total": total, "delta": None}
+    prev_total = None
+    try:
+        row = conn.execute(
+            "SELECT remaining_total FROM credits_log WHERE remaining_total IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        if row:
+            prev_total = float(row["remaining_total"])
+        delta = None
+        if prev_total is not None and total <= prev_total + 1e-6:
+            delta = round(prev_total - total, 4)
+        conn.execute(
+            "INSERT INTO credits_log (run_id, source, remaining_total, delta, note)"
+            " VALUES (?, ?, ?, ?, '')",
+            (run_id if run_id is not None else current_run_id(), api, total, delta),
+        )
+        conn.commit()
+        return {"remaining_total": total, "delta": delta}
+    except Exception:
+        # 老库没有 credits_log 也不影响取数
+        return {"remaining_total": total, "delta": None}
+
+
+def ledger_summary(conn: sqlite3.Connection, run_id: int) -> dict:
+    """本轮积分汇总：实耗 / 结束后余额 / 调用次数。无数据时值为 None。"""
+    try:
+        rows = conn.execute(
+            "SELECT source, remaining_total, delta FROM credits_log"
+            " WHERE run_id = ? ORDER BY id",
+            (run_id,),
+        ).fetchall()
+    except Exception:
+        rows = []
+    billed = [r for r in rows if r["source"] not in ("baseline",)]
+    deltas = [float(r["delta"]) for r in billed if r["delta"] is not None]
+    remaining_after = None
+    for r in reversed(rows):
+        if r["remaining_total"] is not None:
+            remaining_after = float(r["remaining_total"])
+            break
+    spent = round(sum(deltas), 4) if deltas else None
+    before = None
+    if remaining_after is not None and spent is not None:
+        before = round(remaining_after + spent, 4)
+    return {
+        "spent": spent,
+        "remaining_after": remaining_after,
+        "remaining_before": before,
+        "calls": len(billed),
+    }
+
+
+def last_ledger_row(conn: sqlite3.Connection) -> dict | None:
+    try:
+        row = conn.execute(
+            "SELECT run_id, source, remaining_total, delta, created_at FROM credits_log"
+            " ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    except Exception:
+        return None
+    return dict(row) if row else None
+
+
+def resolve_key(conn: sqlite3.Connection) -> tuple[str, str]:
+    """取蝉妈妈 API Key：优先管理员后台录入（加密），其次本机开发环境变量。
+
+    环境变量只用于本机联调，绝不落库、不写文件、不进分发包。
+    """
+    from app.security import decrypt_secret
+
+    row = conn.execute(
+        "SELECT * FROM api_keys WHERE provider = 'chanmama' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
+    if row and row["key_encrypted"]:
+        stored_key = normalize_api_key(decrypt_secret(row["key_encrypted"]))
+        if stored_key:
+            return stored_key, "后台加密存储"
+    env_key = normalize_api_key(os.environ.get("CMM_API_KEY"))
+    if env_key:
+        return env_key, "本机环境变量（仅开发联调，不会保存）"
+    raise NotConfiguredError(
+        "蝉妈妈实时接口未接通：API Key 未配置。请在后台「数据源」页由管理员录入（加密存储、掩码显示），"
+        "或在开发联调环境设置环境变量 CMM_API_KEY。"
+    )
+
+
+def stored_key_masked(conn: sqlite3.Connection) -> str:
+    """库里那条 chanmama Key 的掩码（供界面显示「本次用的是哪个 Key」）。
+
+    只回掩码，绝不回明文；未落库（走环境变量）时返回空串。
+    """
+    from app.security import mask_stored
+
+    try:
+        row = conn.execute(
+            "SELECT key_encrypted FROM api_keys WHERE provider = 'chanmama'"
+            " ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    except Exception:
+        return ""
+    if row and row["key_encrypted"]:
+        return mask_stored(row["key_encrypted"])
+    return ""
+
+
+def _live_config(conn: sqlite3.Connection) -> dict:
+    """读实时接口配置。密钥缺失即报错，不用样例数据冒充实时。"""
+    api_key, key_source = resolve_key(conn)
+    base_url = (_setting(conn, "chanmama_base_url", "") or DEFAULT_BASE_URL).rstrip("/")
+    return {"base_url": base_url, "api_key": api_key, "key_source": key_source}
+
+
+def _request_with_retry(sender, url: str, *, max_retries: int = DEFAULT_MAX_RETRIES,
+                        **kwargs):
+    """短连接请求统一重试 TLS EOF/连接失败；每次调用均新建连接。
+
+    sender 为 httpx.get/post，便于离线测试替换；HTTP 4xx/5xx 由调用方处理。
+    默认最多重试 3 次，退避 0.5s、1.0s、1.5s。
+    """
+    for attempt in range(max(0, max_retries) + 1):
+        try:
+            return sender(url, **kwargs)
+        except (httpx.ConnectError, httpx.RemoteProtocolError) as exc:
+            if "UNEXPECTED_EOF_WHILE_READING" not in str(exc).upper() and not isinstance(
+                    exc, httpx.ConnectError):
+                raise
+            if attempt >= max_retries:
+                raise
+            time.sleep(min(0.5 * (2 ** attempt), 1.5))
+
+
+def permission_check(conn: sqlite3.Connection | None = None) -> dict:
+    """连通性测试：GET /v1/cmm/api/permission/list?intent=...（不消耗数据查询积分）。"""
+    own = conn is None
+    conn = conn or connect()
+    try:
+        cfg = _live_config(conn)
+        resp = _request_with_retry(
+            httpx.get, cfg["base_url"] + PERMISSION_PATH,
+            params={"intent": "验证美妆商品/品类数据查询权限，用于工作台连通性测试"},
+            headers={"Authorization": "Bearer " + normalize_api_key(cfg["api_key"])},
+            timeout=30,
+            trust_env=False,
+        )
+        data = resp.json()
+        if data.get("code") != 0:
+            return {
+                "ok": False,
+                "error": f"{data.get('code')} {data.get('msg')}",
+                "key_masked": stored_key_masked(conn),
+            }
+        payload = data.get("data") or {}
+        rights = payload.get("rights") or {}
+        from app.chanmama import permissions as perm
+        snapshot = perm.refresh(conn, cfg, payload)
+        # 该接口同时返回剩余积分：只看权限不看余额，会让管理员误以为“一切正常”，
+        # 实际一取数就因积分不足失败（2026-12-05 实测踩到）。
+        score = payload.get("remaining_ai_score")
+        decimal = payload.get("remaining_ai_score_decimal")
+        total = credit_total_from_fields(score, decimal)
+        return {
+            "ok": True,
+            "group_id": payload.get("group_id"),
+            "version": payload.get("version"),
+            "module_count": snapshot.get("module_count", len(rights)),
+            "modules": sorted(list(rights.keys()))[:30],
+            "capabilities": sorted(k for k, v in (rights or {}).items() if v),
+            "permission_cached": True,
+            "key_source": cfg["key_source"],
+            "key_masked": stored_key_masked(conn),
+            "remaining_score": score,
+            "remaining_decimal": decimal,
+            "remaining_total": total,
+            "credit_ok": (total is None) or total >= 1,
+            "note": (
+                "权限检查接口不消耗数据查询积分；真实查询按接口计费。"
+                + (f"当前剩余积分约 {total} 分。" if total is not None else "")
+            ),
+        }
+    except Exception as exc:
+        return {"ok": False, "error": str(exc), "key_masked": stored_key_masked(conn)}
+    finally:
+        if own:
+            conn.close()
+
+
+_CREDIT_CACHE: dict = {"ts": 0.0, "data": None, "key_hash": ""}
+
+
+def credit_snapshot(conn: sqlite3.Connection | None = None, ttl: float = 90.0,
+                    force: bool = False) -> dict | None:
+    """查蝉妈妈账户剩余积分（权限接口不计费，可安全调用）。
+
+    90 秒内复用同一结果，避免每次点「生成内容」都额外打一次接口；
+    force=True（本轮开始记账 / 低余额拦截）时强制刷新。
+    返回 {"score", "decimal", "total"} 或 None（查不到就不阻断主流程）。
+    """
+    now = time.time()
+    try:
+        from app.chanmama.permissions import key_hash
+        digest = key_hash(resolve_key(conn)[0]) if conn is not None else ""
+    except Exception:
+        digest = ""
+    if (not force and _CREDIT_CACHE["data"] is not None
+            and _CREDIT_CACHE.get("key_hash") == digest
+            and now - _CREDIT_CACHE["ts"] < ttl):
+        return _CREDIT_CACHE["data"]
+    try:
+        info = permission_check(conn)
+    except Exception:
+        return None
+    if not info.get("ok"):
+        return None
+    data = {
+        "score": info.get("remaining_score"),
+        "decimal": info.get("remaining_decimal"),
+        "total": info.get("remaining_total"),
+    }
+    _CREDIT_CACHE.update(ts=now, data=data, key_hash=digest)
+    return data
+
+
+def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
+                      window: str, brand: str) -> dict:
+    """把一条已通过硬清洗的原始报文映射为统一候选字典。
+
+    Plan A 池与 Plan B 弹性池走同一段映射，避免两边字段口径漂移。
+    """
+    cat = raw.get("分类信息") or {}
+    tags = [str(x).strip() for x in (raw.get("商品属性标签") or []) if str(x).strip()]
+    public = str(raw.get("商品公开佣金") or "").strip()
+    cmm_rate = str(raw.get("_adopted_commission") or "").strip()
+    source_note = str(raw.get("_commission_source_note") or "").strip()
+    public_amt = _amount(public)
+    promotion_id = str(raw.get("商品 ID") or raw.get("promotion_id") or raw.get("product_id") or "")
+    product_id = str(raw.get("product_id") or raw.get("商品 ID") or raw.get("promotion_id") or "")
+    return {
+        "title": str(raw.get("商品的标题") or "").strip(),
+        "brand": str(raw.get("所属品牌名称") or "").strip() or brand,
+        "price": "",  # 接口未返回到手价，严禁推断
+        "price_status": "缺失：蝉妈妈接口未返回到手价，需人工核对后补录",
+        "commission_rate": cmm_rate,
+        "commission_rate_status": (source_note or "已核实：蝉选佣金率") if cmm_rate else "待核实：无可用佣金率",
+        "chanxuan_commission_rate": (
+            cmm_rate if raw.get("_commission_source") == "蝉选佣金" else ""
+        ),
+        "public_commission_rate": (
+            cmm_rate if raw.get("_commission_source") == "公开佣金" else ""
+        ),
+        "public_commission_amount": public_amt,
+        "open_commission": public_amt,
+        "open_commission_unit": "元" if public_amt else "",
+        "cmm_commission": cmm_rate,
+        "sales_trend": (
+            f"近{day_type}天销售额区间 {raw.get('周期内销售额', '暂无')}；"
+            f"销量区间 {raw.get('周期内销量', '暂无')}（区间近似值，带+为截断上限）"
+        ),
+        "selling_points": tags[:4],
+        "category": str(cat.get("三级分类") or cat.get("二级分类") or ""),
+        "promotion_id": promotion_id,
+        "product_id": product_id,
+        "shop_name": str(raw.get("所属店铺名称") or ""),
+        "shop_score": raw.get("店铺的体验评分"),
+        "good_rate": raw.get("好评率"),
+        "filing_no": str(raw.get("备案号（仅美妆）") or raw.get("备案号") or "").strip(),
+        "coupon_activity": str(raw.get("优惠券") or raw.get("活动机制") or "").strip(),
+        "sales_amount_7d": str(raw.get("周期内销售额") or "暂无"),
+        "sales_volume_7d": str(raw.get("周期内销量") or "暂无"),
+        "author_count_7d": raw.get("关联带货达人数"),
+        "video_count_7d": raw.get("关联带货视频数"),
+        "live_count_7d": raw.get("关联带货直播数"),
+        "author_channel_sales_7d": str(raw.get("周期内的视频销售额") or "暂无"),
+        "channel": "未标注（达人号口径需人工核对）",
+        "main_efficacy": "、".join(tags),
+        "product_link": str(raw.get("抖音商品地址") or ""),
+        "data_source": "蝉妈妈官方 API 实时响应",
+        "is_live": True,
+        "snapshot_at": fetched_at,
+        "stat_window": window,
+        "source_note": "实时模式本次真实拉取；到手价未由接口返回，显示待核对。",
+    }
+
+
+class ChanmamaClient:
+    """实时接口客户端：配置检查 + 缓存 + 节流 + 重试。
+
+    fetch_fn：测试注入点，签名 (base_url, api_key, params) -> list[dict]
+    （返回候选商品原始字典列表）。正式实现用 _fetch_live。
+    """
+
+    def __init__(self, conn: sqlite3.Connection | None = None, fetch_fn=None):
+        self._conn = conn
+        self._fetch_fn = fetch_fn
+
+    def _get_conn(self) -> sqlite3.Connection:
+        return self._conn or connect()
+
+    def get_candidates(self, *, category: str, sales_period: str,
+                       price_range: str, efficacy: str, brand: str,
+                       force_refresh: bool = False, rank: str = "",
+                       period: str = "", allow_stale: bool = False,
+                       reuse_cache: bool = False,
+                       precise: str = "", price_defaulted: bool = False,
+                       relaxed_gate: bool = False,
+                       category_id_override: str = "",
+                       cache_suffix: str = "") -> ChanmamaResult:
+        # 未提价格 → 按类目默认档（彩妆 39-199 / 护肤 59-299）或后台“不限”。
+        # 缓存 key 用“用户原文价格”（或该类目默认档），保证历史缓存仍能精确命中；
+        # 请求参数用归一化后的价格。
+        _c0 = self._conn
+        _own0 = _c0 is None
+        if _own0:
+            _c0 = connect()
+        try:
+            eff_price, price_basis = effective_price(_c0, category, price_range)
+            if not str(price_range or "").strip() and price_default_mode(_c0) != "none":
+                key_price = default_price(category)
+            else:
+                key_price = str(price_range or "").strip()
+        finally:
+            if _own0:
+                _c0.close()
+        if price_defaulted:
+            price_basis = (
+                f"未提价格，按{default_price_label(category)}默认档（可改）"
+                if eff_price else "未提价格：后台设为不限价格"
+            )
+        key = cache_key(category, sales_period, key_price, efficacy, brand,
+                        rank, period, precise)
+        if cache_suffix:
+            # Plan C 扩类目重拉与 Plan A 同一价格带，但口径不同，必须隔离缓存。
+            key = cache_key(key, "", "", "", "", cache_suffix)
+        flex_key = "flex_" + key
+        rank_note = product_query_options(rank, period)["note"]
+        if rank == "video":
+            try:
+                from app.chanmama.permissions import OFFICIAL_VIDEO_PRODUCT_RANK, capabilities
+                has_official = OFFICIAL_VIDEO_PRODUCT_RANK in capabilities(_c0)
+            except Exception:
+                has_official = False
+            rank_note = (
+                "官方视频商品榜（product_top_selling_video_product_rank_period，按周期视频销量降序）"
+                if has_official else
+                "当前 Key 未开通官方视频商品榜，已自动降级为自定义搜索（sort=duration_aweme_amount + 本地视频出单保底）；非官方榜单原值"
+            )
+        static_extra = []
+        if price_basis:
+            static_extra.append(price_basis)
+        if precise:
+            static_extra.append(f"细分品类：{precise}")
+        rank_note += ("｜" + "｜".join(static_extra)) if static_extra else ""
+        # 单飞锁包住整个读配置→读缓存→调接口→写缓存过程：
+        # 同 key 并发只发一次真实请求，且共享连接不会被并发使用。
+        with _lock_for(key):
+            conn = self._get_conn()
+            own = self._conn is None
+            try:
+                if allow_stale or reuse_cache:
+                    # 回放 / 复用缓存：不读 Key、不联网、不扣积分，只用历史缓存。
+                    # 复用缓存（后台勾选）语义更严：哪怕过期也只读上次落盘的数据，
+                    # 没有缓存就明确报错，绝不悄悄转成实时请求去花钱。
+                    cached = _read_any_cache(conn, key, video=False,
+                                             category_hint=category)
+                    if not cached:
+                        raise ChanmamaError(
+                            "本地没有可回放的缓存，也没有可复用的落盘数据。"
+                            "请先用实时模式成功取数一次（会消耗积分），"
+                            "或改用「测试样例模式」跑流程。"
+                        )
+                    note = (
+                        _reuse_note(cached, rank_note) if reuse_cache
+                        else _replay_note(cached, rank_note)
+                    )
+                    return ChanmamaResult(
+                        products=parse_candidates(
+                            json.dumps(cached["payload"], ensure_ascii=False), brand
+                        ),
+                        flex_products=_flex_from_cache(conn, flex_key, brand),
+                        source="chanmama_reuse" if reuse_cache else "chanmama_replay",
+                        from_cache=True,
+                        fetched_at=cached["fetched_at"],
+                        note=note,
+                    )
+                cfg = _live_config(conn)
+                ttl_min = cache_ttl_minutes(conn)
+                min_interval = float(
+                    _setting(conn, "chanmama_min_interval_s", str(DEFAULT_MIN_INTERVAL_S))
+                )
+                max_retries = int(
+                    _setting(conn, "chanmama_max_retries", str(DEFAULT_MAX_RETRIES))
+                )
+                timeout_s = float(
+                    _setting(conn, "chanmama_timeout_s", str(DEFAULT_TIMEOUT_S))
+                )
+                cached = _read_cache(conn, key)
+                if cached and cached["fresh"] and not force_refresh:
+                    return ChanmamaResult(
+                        products=parse_candidates(
+                            json.dumps(cached["payload"], ensure_ascii=False), brand
+                        ),
+                        flex_products=_flex_from_cache(conn, flex_key, brand),
+                        source="chanmama_cache",
+                        from_cache=True,
+                        fetched_at=cached["fetched_at"],
+                        note=f"蝉妈妈实时数据（缓存，{int((cached['expires_at'] - time.time()) // 60)} 分钟后过期）｜{rank_note}",
+                    )
+                # 节流：距上次真实请求不足最小间隔且有缓存（哪怕过期）→ 先返回缓存
+                last = conn.execute(
+                    "SELECT created_at FROM chanmama_calls WHERE status IN ('ok', 'error')"
+                    " ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                if last and not force_refresh:
+                    # created_at 由 SQLite 以 UTC 存（datetime('now')），
+                    # 必须按 UTC 解析，不能用 mktime（本地时区会算错间隔）
+                    last_ts = calendar.timegm(
+                        time.strptime(last["created_at"], "%Y-%m-%d %H:%M:%S")
+                    )
+                    gap = time.time() - last_ts
+                    if gap < min_interval and cached:
+                        return ChanmamaResult(
+                            products=parse_candidates(
+                                json.dumps(cached["payload"], ensure_ascii=False), brand
+                            ),
+                            flex_products=_flex_from_cache(conn, flex_key, brand),
+                            source="chanmama_cache",
+                            from_cache=True,
+                            fetched_at=cached["fetched_at"],
+                            note=f"蝉妈妈实时数据（节流中，距上次请求 {gap:.1f} 秒，返回缓存）｜{rank_note}",
+                        )
+                    if gap < min_interval:
+                        time.sleep(min_interval - gap)
+                fetch_params = {
+                    "category": category,
+                    "sales_period": sales_period,
+                    "price_range": eff_price,
+                    "efficacy": efficacy,
+                    "brand": brand,
+                    "rank": rank,
+                    "period": period,
+                    "precise": precise,
+                    "relaxed_gate": relaxed_gate,
+                    "category_id_override": category_id_override,
+                }
+                products = self._fetch_with_retry(
+                    conn, cfg, max_retries, timeout_s, fetch_params,
+                )
+                # 空结果严禁写缓存：一次筛选过窄/限流导致的 0 条会被缓存 60 分钟，
+                # 后续重试全部命中空缓存，形成「怎么重试都失败」的死循环。
+                flex_products = parse_candidates(
+                    json.dumps(fetch_params.get("_flex_candidates") or [], ensure_ascii=False),
+                    brand,
+                )
+                if products:
+                    _write_cache(conn, key, products, ttl_min)
+                else:
+                    conn.execute("DELETE FROM chanmama_cache WHERE cache_key = ?", (key,))
+                    conn.commit()
+                # Plan B 弹性池单独缓存：Plan A 归零时 0 积分复用，
+                # 且不会被 _read_any_cache 当成普通商品批次误命中。
+                if flex_products:
+                    _write_cache(conn, flex_key, flex_products, ttl_min)
+                else:
+                    conn.execute("DELETE FROM chanmama_cache WHERE cache_key = ?", (flex_key,))
+                    conn.commit()
+                live_extra = [x for x in (fetch_params.get("precise_note"),
+                                          fetch_params.get("category_fallback_reason")) if x]
+                stats = fetch_params.get("candidate_filter_stats") or {}
+                if stats:
+                    live_extra.append(
+                        f"客户端硬清洗：原始 {stats.get('raw_count', 0)} 条 → 达标 {stats.get('qualified_count', 0)} 条"
+                        f"（佣金剔除 {stats.get('rejected', {}).get('commission', 0)}，"
+                        f"销量剔除 {stats.get('rejected', {}).get('sales', 0)}，"
+                        f"无视频出单剔除 {stats.get('rejected', {}).get('video', 0)}）"
+                    )
+                if flex_products:
+                    live_extra.append(f"Plan B 弹性池 {len(flex_products)} 条（同次取数，0 积分复用）")
+                live_note = "｜".join(live_extra)
+                return ChanmamaResult(
+                    products=products,
+                    flex_products=flex_products,
+                    source="chanmama",
+                    from_cache=False,
+                    fetched_at=time.time(),
+                    note=("蝉妈妈实时数据（刚同步）｜" + rank_note
+                          + (("｜" + live_note) if live_note else "")),
+                )
+            finally:
+                if own:
+                    conn.close()
+
+    def _fetch_with_retry(self, conn, cfg, max_retries, timeout_s, params):
+        last_err: Exception | None = None
+        for attempt in range(max_retries + 1):
+            t0 = time.perf_counter()
+            try:
+                if self._fetch_fn is not None:
+                    raw = self._fetch_fn(cfg["base_url"], cfg["api_key"], params)
+                else:
+                    raw = self._fetch_live(cfg, params, timeout_s, conn)
+                products = parse_candidates(json.dumps(raw, ensure_ascii=False),
+                                            params["brand"])
+                _log_call(conn, cfg["base_url"], "ok",
+                          int((time.perf_counter() - t0) * 1000))
+                return products
+            except RetryableError as exc:
+                last_err = exc
+                if not getattr(exc, "_observability_logged", False):
+                    _log_call(conn, cfg["base_url"], "error",
+                              int((time.perf_counter() - t0) * 1000), str(exc))
+                if attempt < max_retries:
+                    time.sleep(2 ** attempt)
+                    continue
+                raise
+            except NotConfiguredError:
+                raise
+            except Exception as exc:
+                if not getattr(exc, "_observability_logged", False):
+                    _log_call(conn, cfg["base_url"], "error",
+                              int((time.perf_counter() - t0) * 1000), str(exc))
+                raise ChanmamaError(f"蝉妈妈接口调用失败：{exc}") from exc
+        raise ChanmamaError(f"蝉妈妈接口调用失败（已重试 {max_retries} 次）：{last_err}")
+
+    # ---------------- 蝉妈妈官方 API 真实实现 ----------------
+    def _post(self, cfg: dict, api: str, query: dict, timeout_s: float,
+              conn: sqlite3.Connection | None = None) -> dict:
+        """POST /v1/cmm/api/execute；仅网络错/5xx/429 可重试。
+
+        成功响应若带 remaining_ai_score_decimal，解析后写入积分台账，
+        「本轮实耗」= 相邻两次余额之差，不靠估算。
+        """
+        started = time.perf_counter()
+        duration_ms = lambda: int((time.perf_counter() - started) * 1000)
+        try:
+            resp = _request_with_retry(
+                httpx.post, cfg["base_url"] + EXECUTE_PATH,
+                json={"api": api, "query": query},
+                headers={
+                    "Content-Type": "application/json; charset=utf-8",
+                    "Authorization": "Bearer " + normalize_api_key(cfg["api_key"]),
+                },
+                timeout=timeout_s,
+                trust_env=False,  # 国内网关直连，避免 Clash/VPN 系统代理造成 SSL 断连
+            )
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+            message = f"网络错误：{exc}"
+            _log_api_failure(conn, api, query,
+                             {"exception": str(exc), "type": type(exc).__name__},
+                             None, duration_ms(), message)
+            raise _mark_logged(RetryableError(message)) from exc
+        if resp.status_code == 429 or resp.status_code >= 500:
+            message = f"网关 HTTP {resp.status_code}"
+            _log_api_failure(conn, api, query, {"body": resp.text},
+                             resp.status_code, duration_ms(), message)
+            raise _mark_logged(RetryableError(message))
+        try:
+            result = resp.json()
+        except ValueError as exc:
+            message = f"网关 HTTP {resp.status_code}（非 JSON 响应）"
+            _log_api_failure(conn, api, query, {"body": resp.text},
+                             resp.status_code, duration_ms(), message)
+            raise _mark_logged(ChanmamaError(message)) from exc
+        if result.get("code") != 0:
+            msg = str(result.get("msg") or "未知错误")
+            if "积分" in msg or "余额" in msg:
+                bal = credit_snapshot()
+                bal_txt = (
+                    f"（当前余额约 {bal['total']} 分）"
+                    if bal and bal.get("total") is not None else ""
+                )
+                message = (
+                    f"蝉妈妈账户积分不足{bal_txt}：{msg}。"
+                    "本轮无法继续实时取数。可选：①后台充值/升级会员后重试；"
+                    "②临时把「数据源」切回「测试样例模式」先跑通全流程；"
+                    "③降低单轮取数量（视频样本默认 3 条、只对前 2 条拉详情）再试。"
+                )
+                error_type = ChanmamaError
+            elif "权限" in msg:
+                message = (
+                    f"蝉妈妈接口权限不足：{msg}。请确认该 API 模块已开通（后台「数据源」可做权限检查），"
+                    "或把「数据源」切回「测试样例模式」。"
+                )
+                error_type = ChanmamaError
+            else:
+                message = f"蝉妈妈接口返回错误：{result.get('code')} {msg}"
+                error_type = ChanmamaError
+            _log_api_failure(conn, api, query, result, resp.status_code,
+                             duration_ms(), message)
+            err = error_type(message)
+            # 保留原始网关 code，供精准子类目 -1 的 0 积分安全回退识别
+            setattr(err, "api_code", result.get("code"))
+            raise _mark_logged(err)
+        _record_credit(conn, result, api)
+        observability.capture(api, query, result)
+        self._dump_raw(conn, api, query, result)
+        return result
+
+    def _dump_raw(self, conn: sqlite3.Connection | None, api: str,
+                  query: dict, result: dict) -> None:
+        """调试开关：settings.debug_dump_raw=1 时把原始响应落盘到 data/logs/raw/。
+
+        用于核实接口真实字段名/单位（如佣金、价格），响应体不含任何密钥，
+        请求 query 里的分页/筛选参数也一并保存供比对。失败不影响主流程。
+        """
+        try:
+            if not conn or str(_setting(conn, "debug_dump_raw", "0")) != "1":
+                return
+            from app.config import settings as _cfg
+            d = _cfg.data_dir / "logs" / "raw"
+            d.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now(timezone(timedelta(hours=8))).strftime("%Y%m%d-%H%M%S")
+            safe_api = re.sub(r"[^\w-]", "_", api)[:60]
+            payload = {"api": api, "query": query, "response": result}
+            (d / f"{ts}_{safe_api}.json").write_text(
+                json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8"
+            )
+        except Exception:
+            pass
+
+    def _category_id(self, conn, cfg: dict, keyword: str, timeout_s: float) -> str:
+        """名称→美妆安全品类 ID；缓存 7 天，黑名单/重名绝不盲用首项。"""
+        primary = category_api_keyword(keyword)
+        keywords = [primary] + [k for k in _CATEGORY_API_FALLBACKS if k != primary]
+        tried: list[str] = []
+        for kw in keywords:
+            cache_k = "chanmama_cat_" + hashlib.sha256(kw.encode()).hexdigest()[:12]
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (cache_k,)).fetchone()
+            if row:
+                try:
+                    obj = json.loads(row["value"])
+                    cached_id = str(obj["id"])
+                    if (cached_id not in KNOWN_NON_BEAUTY_CATEGORY_IDS
+                            and datetime.now(timezone.utc) - datetime.fromisoformat(obj["at"])
+                            < timedelta(days=CATEGORY_CACHE_DAYS)):
+                        return cached_id
+                except Exception:
+                    pass
+            cid = self._resolve_category_candidate(conn, cfg, kw, timeout_s)
+            if cid:
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (cache_k, json.dumps({"id": cid, "at": datetime.now(timezone.utc).isoformat()})),
+                )
+                conn.commit()
+                return cid
+            tried.append(kw)
+        raise ChanmamaError(
+            f"未查到可用品类 ID（已尝试：{'、'.join(tried)}）；"
+            "请检查蝉妈妈账号类目权限或联系管理员核对类目名称"
+        )
+
+    def _resolve_category_candidate(self, conn, cfg: dict, keyword: str,
+                                    timeout_s: float) -> str:
+        """查询一次类目并返回安全 ID；重名/黑名单统一退回已知美妆大类。"""
+        res = self._post(cfg, "product_category_search", {"keyword": keyword},
+                         timeout_s, conn)
+        data = res.get("data") or {}
+        arr = data.get("data") or []
+        candidate = str((arr[0].get("category_id") or "")) if arr else ""
+        if candidate in KNOWN_NON_BEAUTY_CATEGORY_IDS:
+            return _CATEGORY_SAFE_IDS.get(keyword, SAFE_CATEGORY_IDS["美妆护肤"])
+        return candidate or _CATEGORY_SAFE_IDS.get(keyword, "")
+
+    def _precise_category_id(self, conn, cfg: dict, word: str,
+                             timeout_s: float) -> str:
+        """细分品类 → 精确品类 ID（0 积分，接口本身不计费）。
+
+        命中就返回 ID；没命中返回空串，由调用方回退大类白名单。
+        网络/权限异常继续往上抛：那是全局问题，换关键词也没用。
+        跨类重名不请求无层级信息的类目接口，直接使用美妆安全 ID。
+        """
+        word = str(word or "").strip()
+        if word in CROSS_CATEGORY_AMBIGUOUS_TERMS:
+            match = detect_precise(word)
+            return SAFE_CATEGORY_IDS[(match.big if match else "美妆护肤")]
+        for kw in search_terms(word):
+            cache_k = "chanmama_catp_" + hashlib.sha256(kw.encode()).hexdigest()[:12]
+            row = conn.execute("SELECT value FROM settings WHERE key = ?", (cache_k,)).fetchone()
+            if row:
+                try:
+                    obj = json.loads(row["value"])
+                    cached_id = str(obj["id"])
+                    if (cached_id not in KNOWN_NON_BEAUTY_CATEGORY_IDS
+                            and datetime.now(timezone.utc)
+                            - datetime.fromisoformat(obj["at"]) < timedelta(days=CATEGORY_CACHE_DAYS)):
+                        return cached_id
+                except Exception:
+                    pass
+            try:
+                res = self._post(cfg, "product_category_search", {"keyword": kw},
+                                 timeout_s, conn)
+            except (RetryableError, NotConfiguredError):
+                raise
+            except ChanmamaError:
+                # 某个口语词不被品类接口接受时继续试下一个词，最后回退大类；
+                # 不因为一个细分词把整轮取数打断。
+                continue
+            data = res.get("data") or {}
+            arr = data.get("data") or []
+            candidate = str((arr[0].get("category_id") or "")) if arr else ""
+            match = detect_precise(word)
+            safe_id = SAFE_CATEGORY_IDS[(match.big if match else "美妆护肤")]
+            cid = safe_id if candidate in KNOWN_NON_BEAUTY_CATEGORY_IDS else candidate
+            if cid:
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?)"
+                    " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (cache_k, json.dumps(
+                        {"id": cid, "at": datetime.now(timezone.utc).isoformat()})),
+                )
+                conn.commit()
+                return cid
+        return ""
+
+    def _fetch_live(self, cfg: dict, params: dict, timeout_s: float,
+                    conn: sqlite3.Connection | None = None) -> list[dict]:
+        """蝉妈妈实时选品：细分品类（0 积分）→ 商品库筛选 → 结构化归一化。"""
+        conn = conn or self._get_conn()
+        precise = str(params.get("precise") or "").strip()
+        rank = str(params.get("rank") or "")
+        video_first = is_video_first(rank)
+        official_video = False
+        if rank == "video":
+            try:
+                from app.chanmama.permissions import OFFICIAL_VIDEO_PRODUCT_RANK, capabilities
+                official_video = OFFICIAL_VIDEO_PRODUCT_RANK in capabilities(conn, cfg.get("api_key", ""))
+            except Exception:
+                official_video = False
+
+        # 细分品类优先用已实测的精准子类目 ID（不走无层级的类目搜索接口）；
+        # 其他细分词仍走 0 积分的 product_category_search，查不到再回退一级白名单。
+        sub_id = "" if official_video else SAFE_SUB_CATEGORY_IDS.get(precise, "")
+        precise_id = sub_id or (self._precise_category_id(conn, cfg, precise, timeout_s) if precise else "")
+        if precise_id:
+            category_id = precise_id
+        else:
+            # 需求措辞（如"美妆榜单"）先收敛到官方类目关键词，不让脏值进接口
+            keyword = category_api_keyword(params.get("category"))
+            category_id = self._category_id(conn, cfg, keyword, timeout_s)
+        # Plan C 明确回退一级大类（如 8），跳过子类目检索，最多只重拉一页。
+        category_override = str(params.get("category_id_override") or "").strip()
+        if category_override:
+            category_id = category_override
+
+        price, price_note = effective_price(
+            conn, str(params.get("category") or ""), params.get("price_range")
+        )
+        params["price_note"] = price_note
+        period = str(params.get("sales_period") or "")
+        # 榜单锁定的周期优先；没锁定时沿用旧的"近7日/近30日/昨日"规则
+        rank_options = product_query_options(rank, str(params.get("period") or ""))
+        day_type = int(rank_options["day_type"] if params.get("period")
+                       else (1 if "昨" in period else (30 if "30" in period else 7)))
+        from app.workflow.selection_plan import (
+            HARD_MIN_COMMISSION as PLAN_C_MIN_COMMISSION,
+            HARD_MIN_SALES as PLAN_C_MIN_SALES,
+        )
+
+        min_comm = _setting(conn, "chanmama_min_commission", "15").strip() or "15"
+        try:
+            min_sales = float(_setting(conn, "chanmama_min_sales_amount", "25000"))
+        except (TypeError, ValueError):
+            min_sales = 25000.0
+        # Plan C 扩类目重拉：只在硬底线内清洗，佣金查参也降到 10-，
+        # 否则 13.5% 这类「低于需求但可接受」的商品会被接口直接挡掉。
+        relaxed = bool(params.get("relaxed_gate"))
+        comm_query = str(PLAN_C_MIN_COMMISSION) if relaxed else min_comm
+        comm_floor = PLAN_C_MIN_COMMISSION if relaxed else float(min_comm)
+        sales_floor = PLAN_C_MIN_SALES if relaxed else min_sales
+
+        api_name = ("product_top_selling_video_product_rank_period" if official_video
+                    else "product_library_custom_search_product")
+        fallback_id = SAFE_CATEGORY_IDS["美妆护肤"]
+
+        def _build_query(cid: str) -> dict:
+            if official_video:
+                tz8 = timezone(timedelta(hours=8))
+                end_day = datetime.now(tz8) - timedelta(days=1)
+                period_key = str(params.get("period") or "")
+                if period_key == "day":
+                    day_value = end_day.strftime("%Y-%m-%d")
+                elif period_key == "month":
+                    day_value = end_day.strftime("%Y%m")
+                else:
+                    start_day = end_day - timedelta(days=6)
+                    day_value = start_day.strftime("%Y%m%d") + "-" + end_day.strftime("%Y%m%d")
+                return {
+                    "day_type": period_key or "week",
+                    "day": day_value,
+                    "category_id": cid,
+                    "page": 1,
+                }
+            q = {
+                "multi_category_id": cid,
+                "day_type": day_type,
+                "mulit_commission_rate": _normalize_interval(comm_query),
+                "sort": rank_options["opts"]["sort"],
+                "page": 1,
+            }
+            if price:
+                q["price"] = price
+            extra = {k: v for k, v in rank_options["opts"].items() if k != "sort"}
+            if video_first:
+                # 真凶 1：不传 most_volume=1，按近7天视频销售额倒序；
+                # 「有直播+视频双驱动」的爆款不再被接口按单一销售方式硬剔除。
+                q["sort"] = VIDEO_FIRST_SORT
+                extra.pop("most_volume", None)
+            q.update(extra)
+            return q
+
+        def _request(cid: str) -> dict:
+            return self._post(cfg, api_name, _build_query(cid), timeout_s, conn)
+
+        def _extract(res: dict) -> list:
+            payload = res.get("data") or {}
+            return ((((payload.get("data") or {}).get("list"))
+                     if isinstance(payload.get("data"), dict) else None) or [])
+
+        # 精准子类目遇 -1（网关未开通，0 积分）立即回退大类，绝不卡死。
+        try:
+            res = _request(category_id)
+            raw_list = _extract(res)
+        except ChanmamaError as exc:
+            if not (sub_id and _subcategory_rejected(exc)):
+                raise
+            category_id = fallback_id
+            precise_id = ""
+            params["category_fallback_reason"] = (
+                f"细分品类「{precise}」子类目 {sub_id} 被网关拒绝（-1，0 积分），"
+                f"已自动回退美妆大类 {fallback_id}"
+            )
+            res = _request(category_id)
+            raw_list = _extract(res)
+
+        # 精准子类目返回空列表同样回退一次大类（同样不传 most_volume，按视频销售额排序）。
+        if not raw_list and sub_id:
+            category_id = fallback_id
+            precise_id = ""
+            params["category_fallback_reason"] = (
+                f"细分品类「{precise}」子类目 {sub_id} 本次返回空列表，"
+                f"已自动回退美妆大类 {fallback_id}"
+            )
+            res = _request(category_id)
+            raw_list = _extract(res)
+
+        if not raw_list:
+            raise ChanmamaError("蝉妈妈实时接口本次未返回商品（可能是权限或筛选过窄），不编造数据")
+
+        params["category_id_used"] = category_id
+        query = _build_query(category_id)
+
+        # 花积分拿回的原始报文，清洗前先原子落盘（脱敏、不含 Key）。
+        # 后续无论清洗是否归零，都能 0 积分离线核对真实字段名，杜绝盲猜。
+        dump_path = _dump_last_raw_search(raw_list, query, conn)
+        params["last_raw_dump_path"] = dump_path
+
+        # 官方搜索存在佣金穿透：必须先把 page=1 全量结果清洗完，再截断。
+        raw_count = len(raw_list)
+        cleaned = []
+        flex_raws: list[dict] = []
+        rejected = {"commission": 0, "sales": 0, "video": 0}
+        for raw in raw_list:
+            # 佣金按 蝉选 → 相似高佣/最高可用佣金 → 公开佣金率 依次取值；
+            # 缺「蝉选佣金比例」不再直接误杀（美妆爆款普遍无蝉选佣金）。
+            cmm_rate, commission_source, source_note = _pick_commission(raw)
+            if not cmm_rate:
+                rejected["commission"] += 1
+                continue
+            try:
+                rate_num = float(cmm_rate.rstrip("%"))
+            except ValueError:
+                rejected["commission"] += 1
+                continue
+            # 销售额区间下限：interval_lower 已兼容 w/万/k/千 与 ~/-/+ 区间。
+            lower = interval_lower(raw.get("周期内销售额"))
+            # 短视频带货优先的轻量保底：视频侧必须有真实出单。
+            # 不要求“视频为主”，因此同时有直播/商品卡的高销爆款照样保留；
+            # 只挡视频销售额/销量都是 0 的纯直播品。
+            video_ok = not video_first or _has_video_orders(raw)
+            # 硬底线（佣金 ≥10% / 周销售额 ≥1w / 视频有出单）以下直接淘汰；
+            # 守住底线的低佣/低销品留在弹性池，供 Plan B 0 积分复用。
+            if rate_num < PLAN_C_MIN_COMMISSION:
+                rejected["commission"] += 1
+                continue
+            if lower is None or lower < PLAN_C_MIN_SALES:
+                rejected["sales"] += 1
+                continue
+            if not video_ok:
+                rejected["video"] += 1
+                continue
+            # 内部键：把实际采用的佣金来源带到字段映射，供看板/核实清单标注。
+            raw["_adopted_commission"] = cmm_rate
+            raw["_commission_source"] = commission_source
+            raw["_commission_source_note"] = source_note
+            flex_raws.append(raw)
+            # 淘汰计数仍按 Plan A 需求门槛统计（保持诊断口径不变），
+            # 但商品本身留在弹性池供 Plan B 0 积分复用。
+            if rate_num < comm_floor:
+                rejected["commission"] += 1
+            elif lower < sales_floor:
+                rejected["sales"] += 1
+            else:
+                cleaned.append(raw)
+        params["candidate_filter_stats"] = {
+            "raw_count": raw_count,
+            "qualified_count": len(cleaned),
+            "flex_count": len(flex_raws),
+            "rejected": rejected,
+            "min_commission": float(min_comm),
+            "min_sales_amount": min_sales,
+            "relaxed_gate": relaxed,
+        }
+        if not cleaned and not (flex_raws and not relaxed):
+            # 接口已返回 N 件且已扣分，却全军覆没：这属于可诊断的业务错误，
+            # 必须带出淘汰计数与第 1 条真实键名/值，避免再次盲目扣分重试。
+            # 若有弹性池，Plan A 归零走 Plan B，不判失败。
+            diagnostic = _zero_candidate_diagnostic(
+                raw_list, rejected, float(min_comm), min_sales, dump_path)
+            params["candidate_zero_diagnostic"] = diagnostic
+            _log_call(
+                conn, "product:clean_zero", "error", 0,
+                json.dumps(diagnostic, ensure_ascii=False),
+            )
+            raise CandidateFilterError(
+                "蝉妈妈清洗后 0 件：原始 {raw_count} 件全被淘汰，"
+                "淘汰明细={rejected}；第1条原始键名={keys}；"
+                "疑似佣金/销售额/销量/价格字段原值={suspects}；"
+                "原始报文已落盘 {dump}".format(
+                    raw_count=diagnostic["raw_count"],
+                    rejected=json.dumps(rejected, ensure_ascii=False),
+                    keys=json.dumps(diagnostic["first_product_keys"], ensure_ascii=False),
+                    suspects=json.dumps(diagnostic["first_product_suspect_fields"],
+                                        ensure_ascii=False, default=str),
+                    dump=dump_path or "(未落盘)",
+                ),
+                diagnostic,
+            )
+        raw_list = cleaned
+
+        if precise:
+            kept = [r for r in raw_list if match_precise(r, precise)]
+            # 弹性池同样受细分品类约束，Plan B 不能拿相邻品类凑数。
+            flex_raws = [r for r in flex_raws if match_precise(r, precise)]
+            if kept:
+                raw_list = kept
+                params["precise_note"] = (
+                    f"细分品类：{precise}（"
+                    + ("品类 ID 精确命中" if precise_id else "标题/类目过滤命中")
+                    + "）"
+                )
+            else:
+                params["precise_note"] = (
+                    f"细分品类：{precise}（本次未命中，已回退"
+                    f"{params.get('category')}大类；候选可能含相邻品类，请人工复核）"
+                )
+
+        fetched_at = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S 北京时间")
+        end = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=1)).strftime("%Y-%m-%d")
+        start = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=7)).strftime("%Y-%m-%d")
+        window = f"近{day_type}天（T+1，统计窗口 {start} 至 {end}；区间近似值，带+为截断上限）"
+
+        def _log_id_fallback(raw: dict) -> None:
+            promotion_id = str(raw.get("商品 ID") or raw.get("promotion_id") or raw.get("product_id") or "")
+            product_id = str(raw.get("product_id") or raw.get("商品 ID") or raw.get("promotion_id") or "")
+            if promotion_id and not raw.get("promotion_id"):
+                _log_call(conn, "product:id_fallback", "ok", 0,
+                          f"promotion_id 由 {('product_id' if raw.get('product_id') else '商品 ID')} 兼容兜底")
+            if product_id and not raw.get("product_id"):
+                _log_call(conn, "product:id_fallback", "ok", 0,
+                          f"product_id 由 {('product_id' if raw.get('product_id') else '商品 ID')} 兼容兜底")
+
+        out: list[dict] = []
+        for raw in raw_list[:MAX_CANDIDATES]:
+            _log_id_fallback(raw)
+            out.append(_raw_to_candidate(raw, day_type, fetched_at, window, params.get("brand", "")))
+        # Plan B 弹性池：与首轮 50 条同源同次取数，0 积分复用。
+        params["_flex_candidates"] = (
+            [] if relaxed else [
+                _raw_to_candidate(raw, day_type, fetched_at, window, params.get("brand", ""))
+                for raw in flex_raws[:MAX_FLEX_CANDIDATES]
+            ]
+        )
+        return out
+
+
+def basic_info_cache_key(promotion_id: str) -> str:
+    return "basic_" + str(promotion_id or "").strip()
+
+
+def fetch_basic_info(promotion_id: str, conn: sqlite3.Connection,
+                     client: ChanmamaClient | None = None,
+                     post_fn=None, use_cache: bool = True,
+                     allow_live: bool = True) -> dict:
+    """拉单个商品的基础信息（备案号/好评率/优惠券/主图/商品地址等）。
+
+    这些字段不在 product_library_custom_search_product 的返回里，
+    准入闸必须单独调本接口才能拿到真值。接口失败返回空 dict，
+    调用方据此把“未核实”降级为提示而不是阻断。
+
+    计费提示：本接口每次成功查询计 1 积分，因此结果写入
+    chanmama_cache（键 basic_<promotion_id>，默认 6 小时），
+    同一商品在缓存有效期内重复分析不再重复扣分。
+
+    allow_live=False：勾选“复用本地缓存”或断点续跑时使用——只读缓存，
+    缓存没有就返回空，绝不偷偷发真实请求去扣分。
+    """
+    pid = str(promotion_id or "").strip()
+    if not pid:
+        return {}
+    key = basic_info_cache_key(pid)
+    if use_cache:
+        cached = _read_cache(conn, key)
+        if cached and cached.get("fresh") and isinstance(cached.get("payload"), dict):
+            out = dict(cached["payload"])
+            out["_from_cache"] = True
+            return out
+    if not allow_live:
+        return {}
+    c = client or ChanmamaClient(conn)
+    post = post_fn or c._post
+    cfg = _live_config(conn)
+    try:
+        if post_fn is None:
+            res = post(cfg, "product_basic_info", {"promotion_id": pid},
+                       DEFAULT_TIMEOUT_S, conn)
+        else:
+            res = post(cfg, "product_basic_info", {"promotion_id": pid}, DEFAULT_TIMEOUT_S)
+    except Exception:
+        return {}
+    data = (res.get("data") or {}).get("data") or {}
+    if not isinstance(data, dict):
+        return {}
+    info = data.get("商品") or {}
+    other = data.get("其他信息") or {}
+    chanxuan = data.get("蝉选信息") or {}
+
+    def _first_url(mapping: dict, keys) -> str:
+        """字段名各版本不统一，按候选名逐个找，只认 http(s)。"""
+        for k in keys:
+            v = mapping.get(k)
+            if isinstance(v, str) and v.strip().startswith(("http://", "https://")):
+                return v.strip()
+            if isinstance(v, (list, tuple)):
+                for x in v:
+                    if isinstance(x, str) and x.strip().startswith(("http://", "https://")):
+                        return x.strip()
+        return ""
+
+    image = _first_url(info, ("商品主图", "主图", "商品图片", "商品封面", "封面", "图片"))
+    if not image:
+        image = _first_url(data, ("商品主图", "主图", "商品图片"))
+    link = _first_url(info, ("抖音商品地址", "商品链接", "商品地址", "详情页地址", "链接"))
+    if not link:
+        link = _first_url(data, ("抖音商品地址", "商品链接", "商品地址"))
+    out = {
+        "filing_no": str(info.get("备案号（仅美妆）") or info.get("备案号") or "").strip(),
+        "good_rate": other.get("好评率"),
+        "shop_score": other.get("店铺的体验评分") or info.get("店铺的体验评分"),
+        "coupon_activity": str(data.get("商品的优惠券列表") or info.get("优惠券") or "").strip(),
+        "open_commission": _amount(info.get("公开佣金")),  # 单件佣金金额（元），不是率
+        "open_commission_unit": "元" if _amount(info.get("公开佣金")) else "",
+        "cmm_commission": _pct(chanxuan.get("蝉选佣金")),
+        "service_guarantees": list(other.get("服务保障") or []),
+        "main_image": image,
+        "product_link": link,
+    }
+    if use_cache and any(v not in (None, "", []) for v in out.values()):
+        try:
+            ttl_min = int(_setting(conn, "basic_info_cache_ttl_min", "360"))
+        except Exception:
+            ttl_min = 360
+        now = time.time()
+        conn.execute(
+            "INSERT INTO chanmama_cache (cache_key, payload_json, fetched_at, expires_at)"
+            " VALUES (?, ?, ?, ?)"
+            " ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json,"
+            " fetched_at=excluded.fetched_at, expires_at=excluded.expires_at",
+            (key, json.dumps(out, ensure_ascii=False), now, now + ttl_min * 60),
+        )
+        conn.commit()
+    return out
+
+
+def sample_candidates(reference_brand: str = "") -> ChanmamaResult:
+    """样例模式：真实接口快照候选表，明确标注非实时。"""
+    products = parse_candidates(load_snapshot_candidates(), reference_brand)
+    return ChanmamaResult(
+        products=products,
+        source="sample",
+        from_cache=False,
+        fetched_at=time.time(),
+        note=SAMPLE_NOTE,
+    )
+
+
+def resolve_plan_c(inp, conn: sqlite3.Connection | None = None, *,
+                   rank: str = "", period: str = "",
+                   reuse_cache: bool = False, allow_live: bool = True,
+                   client: ChanmamaClient | None = None) -> ChanmamaResult:
+    """Plan C：回退一级大类重拉一页（最多 +1 次取数）。
+
+    只用白名单大类 ID（美妆护肤/彩妆香氛同为 8），强制
+    sort=duration_aweme_amount；接口查参降到硬底线 10-，
+    本地仍由 selection_plan 重跑 A → B 并死守硬底线。
+    replay / 复用缓存 / 断点续跑一律只读缓存，绝不联网。
+    """
+    c = client or ChanmamaClient(conn)
+    precise_match = detect_precise(" ".join(str(x or "") for x in (
+        getattr(inp, "selection_criteria", ""),
+        getattr(inp, "sub_category", ""),
+        getattr(inp, "ranking_keyword", ""),
+    )))
+    if precise_match:
+        big = precise_match.big
+    else:
+        big = normalize_target_categories(inp.target_categories or inp.category)
+    raw_price = "" if str(getattr(inp, "price_is_default", "") or "").strip() == "1" \
+        else getattr(inp, "filter_price_range", "")
+    try:
+        result = c.get_candidates(
+            category=big,
+            sales_period=inp.filter_sales_period,
+            price_range=raw_price,
+            efficacy=inp.filter_efficacy,
+            brand="",
+            rank=rank, period=period,
+            allow_stale=not allow_live,
+            reuse_cache=reuse_cache or not allow_live,
+            precise="",  # 大类重拉：不再按细分词过滤
+            price_defaulted=not str(raw_price or "").strip(),
+            relaxed_gate=True,
+            category_id_override=SAFE_CATEGORY_IDS.get(big, "8"),
+            cache_suffix="plan_c",
+        )
+        result.note = "Plan C 扩类目重拉（一级大类 " + big + "，最多 +1 次取数）｜" + result.note
+        return result
+    except Exception as exc:
+        return ChanmamaResult(
+            products=[], source="plan_c_unavailable", from_cache=True,
+            note=f"Plan C 扩类目重拉不可用：{exc}",
+        )
+
+
+def resolve_candidates(mode: str, inp, conn: sqlite3.Connection | None = None,
+                       force_refresh: bool = False,
+                       client: ChanmamaClient | None = None,
+                       rank: str = "", period: str = "",
+                       reuse_cache: bool = False) -> ChanmamaResult:
+    """按数据源模式解析候选表（run.py 的统一入口）。
+
+    sample：优先用表单传入的候选 JSON，空时用种子文件。
+    chanmama：走实时客户端（缓存/节流/重试），未接通时抛错。
+    replay：只读本地历史缓存回放（真实数据、非实时、不扣积分）。
+    reuse_cache：仅 chanmama 模式生效；即使缓存过期也只读落盘数据，
+                 没有缓存就报错，绝不发起真实请求（0 积分）。
+    """
+    if mode in ("chanmama", "replay"):
+        replay = mode == "replay"
+        reuse = bool(reuse_cache) and not replay
+        c = client or ChanmamaClient(conn)
+        # 模型可能把“榜单/爆款”等需求词填进 target_categories，统一归一化
+        category = (
+            normalize_category(inp.category)
+            if normalize_category(inp.category) == "彩妆香氛"
+            else normalize_target_categories(inp.target_categories or inp.category)
+        )
+        explicit = str(getattr(inp, "category_explicit", "") or "").strip() == "1"
+        # 达人只说“查口红/查面膜”时，先识别细分品类：只查其所属一级类目，
+        # 并把细分词透传到品类接口，避免“查口红”拉回一堆面霜/精华。
+        precise_match = detect_precise(" ".join(str(x or "") for x in (
+            getattr(inp, "selection_criteria", ""),
+            getattr(inp, "sub_category", ""),
+            getattr(inp, "ranking_keyword", ""),
+        )))
+        precise = precise_match.word if precise_match else ""
+        if precise_match:
+            # 细分词归属明确时以它为准（“查口红”即使用户表单停在护肤也只查彩妆）
+            category = precise_match.big
+            categories = [precise_match.big]
+        else:
+            # 没指定类目（“最近什么好卖”）→ 护肤+彩妆都查，否则“好卖”被悄悄
+            # 缩成“护肤好卖”，口红/气垫永远不会出现。
+            categories = [category] if explicit else ["美妆护肤", "彩妆香氛"]
+
+        # 未提价格：按类目分档（彩妆 39-199 / 护肤 59-299），两类别各用各的；
+        # 后台设为“不限”时为空，请求里不传 price。默认值由 get_candidates
+        # 按传入类目计算，这里只负责把“默认标记”还原成空价格。
+        raw_price = "" if str(getattr(inp, "price_is_default", "") or "").strip() == "1" \
+            else getattr(inp, "filter_price_range", "")
+
+        results: list[tuple[str, ChanmamaResult]] = []
+        errors: list[Exception] = []
+        for cat in categories:
+            try:
+                results.append((cat, c.get_candidates(
+                    category=cat,
+                    sales_period=inp.filter_sales_period,
+                    price_range=raw_price,
+                    efficacy=inp.filter_efficacy,
+                    brand="",  # 实时数据不套用参考品牌，避免把别家商品写成指定品牌
+                    force_refresh=force_refresh,
+                    rank=rank, period=period,
+                    allow_stale=replay,
+                    reuse_cache=reuse,
+                    precise=precise,
+                    price_defaulted=not str(raw_price or "").strip(),
+                )))
+            except Exception as exc:  # 单类目失败不影响另一类目
+                errors.append(exc)
+
+        if not results:
+            # 保留原始异常类型（NotConfiguredError / ChanmamaError），
+            # 上层与测试都按类型区分“没配 Key”和“接口出错”
+            if errors:
+                raise errors[0]
+            raise ChanmamaError("未取到任何候选商品")
+        if len(results) == 1:
+            return results[0][1]
+
+        # 交替合并（护肤1、彩妆1、护肤2…），保证两类都有露出位，总量封顶 16 条
+        merged: list[Product] = []
+        seen: set[str] = set()
+        idx = 0
+        while len(merged) < 16 and any(idx < len(r.products) for _, r in results):
+            for _, r in results:
+                if idx < len(r.products):
+                    p = r.products[idx]
+                    key = p.promotion_id or p.full_name
+                    if key and key in seen:
+                        continue
+                    if key:
+                        seen.add(key)
+                    merged.append(p)
+                    if len(merged) >= 16:
+                        break
+            idx += 1
+        note = "未指定类目：护肤 + 彩妆各取榜单合并（%s）｜%s" % (
+            "、".join(f"{cat} {len(r.products)} 条" for cat, r in results),
+            results[0][1].note,
+        )
+        return ChanmamaResult(
+            products=merged,
+            source=results[0][1].source,
+            from_cache=all(r.from_cache for _, r in results),
+            fetched_at=max(r.fetched_at for _, r in results),
+            note=note,
+        )
+    # sample 模式
+    from app.workflow.products import parse_candidates as _parse
+
+    cands = _parse(inp.candidate_json(), inp.reference_brand)
+    if cands:
+        return ChanmamaResult(
+            products=cands, source="sample", from_cache=False,
+            fetched_at=time.time(), note=SAMPLE_NOTE,
+        )
+    return sample_candidates(inp.reference_brand)

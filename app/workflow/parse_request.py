@@ -1,0 +1,281 @@
+# -*- coding: utf-8 -*-
+"""对话提需求 → 自动提取运行参数（双入口之一）。
+
+流程：先用当前激活模型做严格 JSON 提取；模型不可用、返回非 JSON
+或提取为空时，自动降级为本地规则提取（正则 + 品牌词表），
+绝不让一次解析失败挡住用户。返回的 params 只填提取到的字段，
+其余留空由表单默认值补齐。
+"""
+import json
+import re
+
+from app.chanmama import rankings
+from app.llm import client as llm_client
+
+FIELDS = [
+    "category",
+    "category_explicit",
+    "selection_criteria",
+    "reference_brand",
+    "target_categories",
+    "filter_sales_period",
+    "filter_price_range",
+    "price_is_default",
+    "sub_category",
+    "filter_efficacy",
+    "benchmark_1",
+    "benchmark_2",
+    "benchmark_3",
+    "finished_video",
+    "product_rank",
+    "query_scope",
+    "audience_stage",
+    "video_rank",
+    "rank_period",
+]
+
+BRANDS = [
+    "珀莱雅", "欧莱雅", "兰蔻", "雅诗兰黛", "薇诺娜", "自然堂", "韩束",
+    "花西子", "完美日记", "珂拉琪", "橘朵", "卡姿兰", "美宝莲", "玉兰油",
+    "OLAY", "SK-II", "资生堂", "黛珂", "悦木之源", "科颜氏", "修丽可",
+    "理肤泉", "雅漾", "芙丽芳丝", "珂润", "适乐肤", "薇姿", "欧缇丽",
+    "娇韵诗", "倩碧", "碧欧泉", "赫莲娜", "海蓝之谜", "香奈儿", "迪奥",
+    "阿玛尼", "圣罗兰", "纪梵希", "娇兰", "祖马龙", "欧舒丹", "Fresh",
+    "馥蕾诗", "Origins", "Fancl", "城野医生", "奥尔滨", "POLA", "CPB",
+    "IPSA", "茵芙莎", "INTO YOU", "colorkey", "滋色",
+]
+
+EFFICACY_WORDS = [
+    "泛红", "修护", "保湿", "抗初老", "美白", "祛痘", "防晒", "控油",
+    "紧致", "淡斑", "舒缓", "提亮", "淡纹", "补水", "抗皱",
+]
+
+# 二级品类词 → 一级类目。达人通常只会说“口红”“气垫”，
+# 不会主动说“彩妆香氛”，没有这张表就会被一律归到护肤，选错类目。
+# 词表与取数侧共用 app/chanmama/taxonomy.py，避免两处漂移。
+from app.chanmama.taxonomy import (  # noqa: E402
+    SUBCATEGORY as SUB_CATEGORY,
+    default_price as _default_price,
+    detect_precise as _detect_precise,
+)
+
+# 价位口头语 → 价格区间。达人不会算数字，只会说“平价”“学生党”。
+PRICE_HINTS = [
+    (("平价", "学生党", "便宜", "平替", "几十块", "性价比", "平价好物"), "0-100元"),
+    (("百元内", "百元以下", "百元档", "100以内", "100块以内", "一百以内",
+      "一百块以内", "一百元内", "一百块", "百元"), "0-100元"),
+    (("中端", "一百多", "100多", "二百以内"), "100-200元"),
+    (("高端", "贵妇", "大牌"), "300-1000元"),
+]
+
+_ORDER_HINTS = ["好卖", "热销", "爆款", "卖得好", "销量高", "什么卖得好", "推荐"]
+
+
+def detect_category(text: str) -> tuple[str, list[str]]:
+    """从原文识别一级类目，并返回命中的二级品类词（用于写进选品条件）。
+
+    没命中任何品类词时返回空列表——上层据此判断“用户没指定类目”，
+    从而去查全美妆，而不是默认只查护肤。
+    """
+    t = text or ""
+    hits: dict[str, list[str]] = {}
+    for cat, words in SUB_CATEGORY.items():
+        got = [w for w in words if w in t]
+        if got:
+            hits[cat] = got
+    if not hits:
+        return ("美妆护肤", [])
+    # 命中词最多的类目优先；同分时彩妆优先（“口红”这类词很明确）
+    best = max(hits.items(), key=lambda kv: (len(kv[1]), kv[0] == "彩妆香氛"))
+    return best[0], best[1]
+
+_URL_RE = re.compile(r"https?://[^\s，,、；;]+")
+_PRICE_RE = re.compile(r"(\d+)\s*[-~到]\s*(\d+)\s*元")
+_PRICE_MAX_RE = re.compile(r"(\d+)\s*(?:元|块)?\s*(?:以内|以下)")
+_AGE_RE = re.compile(r"(\d+)\s*[-~到]\s*(\d+)\s*岁")
+
+
+def _empty() -> dict:
+    return {f: "" for f in FIELDS}
+
+
+def extract_by_rules(text: str) -> dict:
+    """本地规则提取：零模型调用，永远可用。"""
+    p = _empty()
+    t = text or ""
+    cat, subs = detect_category(t)
+    p["category"] = cat
+    p["target_categories"] = cat
+    # 细分品类词（长词优先）：既用于品类接口精确检索，也写进选品条件
+    _pm = _detect_precise(t)
+    p["sub_category"] = _pm.word if _pm else (subs[0] if subs else "")
+    # 明确说“彩妆/护肤/美妆护肤”或点了二级品类词，才算指定类目；
+    # 只说“最近什么好卖”→ 不指定，查全美妆。
+    explicit = bool(subs) or bool(p["sub_category"]) or any(
+        w in t for w in ("彩妆", "护肤", "美妆护肤")
+    )
+    p["category_explicit"] = "1" if explicit else ""
+    for b in BRANDS:
+        if b in t or b.lower() in t.lower():
+            p["reference_brand"] = b
+            break
+    m = _PRICE_RE.search(t)
+    if m:
+        p["filter_price_range"] = f"{m.group(1)}-{m.group(2)}元"
+    else:
+        m2 = _PRICE_MAX_RE.search(t)
+        if m2:
+            p["filter_price_range"] = f"0-{m2.group(1)}元"
+        else:
+            for words, rng in PRICE_HINTS:
+                if any(w in t for w in words):
+                    p["filter_price_range"] = rng
+                    break
+    m = _AGE_RE.search(t)
+    age = ""
+    if m:
+        age = f"{m.group(1)}-{m.group(2)}岁"
+    effs = [w for w in EFFICACY_WORDS if w in t]
+    eff_parts = list(effs)
+    if age:
+        eff_parts.append(age)
+    if eff_parts:
+        p["filter_efficacy"] = "、".join(eff_parts)
+    if "近7天" in t or "近7日" in t or "近一周" in t:
+        p["filter_sales_period"] = "近7日销量高增长"
+    elif "近30天" in t or "近30日" in t or "近一个月" in t:
+        p["filter_sales_period"] = "近30日销量高增长"
+    urls = _URL_RE.findall(t)
+    for i, u in enumerate(urls[:3]):
+        p[f"benchmark_{i + 1}"] = u
+    if "成品" in t and urls:
+        p["finished_video"] = urls[-1]
+    # 选品条件用大白话拼：二级品类 + 价位 + 功效，都不填时原样保留用户那句话
+    parts = []
+    if subs:
+        parts.append("、".join(subs[:3]))
+    if p["filter_price_range"]:
+        parts.append(f"价格{p['filter_price_range']}")
+    if effs:
+        parts.append("、".join(effs))
+    if age:
+        parts.append(f"适合{age}")
+    if p["filter_sales_period"]:
+        parts.append(p["filter_sales_period"].replace("销量高增长", "销量高"))
+    p["selection_criteria"] = "，".join(parts) if parts else t.strip()[:120]
+    # 没提价格且已明确类目 → 把该类目的默认档明填进价格框，并标记“默认值”。
+    # 标记的作用：用户随后改类目（如从护肤切彩妆）时，后端会按新类目重算，
+    # 不会把 59-299 错用到 39-199 的彩妆上。
+    if not p["filter_price_range"] and explicit:
+        p["filter_price_range"] = _default_price(cat)
+        p["price_is_default"] = "1"
+    # 榜单关键词锁定：即使模型把榜单名塞进选品条件，也单独抽出供接口使用
+    p["product_rank"] = rankings.detect_product_rank(t)
+    p["video_rank"] = rankings.detect_video_rank(t)
+    p["rank_period"] = rankings.detect_period(t)
+    return p
+
+
+_EXTRACT_SYSTEM = (
+    "你是美妆带货工作台的参数提取助手。只输出一个 JSON 对象，"
+    "不要 markdown 代码块、不要解释。字段（缺失填空字符串）："
+    "category（只能填 美妆护肤 或 彩妆香氛：口红/唇釉/粉底/气垫/眼影/腮红/"
+    "香水等归 彩妆香氛，面膜/精华/水乳/面霜/洁面/防晒等归 美妆护肤；"
+    "用户没提任何品类时填空字符串，不要默认填美妆护肤）、"
+    "selection_criteria、"
+    "reference_brand、target_categories（同样只能填 美妆护肤 或 彩妆香氛，"
+    "禁止填“美妆榜单”“爆款榜单”等需求措辞）、filter_sales_period、"
+    "sub_category（用户提到的细分品类词，原样填：口红/唇釉/唇泥/面霜/"
+    "防晒/眼影/粉底液等；没提细分品类就填空字符串）、"
+    "filter_price_range（如 100-200元）、filter_efficacy、"
+    "benchmark_1、benchmark_2、benchmark_3、finished_video、"
+    "product_rank、video_rank、rank_period。"
+    "product_rank 只能填：sales（抖音销量榜）、hot（抖音热推榜）、"
+    "potential（潜力爆品榜）、steady（持续好货榜）、live（直播商品榜）、"
+    "video（视频商品榜）、card（商品卡榜），没提到榜单就填空字符串。"
+    "video_rank 只能填：commerce（带货视频榜）、image（图文带货榜）、"
+    "ai（AI带货号）、hot_video（热门视频榜）、golden（黄金3秒台词榜）、"
+    "official_hot（官方热点榜）、topic（热门话题榜），没提到就填空字符串。"
+    "rank_period 只能填 day（日榜）、week（周榜）、month（月榜），没提到填空字符串。"
+    "不要把“美妆榜单”“查看榜单”等需求措辞填进类目字段。"
+    "价格、年龄、功效、销量周期只从用户原文提取，一律不要编造。"
+    "用户说得模糊（例如“最近什么口红好卖”“不知道带什么”）是正常情况："
+    "此时只填 category 和 selection_criteria（把用户原话凝练成一句品类描述），"
+    "其余字段全部留空，交给榜单数据去回答“什么好卖”。"
+    "“平价/学生党”不是数字，写进 selection_criteria，不要换算成区间。"
+)
+
+
+async def parse_request(text: str, chat_fn=None) -> dict:
+    """返回 {"params": {...}, "source": "llm"|"rules", "note": str}。"""
+    rules = extract_by_rules(text)
+    try:
+        from app.db.base import connect
+        from app.workflow.run import get_active_llm_config
+
+        conn = connect()
+        try:
+            cfg = get_active_llm_config(conn)
+        finally:
+            conn.close()
+        chat = chat_fn or llm_client.chat
+        # 参数提取是整条链路的第一步，超时过短会让偶发抖动直接降级。
+        # 低于 20s 统一抬到 30s；正常配置（如 180s）不受影响。
+        if getattr(cfg, "timeout_s", 0) and cfg.timeout_s < 20:
+            cfg.timeout_s = 30.0
+        res = await chat(
+            cfg,
+            [
+                {"role": "system", "content": _EXTRACT_SYSTEM},
+                {"role": "user", "content": f"用户需求：{text}\n请提取参数。"},
+            ],
+            max_tokens=800,
+        )
+        raw = res.text.strip()
+        if raw.startswith("```"):
+            raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S)
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError("提取结果不是 JSON 对象")
+        merged = {f: str(data.get(f) or "").strip() for f in FIELDS}
+        # 模型没填的字段用规则结果补
+        for f in FIELDS:
+            if not merged[f]:
+                merged[f] = rules[f]
+        # 类目是接口检索词，不是需求措辞：无论模型怎么填都收敛到白名单
+        from app.workflow.inputs import normalize_category, normalize_target_categories
+
+        merged["category"] = normalize_category(merged["category"])
+        merged["target_categories"] = normalize_target_categories(
+            merged["target_categories"] or merged["category"]
+        )
+        # 细分品类：模型没填就用规则结果（零成本），供取数侧精确检索
+        if not merged.get("sub_category"):
+            merged["sub_category"] = rules.get("sub_category", "")
+        if not merged.get("filter_price_range") and merged.get("category_explicit") == "1":
+            merged["filter_price_range"] = _default_price(merged["category"])
+            merged["price_is_default"] = "1"
+        if merged.get("filter_price_range") and merged.get("price_is_default") != "1":
+            merged["price_is_default"] = ""
+        # 榜单值是接口口径，不是自由文本：统一收敛到 canonical key
+        merged["product_rank"] = rankings.product_rank_key(merged["product_rank"])
+        merged["video_rank"] = rankings.video_rank_key(merged["video_rank"])
+        merged["rank_period"] = rankings.period_key(merged["rank_period"])
+        # 模型没识别出来时再用规则从原文兜底（规则零模型调用，永远可用）
+        if not merged["product_rank"]:
+            merged["product_rank"] = rules["product_rank"]
+        if not merged["video_rank"]:
+            merged["video_rank"] = rules["video_rank"]
+        if not merged["rank_period"]:
+            merged["rank_period"] = rules["rank_period"]
+        filled = sum(1 for f, v in merged.items() if v and f != "category_explicit")
+        if filled == 0:
+            raise ValueError("提取结果全空")
+        return {"params": merged, "source": "llm",
+                "note": "已用当前模型提取参数，请核对后点“生成内容”。"}
+    except Exception as exc:  # noqa: BLE001 - 任何模型问题都降级，不挡路
+        # 超时/网络类异常的 str 常为空（如 httpx.ReadTimeout），带类名才有可诊断信息。
+        detail = str(exc).strip()
+        label = type(exc).__name__ + (f"：{detail}" if detail else "")
+        return {"params": rules, "source": "rules",
+                "note": f"模型调用失败（{label}），已改用本地规则提取，请核对。"}

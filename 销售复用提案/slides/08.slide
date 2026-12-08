@@ -1,0 +1,30 @@
+<Slide style={{ width: 1280, height: 720, background: '#F8F5F0', padding: 60, flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#102224', fontWeight: 'bold' }}>三种做法，差在部署、成本与可控性</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D9CFC2', marginTop: 16 }} />
+  <Text style={{ fontSize: 16, color: '#6C7C7C', marginTop: 18 }}>对比口径：以 3–6 人内容团队、日均 1 轮完整产出为基准；积分为各平台公开计费口径的定性对照。</Text>
+  <Box style={{ marginTop: 22, width: 1160, height: 400 }}>
+    <Table
+      style={{ width: '100%', height: '100%' }}
+      defaultTextStyle={{ fontSize: 16, textAlign: 'center', color: '#1D2B2C' }}
+      defaultCellStyle={{ border: { bottom: { width: 1, color: '#D9CFC2' } } }}
+      cells={[
+        [
+          { text: '对比轴', textStyle: { bold: true, color: '#F8F5F0' }, cellStyle: { background: { color: '#102224' } } },
+          { text: '扣子托管工作流', textStyle: { bold: true, color: '#F8F5F0' }, cellStyle: { background: { color: '#102224' } } },
+          { text: '通用 AI 直出', textStyle: { bold: true, color: '#F8F5F0' }, cellStyle: { background: { color: '#102224' } } },
+          { text: '本工作台', textStyle: { bold: true, color: '#F8F5F0' }, cellStyle: { background: { color: '#F26A4B' } } },
+        ],
+        ['部署前置', '平台账号 + 云端发布', '0 台服务器', '0 台服务器 / 解压即用'],
+        ['单轮调用成本', '按平台节点计费', '按次计费、无缓存', '60 分钟缓存 + 5 秒节流'],
+        ['Key 安全', '平台侧托管', '常需明文配置', 'Fernet 加密 + 掩码显示'],
+        ['并发控制', '依赖平台并发配额', '无单飞机制', '单飞锁 + 失败重试'],
+        ['合规留痕', '需另建词库', '无逐位置记录', '5 类词 × 5 个位置记录'],
+        ['交付形态', '在线工作流', '文本片段', '单文件 HTML 看板'],
+      ]}
+    />
+  </Box>
+  <Box style={{ marginTop: 'auto', flexDirection: 'row', justifyContent: 'space-between' }}>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>美妆带货智能体工作台 · 同行复用方案</Text>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>08 / 11</Text>
+  </Box>
+</Slide>

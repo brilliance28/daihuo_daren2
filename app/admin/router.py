@@ -1,0 +1,538 @@
+# -*- coding: utf-8 -*-
+"""管理后台 API：认证、账号、模型配置、设置、违禁词库、审计日志。
+
+安全要点：
+- Key 只在入库时加密（Fernet），出库一律掩码，绝不返回明文；
+- 更新配置时 api_key 留空表示“不改”，避免前端回传掩码串覆盖真 Key；
+- 所有管理操作记 audit_log。
+"""
+import sqlite3
+import time
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+
+from app import deps
+from app.llm import client as llm_client
+from app.llm.providers import PRESETS
+from app.security import (
+    create_token,
+    decrypt_secret,
+    encrypt_secret,
+    hash_password,
+    mask_stored,
+    verify_password,
+)
+
+router = APIRouter()
+auth_router = APIRouter()
+
+
+def _audit(conn: sqlite3.Connection, user_id: int | None, action: str, detail: str = "") -> None:
+    conn.execute(
+        "INSERT INTO audit_log (user_id, action, detail) VALUES (?, ?, ?)",
+        (user_id, action, detail),
+    )
+    conn.commit()
+
+
+# ---------------------------------------------------------------- 认证
+class LoginIn(BaseModel):
+    username: str
+    password: str
+
+
+@auth_router.post("/auth/login")
+def login(body: LoginIn, conn: sqlite3.Connection = Depends(deps.get_db)):
+    row = conn.execute(
+        "SELECT id, username, password_hash, role, is_active, must_change_password"
+        " FROM users WHERE username = ?",
+        (body.username,),
+    ).fetchone()
+    if not row or not row["is_active"] or not verify_password(body.password, row["password_hash"]):
+        raise HTTPException(status_code=401, detail="用户名或密码错误")
+    conn.execute("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", (row["id"],))
+    _audit(conn, row["id"], "login", f"用户 {row['username']} 登录")
+    return {
+        "token": create_token(row["id"], row["username"], row["role"]),
+        "username": row["username"],
+        "role": row["role"],
+        "must_change_password": bool(row["must_change_password"]),
+    }
+
+
+class ChangePasswordIn(BaseModel):
+    old_password: str
+    new_password: str = Field(min_length=6, max_length=64)
+
+
+@auth_router.post("/auth/change-password")
+def change_password(
+    body: ChangePasswordIn,
+    user: dict = Depends(deps.get_current_user),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    row = conn.execute(
+        "SELECT password_hash FROM users WHERE id = ?", (user["id"],)
+    ).fetchone()
+    if not row or not verify_password(body.old_password, row["password_hash"]):
+        raise HTTPException(status_code=400, detail="原密码不正确")
+    conn.execute(
+        "UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?",
+        (hash_password(body.new_password), user["id"]),
+    )
+    _audit(conn, user["id"], "change_password", "用户修改了密码")
+    return {"ok": True}
+
+
+@auth_router.get("/auth/me")
+def me(user: dict = Depends(deps.get_current_user)):
+    return {
+        "id": user["id"],
+        "username": user["username"],
+        "role": user["role"],
+        "must_change_password": bool(user["must_change_password"]),
+    }
+
+
+# ---------------------------------------------------------------- 账号管理
+class UserCreateIn(BaseModel):
+    username: str = Field(min_length=2, max_length=32)
+    password: str = Field(min_length=6, max_length=64)
+    role: str = "staff"
+
+
+@router.get("/admin/users")
+def list_users(
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    rows = conn.execute(
+        "SELECT id, username, role, is_active, must_change_password, created_at, last_login_at"
+        " FROM users ORDER BY id"
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/admin/users")
+def create_user(
+    body: UserCreateIn,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    if body.role not in ("admin", "staff"):
+        raise HTTPException(status_code=400, detail="角色只能是 admin 或 staff")
+    try:
+        cur = conn.execute(
+            "INSERT INTO users (username, password_hash, role, must_change_password)"
+            " VALUES (?, ?, ?, 1)",
+            (body.username, hash_password(body.password), body.role),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=400, detail="用户名已存在")
+    _audit(conn, admin["id"], "create_user", f"新增账号 {body.username}（{body.role}）")
+    return {"id": cur.lastrowid, "username": body.username, "role": body.role}
+
+
+class UserPatchIn(BaseModel):
+    is_active: bool | None = None
+
+
+@router.patch("/admin/users/{user_id}")
+def patch_user(
+    user_id: int,
+    body: UserPatchIn,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    if user_id == admin["id"] and body.is_active is False:
+        raise HTTPException(status_code=400, detail="不能停用自己的账号")
+    if body.is_active is not None:
+        conn.execute(
+            "UPDATE users SET is_active = ? WHERE id = ?", (1 if body.is_active else 0, user_id)
+        )
+        conn.commit()
+        _audit(conn, admin["id"], "toggle_user", f"账号 {user_id} 启停 -> {body.is_active}")
+    return {"ok": True}
+
+
+class ResetPasswordIn(BaseModel):
+    new_password: str = Field(min_length=6, max_length=64)
+
+
+@router.post("/admin/users/{user_id}/reset-password")
+def reset_password(
+    user_id: int,
+    body: ResetPasswordIn,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    conn.execute(
+        "UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?",
+        (hash_password(body.new_password), user_id),
+    )
+    conn.commit()
+    _audit(conn, admin["id"], "reset_password", f"重置账号 {user_id} 的密码")
+    return {"ok": True, "must_change_password": True}
+
+
+# ---------------------------------------------------------------- 模型配置
+def _llm_row_public(row: sqlite3.Row) -> dict:
+    d = dict(row)
+    d["api_key_masked"] = mask_stored(row["key_encrypted"]) if row["key_encrypted"] else ""
+    d["has_key"] = bool(row["key_encrypted"])
+    d.pop("key_encrypted", None)
+    return d
+
+
+@router.get("/admin/llm-configs")
+def list_llm_configs(
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    rows = conn.execute("SELECT * FROM api_keys ORDER BY id").fetchall()
+    out = []
+    for r in rows:
+        d = _llm_row_public(r)
+        preset = PRESETS.get(r["provider"])
+        d["note"] = preset.note if preset else ""
+        out.append(d)
+    return out
+
+
+class LLMConfigIn(BaseModel):
+    label: str
+    provider: str
+    base_url: str = ""
+    model: str = ""
+    api_key: str = ""
+    is_active: bool = False
+    timeout_s: float = 180
+    max_retries: int = 2
+
+
+@router.post("/admin/llm-configs")
+def create_llm_config(
+    body: LLMConfigIn,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    # 蝉妈妈接口 Key 不走模型配置：provider='chanmama' 的行只存 Key，
+    # 永不激活为模型（见 patch_llm_config 的拦截），由 chanmama 模块专用。
+    if body.provider not in PRESETS and body.provider != "chanmama":
+        raise HTTPException(status_code=400, detail="不支持的供应商")
+    if body.provider == "chanmama":
+        body.is_active = False
+    if body.is_active:
+        conn.execute("UPDATE api_keys SET is_active = 0")
+    cur = conn.execute(
+        """INSERT INTO api_keys (label, provider, base_url, model, key_encrypted,
+               is_active, timeout_s, max_retries)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            body.label,
+            body.provider,
+            body.base_url,
+            body.model,
+            encrypt_secret(body.api_key) if body.api_key else "",
+            1 if body.is_active else 0,
+            body.timeout_s,
+            body.max_retries,
+        ),
+    )
+    conn.commit()
+    if body.provider == "chanmama" and body.api_key:
+        conn.execute("DELETE FROM settings WHERE key LIKE 'chanmama_permission_snapshot_%'")
+        conn.commit()
+    _audit(conn, admin["id"], "create_llm_config", f"新增模型配置 {body.label}（{body.provider}）")
+    return {"id": cur.lastrowid}
+
+
+class LLMConfigPatchIn(BaseModel):
+    label: str | None = None
+    base_url: str | None = None
+    model: str | None = None
+    api_key: str | None = None  # 留空/不传 = 不改
+    is_active: bool | None = None
+    timeout_s: float | None = None
+    max_retries: int | None = None
+
+
+@router.patch("/admin/llm-configs/{cfg_id}")
+def patch_llm_config(
+    cfg_id: int,
+    body: LLMConfigPatchIn,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    row = conn.execute("SELECT * FROM api_keys WHERE id = ?", (cfg_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="配置不存在")
+    if row["provider"] == "chanmama" and body.is_active:
+        raise HTTPException(
+            status_code=400,
+            detail="蝉妈妈配置行只存接口 Key，不参与模型调用，不能激活",
+        )
+    if body.is_active:
+        conn.execute("UPDATE api_keys SET is_active = 0")
+    updates: dict = {}
+    if body.label is not None:
+        updates["label"] = body.label
+    if body.base_url is not None:
+        updates["base_url"] = body.base_url
+    if body.model is not None:
+        updates["model"] = body.model
+    if body.api_key:
+        updates["key_encrypted"] = encrypt_secret(body.api_key)
+    if body.is_active is not None:
+        updates["is_active"] = 1 if body.is_active else 0
+    if body.timeout_s is not None:
+        updates["timeout_s"] = body.timeout_s
+    if body.max_retries is not None:
+        updates["max_retries"] = body.max_retries
+    if updates:
+        sets = ", ".join(f"{k} = ?" for k in updates)
+        conn.execute(f"UPDATE api_keys SET {sets} WHERE id = ?", (*updates.values(), cfg_id))
+        conn.commit()
+    if row["provider"] == "chanmama" and body.api_key:
+        conn.execute("DELETE FROM settings WHERE key LIKE 'chanmama_permission_snapshot_%'")
+        conn.commit()
+    _audit(conn, admin["id"], "update_llm_config", f"修改模型配置 {cfg_id}")
+    return {"ok": True}
+
+
+@router.delete("/admin/llm-configs/{cfg_id}")
+def delete_llm_config(
+    cfg_id: int,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    conn.execute("DELETE FROM api_keys WHERE id = ?", (cfg_id,))
+    conn.commit()
+    _audit(conn, admin["id"], "delete_llm_config", f"删除模型配置 {cfg_id}")
+    return {"ok": True}
+
+
+@router.post("/admin/llm-configs/{cfg_id}/test")
+async def test_llm_config(
+    cfg_id: int,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    """连接测试：只发一次轻量 ping，不跑全链路。"""
+    row = conn.execute("SELECT * FROM api_keys WHERE id = ?", (cfg_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="配置不存在")
+    api_key = ""
+    if row["key_encrypted"]:
+        try:
+            api_key = decrypt_secret(row["key_encrypted"])
+        except Exception:
+            raise HTTPException(status_code=400, detail="Key 解密失败，请重新录入")
+    cfg = llm_client.LLMConfig(
+        provider=row["provider"],
+        base_url=row["base_url"],
+        model=row["model"],
+        api_key=api_key,
+        timeout_s=30,
+        max_retries=0,
+        teleai_compat=llm_client.is_teleai_base_url(row["base_url"]),
+    )
+    started = time.perf_counter()
+    try:
+        res = await llm_client.chat(
+            cfg,
+            [
+                {"role": "system", "content": "你是测试助手。"},
+                {"role": "user", "content": "只回复“通”字，不要多说。"},
+            ],
+            max_tokens=16,
+        )
+        ok = bool(res.text.strip())
+        latency_ms = int((time.perf_counter() - started) * 1000)
+        conn.execute(
+            "UPDATE api_keys SET last_tested_at = datetime('now'), last_test_ok = ? WHERE id = ?",
+            (1 if ok else 0, cfg_id),
+        )
+        conn.commit()
+        return {"ok": ok, "latency_ms": latency_ms, "reply": res.text[:50]}
+    except llm_client.LLMError as exc:
+        conn.execute(
+            "UPDATE api_keys SET last_tested_at = datetime('now'), last_test_ok = 0 WHERE id = ?",
+            (cfg_id,),
+        )
+        conn.commit()
+        return {"ok": False, "error": str(exc)}
+
+
+@router.get("/admin/llm-configs/active")
+def active_llm_config(
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    row = conn.execute(
+        "SELECT * FROM api_keys WHERE is_active = 1 ORDER BY id LIMIT 1"
+    ).fetchone()
+    if not row:
+        return {"active": None}
+    return {"active": _llm_row_public(row)}
+
+
+# ---------------------------------------------------------------- 设置
+@router.get("/admin/settings")
+def get_settings(
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    rows = conn.execute("SELECT key, value FROM settings").fetchall()
+    return {r["key"]: r["value"] for r in rows}
+
+
+class SettingsIn(BaseModel):
+    data_source_mode: str | None = None
+    chanmama_cache_ttl_min: int | None = None
+    chanmama_min_interval_s: float | None = None
+    chanmama_base_url: str | None = None
+    chanmama_min_commission: float | None = None
+    admission_gate_mode: str | None = None
+    # —— 省积分硬护栏 ——
+    chanmama_video_limit: int | None = None          # 视频样本上限（1~6）
+    chanmama_video_detail_limit: int | None = None   # 详情上限（0~3）
+    chanmama_basic_info_limit: int | None = None     # 单品基础信息上限（1~3）
+    chanmama_low_credit_threshold: float | None = None  # 低余额阈值（分）
+    chanmama_price_default_mode: str | None = None   # 未提价格：auto / none
+    chanmama_default_video_cover: str | None = None  # 统一默认视频封面（本地路径或图片URL）
+    enable_trend_and_author_check: str | None = None  # 默认关闭；仅主推1品最多2次
+    chanmama_min_sales_amount: float | None = None   # 近7天销售额区间下限硬门槛
+
+
+@router.patch("/admin/settings")
+def patch_settings(
+    body: SettingsIn,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    if body.data_source_mode is not None and body.data_source_mode not in (
+        "sample", "chanmama", "replay"
+    ):
+        raise HTTPException(status_code=400, detail="数据源只能是 sample / chanmama / replay")
+    if body.admission_gate_mode is not None and body.admission_gate_mode not in ("strict", "warn"):
+        raise HTTPException(status_code=400, detail="准入闸模式只能是 strict 或 warn")
+    if body.chanmama_cache_ttl_min is not None and not (1 <= body.chanmama_cache_ttl_min <= 10080):
+        raise HTTPException(status_code=400, detail="缓存时长须在 1~10080 分钟之间")
+    if body.chanmama_video_limit is not None and not (1 <= body.chanmama_video_limit <= 6):
+        raise HTTPException(status_code=400, detail="单轮视频样本上限须在 1~6 条之间")
+    if body.chanmama_video_detail_limit is not None and not (0 <= body.chanmama_video_detail_limit <= 3):
+        raise HTTPException(status_code=400, detail="单轮视频详情上限须在 0~3 条之间")
+    if body.chanmama_basic_info_limit is not None and not (1 <= body.chanmama_basic_info_limit <= 3):
+        raise HTTPException(status_code=400, detail="单轮商品基础信息上限须在 1~3 个之间")
+    if body.chanmama_low_credit_threshold is not None and not (0 <= body.chanmama_low_credit_threshold <= 100000):
+        raise HTTPException(status_code=400, detail="低余额阈值须在 0~100000 分之间")
+    if body.chanmama_price_default_mode is not None and body.chanmama_price_default_mode not in ("auto", "none"):
+        raise HTTPException(status_code=400, detail="未提价格策略只能是 auto 或 none")
+    if body.chanmama_default_video_cover is not None:
+        cover = body.chanmama_default_video_cover.strip()
+        if len(cover) > 500:
+            raise HTTPException(status_code=400, detail="统一封面路径/链接过长（≤500 字符）")
+        if cover and not (cover.lower().startswith(("http://", "https://"))
+                          or __import__("pathlib").Path(cover).is_file()):
+            raise HTTPException(status_code=400, detail="封面需为本地图片文件路径或 http(s) 图片链接")
+    if body.enable_trend_and_author_check is not None and body.enable_trend_and_author_check not in ("0", "1", "on", "off"):
+        raise HTTPException(status_code=400, detail="复现核验开关只能是 0/1")
+    if body.chanmama_min_sales_amount is not None and body.chanmama_min_sales_amount < 0:
+        raise HTTPException(status_code=400, detail="销售额门槛不能为负数")
+    for key, value in body.model_dump(exclude_none=True).items():
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (key, str(value)),
+        )
+    conn.commit()
+    _audit(conn, admin["id"], "update_settings", f"修改设置 {body.model_dump(exclude_none=True)}")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- 违禁词库
+@router.get("/admin/banned-words")
+def list_banned_words(
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    rows = conn.execute("SELECT * FROM banned_words ORDER BY id").fetchall()
+    return [dict(r) for r in rows]
+
+
+class BannedWordIn(BaseModel):
+    word: str
+    category: str = "其他"
+    replacement: str = ""
+
+
+@router.post("/admin/banned-words")
+def add_banned_word(
+    body: BannedWordIn,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    word = (body.word or "").strip()
+    if not word:
+        raise HTTPException(status_code=400, detail="违禁词不能为空")
+    try:
+        cur = conn.execute(
+            "INSERT INTO banned_words (word, category, replacement) VALUES (?, ?, ?)",
+            (word, body.category, body.replacement),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        raise HTTPException(status_code=400, detail="该词已存在")
+    _audit(conn, admin["id"], "add_banned_word", f"新增违禁词 {word}")
+    return {"id": cur.lastrowid}
+
+
+class BannedWordPatchIn(BaseModel):
+    category: str | None = None
+    replacement: str | None = None
+    is_active: bool | None = None
+
+
+@router.patch("/admin/banned-words/{word_id}")
+def patch_banned_word(
+    word_id: int,
+    body: BannedWordPatchIn,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    updates = {k: v for k, v in body.model_dump(exclude_none=True).items()}
+    if "is_active" in updates:
+        updates["is_active"] = 1 if updates["is_active"] else 0
+    if updates:
+        sets = ", ".join(f"{k} = ?" for k in updates)
+        conn.execute(f"UPDATE banned_words SET {sets} WHERE id = ?", (*updates.values(), word_id))
+        conn.commit()
+    return {"ok": True}
+
+
+@router.delete("/admin/banned-words/{word_id}")
+def delete_banned_word(
+    word_id: int,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    conn.execute("DELETE FROM banned_words WHERE id = ?", (word_id,))
+    conn.commit()
+    _audit(conn, admin["id"], "delete_banned_word", f"删除违禁词 {word_id}")
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- 审计日志
+@router.get("/admin/audit-log")
+def audit_log(
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    rows = conn.execute(
+        "SELECT a.*, u.username FROM audit_log a LEFT JOIN users u ON u.id = a.user_id"
+        " ORDER BY a.id DESC LIMIT 100"
+    ).fetchall()
+    return [dict(r) for r in rows]

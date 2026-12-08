@@ -1,0 +1,1387 @@
+{% macro icon(name, size=18) -%}
+{%- if name == "bottle" -%}
+<svg viewBox="0 0 64 64" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><rect x="22" y="18" width="20" height="32" rx="5"/><path d="M26 18v-5h12v5"/><path d="M32 10h0"/><path d="M26 34h12"/></svg>
+{%- elif name == "play" -%}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="currentColor"><path d="M9 6.5v11l9-5.5-9-5.5z"/></svg>
+{%- elif name == "link" -%}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10.5 13.5a4 4 0 0 0 5.7 0l2.1-2.1a4 4 0 0 0-5.7-5.7L11.5 6.8"/><path d="M13.5 10.5a4 4 0 0 0-5.7 0L5.7 12.6a4 4 0 0 0 5.7 5.7l1.1-1.1"/></svg>
+{%- elif name == "check" -%}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+{%- elif name == "download" -%}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M4 17.5V19a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1.5"/></svg>
+{%- elif name == "print" -%}
+<svg viewBox="0 0 24 24" width="{{ size }}" height="{{ size }}" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M7 9V4h10v5"/><rect x="4" y="9" width="16" height="7" rx="2"/><path d="M7 14h10v6H7z"/></svg>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro img_ph() -%}
+<div class="img-ph"><div class="img-ph-in"><span class="ph-lip"></span><span class="ph-txt">商品主图<br><i>未返回/未补拉</i></span></div></div>
+{%- endmacro %}
+
+{% macro video_ph() -%}
+<div class="vph"><div class="vph-in"><span class="vplay">{{ icon("play", 22) }}</span><span>无封面<br><i>可在后台设统一封面</i></span></div></div>
+{%- endmacro %}
+
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>美妆带货全案执行看板 · {{ meta.primary_name }}</title>
+<style>
+:root{
+  --bg:#F8F7F4; --card:#FFFFFF; --line:#EAE6DF; --ink:#18181B; --mut:#64748B;
+  --rose:#E11D48; --rose-soft:#FFF1F2; --rose-line:#FECDD3;
+  --ok:#047857; --ok-bg:#ECFDF5; --warn:#B45309; --warn-bg:#FFFBEB;
+  --bad:#BE123C; --bad-bg:#FEF2F2; --neu:#475569; --neu-bg:#F1F5F9;
+  --radius:14px; --shadow:0 1px 2px rgba(24,24,27,.04), 0 8px 24px -12px rgba(24,24,27,.10);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  font-size:14px;line-height:1.7;-webkit-font-smoothing:antialiased}
+a{color:var(--rose);text-decoration:none}
+a:hover{text-decoration:underline}
+b,strong{font-weight:600}
+
+/* ---------- 左侧目录 ---------- */
+.side{position:fixed;top:0;left:0;bottom:0;width:236px;background:var(--card);border-right:1px solid var(--line);
+  padding:22px 14px 18px;overflow-y:auto;z-index:30}
+.brand{display:flex;align-items:center;gap:10px;padding:0 8px 16px;border-bottom:1px solid var(--line);margin-bottom:14px}
+.brand .dot{width:26px;height:26px;border-radius:8px;background:linear-gradient(135deg,#E11D48,#FB7185);display:flex;align-items:center;justify-content:center;color:#fff;font-size:13px;font-weight:700}
+.brand h1{font-size:15px;margin:0;letter-spacing:-.02em}
+.brand p{margin:2px 0 0;font-size:11px;color:var(--mut)}
+.side nav{display:flex;flex-direction:column;gap:2px}
+.side nav a{display:flex;align-items:center;gap:8px;padding:7px 10px;border-radius:8px;color:#3F3F46;font-size:13px;transition:background .15s,color .15s}
+.side nav a .num{width:18px;font-size:11px;color:var(--mut);font-variant-numeric:tabular-nums}
+.side nav a:hover{background:#FAFAF9;text-decoration:none}
+.side nav a.on{background:var(--rose-soft);color:var(--rose);font-weight:600}
+.side nav a.on .num{color:var(--rose)}
+.side-foot{margin-top:18px;padding:12px 10px 0;border-top:1px solid var(--line);font-size:11px;color:var(--mut);line-height:1.6}
+.side-foot .badge{margin-bottom:6px}
+.side-dl{width:100%;justify-content:center;margin-top:10px;padding:6px 10px;font-size:11.5px}
+
+/* ---------- 主内容 ---------- */
+.main{margin-left:236px;padding:34px 32px 80px}
+.inner{max-width:1040px;margin:0 auto}
+.hero{margin-bottom:22px}
+.hero .hero-top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.hero .hero-act{display:flex;gap:8px;flex-wrap:wrap}
+.hero .eyebrow{font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--rose);font-weight:600}
+.hero h2{font-size:26px;line-height:1.35;margin:8px 0 10px;letter-spacing:-.02em;font-weight:700}
+.hero .lede{color:var(--mut);font-size:13px;max-width:760px}
+.hero .src{display:inline-flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+/* 顶部选品决策：Plan A/B/C 降级必须让达人第一眼看到 */
+.decision{margin-top:14px;padding:10px 13px;border:1px solid var(--rose-line);border-radius:10px;background:var(--rose-soft);font-size:12.5px;line-height:1.65;max-width:820px}
+.decision b{color:var(--bad)}
+.decision .decision-tip{color:var(--warn);margin-top:3px}
+
+.badge{display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border-radius:999px;font-size:11.5px;font-weight:600;border:1px solid transparent;white-space:nowrap}
+/* 09 违规词表「判定」列：长判定文案不再塞进 nowrap 徽章（窄列里会溢出叠字） */
+.jcell{min-width:0}
+.jtxt{display:block;font-size:11.5px;line-height:1.65;font-weight:600;color:var(--warn);word-break:break-word;overflow-wrap:anywhere}
+.badge.ok{color:var(--ok);background:var(--ok-bg);border-color:#A7F3D0}
+.badge.warn{color:var(--warn);background:var(--warn-bg);border-color:#FDE68A}
+.badge.bad{color:var(--bad);background:var(--bad-bg);border-color:#FECDD3}
+.badge.neu{color:var(--neu);background:var(--neu-bg);border-color:#E2E8F0}
+.badge.accent{color:var(--rose);background:var(--rose-soft);border-color:var(--rose-line)}
+.badge.plain{color:var(--neu);background:#fff;border-color:var(--line)}
+
+/* KPI */
+.kpis{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:26px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px 16px 14px;box-shadow:var(--shadow)}
+.kpi .k{font-size:11.5px;color:var(--mut);letter-spacing:.02em}
+.kpi .v{font-size:19px;font-weight:700;margin-top:6px;letter-spacing:-.01em;font-variant-numeric:tabular-nums;word-break:break-word}
+.kpi.small .v{font-size:14px;line-height:1.5;font-weight:600;word-break:break-word;overflow-wrap:anywhere}
+.kpi .s{font-size:11px;color:var(--mut);margin-top:6px}
+.kpi.accent{border-color:var(--rose-line);background:linear-gradient(180deg,#FFF7F8,#FFFFFF)}
+.kpi.state{display:flex;flex-direction:column;justify-content:space-between}
+
+/* 卡片与章节 */
+.sec{margin-bottom:34px;scroll-margin-top:20px}
+.sec-head{display:flex;align-items:baseline;gap:10px;margin-bottom:6px}
+.sec-head .n{font-size:12px;color:var(--rose);font-weight:700;background:var(--rose-soft);border:1px solid var(--rose-line);border-radius:7px;padding:2px 7px;font-variant-numeric:tabular-nums}
+.sec-head h3{font-size:18px;margin:0;letter-spacing:-.01em}
+.sec-sub{color:var(--mut);font-size:12.5px;margin:0 0 14px}
+.view-switch{display:inline-flex;padding:4px;border:1px solid var(--line);border-radius:10px;background:#fff;gap:4px;margin:4px 0 14px}
+.view-switch button{border:0;background:transparent;padding:8px 14px;border-radius:7px;color:var(--mut);cursor:pointer;font:inherit;font-size:12.5px}
+.view-switch button.active{background:var(--rose);color:#fff}
+body[data-view="creator"] .ops-only{display:none !important}
+body[data-view="creator"] .creator-only{display:block !important}
+.creator-only{display:none}
+.qual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+@media screen and (max-width:700px){.qual-grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:24px 26px;box-shadow:var(--shadow);margin-bottom:14px}
+.card.tight{padding:20px 22px}
+.card-h{display:flex;align-items:center;gap:10px;margin:0 0 12px}
+.card-h h4{font-size:15px;margin:0}
+.card-h .cn{font-size:11px;color:var(--mut);background:var(--neu-bg);border-radius:6px;padding:2px 7px}
+.note{color:var(--mut);font-size:12.5px}
+.divider{height:1px;background:var(--line);margin:16px 0}
+
+/* 商品卡 */
+.goods{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.good{position:relative;background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:14px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:12px}
+.good.primary{border-color:var(--rose-line);box-shadow:0 0 0 1px var(--rose-line),var(--shadow)}
+.good .flag{position:absolute;top:12px;left:12px;z-index:2;background:var(--rose);color:#fff;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;letter-spacing:.02em}
+.good .flag.alt{background:#fff;color:var(--neu);border:1px solid var(--line)}
+.good .pic{position:relative;width:100%;aspect-ratio:1/1;border-radius:10px;overflow:hidden;background:#FAFAF9;border:1px solid var(--line)}
+.good .pic img{width:100%;height:100%;object-fit:cover;display:block}
+.img-ph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;
+  background:linear-gradient(135deg,#FFF7F8 0%,#FDF2F8 55%,#F8FAFC 100%)}
+.img-ph-in{display:flex;flex-direction:column;align-items:center;gap:8px;color:#B9B2C0;font-size:11px;text-align:center}
+.img-ph-in i{font-style:normal;color:#C9C3CF;font-size:10px}
+.ph-lip{width:42px;height:42px;border-radius:50%;border:2px solid #E7DDE4;position:relative}
+.ph-lip:after{content:"";position:absolute;left:50%;top:50%;width:18px;height:2px;background:#E7DDE4;transform:translate(-50%,-50%)}
+.good .brandline{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.good .brand{font-size:11.5px;color:var(--mut);background:#FAFAF9;border:1px solid var(--line);border-radius:6px;padding:2px 7px}
+.good h5{margin:0;font-size:13.5px;line-height:1.55;font-weight:600;word-break:break-word;overflow-wrap:anywhere}
+.good .metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px 10px;padding:10px;background:#FCFCFB;border:1px solid var(--line);border-radius:10px}
+.good .m .mk{font-size:10.5px;color:var(--mut)}
+.good .m .mv{font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums;margin-top:2px;word-break:break-word}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:11px;padding:2px 8px;border-radius:999px;background:var(--neu-bg);color:var(--neu);border:1px solid #E2E8F0}
+.chip.rose{background:var(--rose-soft);color:var(--rose);border-color:var(--rose-line)}
+.good .foot{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:auto}
+.btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;color:var(--ink);
+  border-radius:9px;padding:7px 12px;font-size:12.5px;cursor:pointer;transition:all .15s;font-family:inherit}
+.btn:hover{border-color:var(--rose-line);color:var(--rose);background:var(--rose-soft);text-decoration:none}
+.btn.solid{background:var(--rose);border-color:var(--rose);color:#fff}
+.btn.solid:hover{background:#BE123C;color:#fff}
+.btn.ghost{background:transparent}
+
+/* 图表 */
+.chart{display:flex;flex-direction:column;gap:18px;margin-top:6px}
+.crow{border:1px solid var(--line);border-radius:12px;padding:12px 14px;background:#FCFCFB}
+.crow .cl{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.crow .cl .tag{font-size:11px;font-weight:700;color:var(--rose)}
+.crow .cl .tag.alt{color:var(--mut)}
+.crow .cl .nm{font-size:12.5px;font-weight:600;line-height:1.5}
+.bars{display:grid;grid-template-columns:96px minmax(0,1fr) minmax(76px,auto);gap:6px 10px;align-items:center}
+.bars .bl{font-size:11px;color:var(--mut);white-space:normal;line-height:1.4}
+.bars .track{height:10px;background:#EFEDE8;border-radius:999px;overflow:hidden;min-width:0}
+.bars .fill{height:100%;border-radius:999px;background:linear-gradient(90deg,#FB7185,#E11D48)}
+.bars .fill.alt{background:linear-gradient(90deg,#94A3B8,#475569)}
+.bars .bv{font-size:11.5px;font-weight:600;text-align:right;font-variant-numeric:tabular-nums;white-space:normal;line-height:1.4;padding-left:4px}
+.legend{font-size:11px;color:var(--mut);margin-top:4px}
+
+/* 准入闸 */
+.target{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--rose-soft);border:1px solid var(--rose-line);
+  border-radius:12px;padding:12px 16px;margin-bottom:14px}
+.target .lbl{font-size:11.5px;color:var(--rose);font-weight:700;letter-spacing:.02em}
+.target .val{font-size:13.5px;font-weight:600}
+.explain{font-size:12.5px;color:#52525B;background:#FCFCFB;border:1px dashed var(--line);border-radius:10px;padding:12px 14px;margin-bottom:14px}
+.explain b{color:var(--ink)}
+
+/* 表格 */
+.table-wrap{overflow-x:auto;border:1px solid var(--line);border-radius:12px;margin:10px 0}
+table.md-table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:520px;table-layout:auto}
+table.md-table th,table.md-table td{padding:10px 12px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top;line-height:1.65;word-break:break-word;overflow-wrap:anywhere}
+table.md-table thead th{background:#FAFAF9;color:#52525B;font-weight:600;font-size:11.5px;white-space:normal;word-break:keep-all}
+table.md-table tbody tr:last-child td{border-bottom:none}
+table.md-table tbody tr:hover{background:#FCFCFB}
+td.num,th.num{font-variant-numeric:tabular-nums}
+/* 宽表（05 七列拍摄表 / 09 六列违规词表）：固定列宽，避免某一列被挤成单字竖排 */
+table.md-table.tbl-fixed{table-layout:fixed}
+table.md-table.tbl-fixed th,table.md-table.tbl-fixed td{white-space:normal;word-break:break-word;overflow-wrap:anywhere}
+.tpltags{display:inline-flex;flex-wrap:nowrap;gap:4px}
+
+/* 视频卡 */
+.vcard{display:grid;grid-template-columns:168px 1fr;gap:18px;padding:16px;border:1px solid var(--line);border-radius:var(--radius);background:var(--card);margin-bottom:14px;box-shadow:var(--shadow)}.vcover{width:168px;aspect-ratio:9/16;border-radius:10px;overflow:hidden;background:#0F0F11;position:relative}
+.vcover img{width:100%;height:100%;object-fit:cover}
+.vph{width:100%;height:100%;display:flex;align-items:center;justify-content:center;background:linear-gradient(160deg,#1F1F23,#0F0F11);color:#8A8A93;font-size:11px}
+.vph-in{display:flex;flex-direction:column;align-items:center;gap:8px}
+.vplay{width:34px;height:34px;border-radius:50%;background:rgba(255,255,255,.12);color:#fff;display:flex;align-items:center;justify-content:center}
+.vrank{position:absolute;top:8px;left:8px;background:rgba(0,0,0,.55);color:#fff;font-size:10.5px;padding:2px 7px;border-radius:999px;backdrop-filter:blur(4px)}
+.vbody{min-width:0;display:flex;flex-direction:column;gap:10px}
+.vbody h5{margin:0;font-size:14px;line-height:1.55;font-weight:600}
+.vmetas{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:11.5px;color:var(--mut)}
+.vmetas b{color:var(--ink);font-weight:600;font-variant-numeric:tabular-nums}
+.vlinks{display:flex;gap:8px;flex-wrap:wrap}
+details.script{border:1px solid var(--line);border-radius:10px;background:#FCFCFB;padding:8px 12px}
+details.script summary{cursor:pointer;font-size:12px;color:var(--rose);font-weight:600;list-style:none}
+details.script summary::-webkit-details-marker{display:none}
+details.script summary:before{content:"▸ ";color:var(--rose)}
+details.script[open] summary:before{content:"▾ "}
+details.script p{margin:8px 0 0;font-size:12.5px;color:#3F3F46;line-height:1.85}
+
+/* 可复用手法线索卡：一条样本一张卡，分块排布 */
+.methods{display:flex;flex-direction:column;gap:16px;margin-top:12px}
+.mcard{border:1px solid var(--line);border-radius:var(--radius);background:var(--card);box-shadow:var(--shadow);overflow:hidden}
+.mcard .mh{display:flex;align-items:flex-start;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line);background:#FCFCFB}
+.mcard .mh .mno{flex:0 0 auto;font-size:11.5px;font-weight:700;color:var(--rose);background:var(--rose-soft);border:1px solid var(--rose-line);border-radius:7px;padding:3px 9px;white-space:nowrap;align-self:flex-start}
+.mcard .mcover{flex:0 0 auto;width:64px;aspect-ratio:9/16;border-radius:8px;overflow:hidden;background:#0F0F11}
+.mcard .mcover img{width:100%;height:100%;object-fit:cover;display:block}
+.mcard .mh .mt{min-width:0;flex:1}
+.mcard .mh h5{margin:0;font-size:14px;line-height:1.6;font-weight:600;word-break:break-word}
+.mcard .mh .sub{font-size:11.5px;color:var(--mut);margin-top:4px}
+.mcard .mb{padding:16px 18px;display:flex;flex-direction:column;gap:14px}
+.mblock>.mk{font-size:11.5px;color:var(--rose);font-weight:700;letter-spacing:.01em;margin-bottom:8px;display:flex;align-items:center;gap:6px}
+.mblock>.mk .cnt{font-weight:400;color:var(--mut)}
+.mfacts{display:grid;grid-template-columns:repeat(4,1fr);gap:8px 12px}
+.mfacts .f{background:#FCFCFB;border:1px solid var(--line);border-radius:9px;padding:8px 10px;min-width:0}
+.mfacts .f .fk{font-size:10.5px;color:var(--mut)}
+.mfacts .f .fv{font-size:12.5px;font-weight:600;margin-top:2px;line-height:1.5;word-break:break-word}
+.mblock .chips .chip{max-width:100%;white-space:normal;word-break:break-word;text-align:left}
+.mq{display:flex;flex-direction:column;gap:6px}
+.mq .q{font-size:12.5px;line-height:1.7;color:#3F3F46;background:#FCFCFB;border:1px solid var(--line);border-radius:8px;padding:8px 11px}
+.mq .q:before{content:"？ ";color:var(--rose);font-weight:700}
+.mpair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.mlist{margin:0;padding-left:18px;font-size:12.5px;line-height:1.75;color:#3F3F46}
+.mlist li{margin:4px 0;word-break:break-word}
+.mfoot{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 18px;border-top:1px solid var(--line);background:#FCFCFB}
+.mrule{font-size:12px;line-height:1.75;color:#52525B;background:#FFF7F8;border:1px dashed var(--rose-line);border-radius:10px;padding:11px 14px}
+
+/* 时间轴 */
+.tl{position:relative;padding-left:22px}
+.tl:before{content:"";position:absolute;left:6px;top:6px;bottom:14px;width:2px;background:linear-gradient(180deg,var(--rose-line),#F1F5F9)}
+.tseg{position:relative;margin-bottom:14px}
+.tseg:before{content:"";position:absolute;left:-22px;top:18px;width:10px;height:10px;border-radius:50%;background:#fff;border:2px solid var(--rose)}
+.tseg .tbody{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px 18px;box-shadow:var(--shadow)}
+.tseg .th{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}
+.tseg .time{font-size:12px;font-weight:700;color:var(--rose);background:var(--rose-soft);border:1px solid var(--rose-line);border-radius:7px;padding:2px 8px;font-variant-numeric:tabular-nums}
+.tseg .ttl{font-size:12.5px;color:var(--mut)}
+.line-big{font-size:16.5px;line-height:1.75;font-weight:600;letter-spacing:-.01em;padding:12px 14px;background:#FCFCFB;border:1px solid var(--line);border-left:3px solid var(--rose);border-radius:8px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:10px}
+.mini{background:#FAFAF9;border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.mini .mk{font-size:11px;color:var(--mut);margin-bottom:3px}
+.mini .mv{font-size:12.5px;line-height:1.7;color:#3F3F46}
+.mini.warm{background:#FFF7F8;border-color:var(--rose-line)}
+.mini.warm .mk{color:var(--rose)}
+
+/* 拍摄 */
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.mini-card{background:#FCFCFB;border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.mini-card .mk{font-size:11px;color:var(--rose);font-weight:600;margin-bottom:4px}
+.mini-card .mv{font-size:12.5px;line-height:1.75;color:#3F3F46}
+.must{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.must .mc{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;box-shadow:var(--shadow)}
+.must .mc h6{margin:0 0 8px;font-size:13px;display:flex;align-items:center;gap:7px}
+.must .mc .no{width:20px;height:20px;border-radius:50%;background:var(--rose);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px}
+.must .mc p{margin:0 0 6px;font-size:12.5px;color:#3F3F46;line-height:1.7}
+/* 必拍卡内的 markdown 管道表格（如 8 变量锁定表）转真表格 */
+.must .mc table.vtab{width:100%;border-collapse:collapse;margin:4px 0 8px}
+.must .mc table.vtab th,.must .mc table.vtab td{border:1px solid var(--line);padding:4px 8px;font-size:11.5px;line-height:1.6;text-align:left;word-break:break-word}
+.must .mc table.vtab th{background:#FCFCFB;color:var(--mut);font-weight:600}
+.must .mc .cov{font-size:11px;color:var(--mut);margin-top:8px;padding-top:8px;border-top:1px dashed var(--line)}
+.check{display:flex;align-items:flex-start;gap:8px;font-size:12.5px;padding:6px 0}
+.check input{margin-top:4px;accent-color:var(--rose)}
+/* 运营人工复盘：可编辑、本机暂存；打印改用纯文本镜像，避免表单控件截断 */
+.review-actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-left:auto}
+.review-input{display:block;width:100%;min-width:0;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink);padding:6px 8px;font:inherit;font-size:12px;line-height:1.5}
+.review-input:focus,.review-textarea:focus{outline:2px solid var(--rose-line);border-color:var(--rose)}
+.review-textarea{display:block;width:100%;min-width:0;min-height:64px;resize:vertical;border:1px solid var(--line);border-radius:7px;background:#fff;color:var(--ink);padding:6px 8px;font:inherit;font-size:12px;line-height:1.5}
+.review-print-value{display:none}
+.review-print-check{display:none;font-size:13px;line-height:1.4}
+.review-status{font-size:11.5px;color:var(--mut);margin:0 0 10px}
+.redline{margin-top:10px;font-size:12px;color:var(--bad);background:var(--bad-bg);border:1px solid #FECDD3;border-radius:9px;padding:9px 12px}
+ol.clean,ul.clean{margin:8px 0;padding-left:20px;font-size:12.5px;line-height:1.8;color:#3F3F46}
+ol.clean li,ul.clean li{margin:3px 0}
+
+/* 标签页 */
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.tab{border:1px solid var(--line);background:#fff;border-radius:9px;padding:7px 13px;font-size:12.5px;cursor:pointer;font-family:inherit;color:#3F3F46;transition:all .15s}
+.tab:hover{border-color:var(--rose-line);color:var(--rose)}
+.tab.on{background:var(--rose);border-color:var(--rose);color:#fff;font-weight:600}
+.pane{display:none}
+.pane.on{display:block}
+.frame{background:var(--card);border:1px solid var(--rose-line);border-radius:12px;padding:14px;box-shadow:var(--shadow)}
+.frame h6{margin:0 0 8px;font-size:13px;color:var(--rose)}
+.kv{font-size:12px;color:#3F3F46;margin:4px 0;line-height:1.7}
+.kv i{font-style:normal;color:var(--mut);margin-right:6px}
+.badges{display:flex;flex-wrap:wrap;gap:6px}
+
+/* footer & print */
+footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:var(--mut);font-size:11.5px}
+.toast{position:fixed;right:24px;bottom:24px;background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;font-size:12.5px;opacity:0;transform:translateY(8px);transition:all .2s;pointer-events:none;z-index:60}
+.toast.on{opacity:1;transform:none}
+@media screen and (max-width:1180px){
+  .kpis{grid-template-columns:repeat(3,1fr)}
+  .goods{grid-template-columns:1fr}
+  .vcard{grid-template-columns:140px 1fr}
+  .vcover{width:140px}
+}
+@media screen and (max-width:900px){
+  .side{position:static;width:auto;border-right:none;border-bottom:1px solid var(--line);padding:14px}
+  .side nav{flex-direction:row;overflow-x:auto;gap:6px;padding-bottom:4px}
+  .side nav a{white-space:nowrap}
+  .side-foot{display:none}
+  .main{margin-left:0;padding:20px 16px 60px}
+  .kpis{grid-template-columns:repeat(2,1fr)}
+  .grid2,.grid3,.must,.two{grid-template-columns:1fr}
+  .vcard{grid-template-columns:1fr}
+  .vcover{width:100%;max-width:220px}
+  .hero h2{font-size:21px}
+}
+@page{size:A4;margin:10mm}
+@media print{
+  html,body{background:#fff}
+  html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  *,*::before,*::after{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .side,.toast,.hero-act,.view-switch,.review-actions{display:none !important}
+  .main{margin:0 !important;padding:0 !important;max-width:none}
+  .inner{max-width:none}
+  body{font-size:9pt;line-height:1.5}
+  .hero{margin-bottom:12px}
+  .hero h2{font-size:19pt}
+  .hero .lede,.hero .src{font-size:8.5pt}
+  .sec{margin-bottom:18px;break-inside:auto}
+  .sec-head h3{font-size:13pt}
+  .sec-sub{font-size:8.5pt;margin-bottom:9px}
+  .card,.good,.vcard,.tseg .tbody,.must .mc{box-shadow:none;break-inside:avoid}
+  .card{padding:12px 14px;margin-bottom:10px}
+  .card.tight{padding:10px 12px}
+  .good{padding:9px;gap:8px}
+  .kpis{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .kpi{padding:10px}
+  .goods{grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+  .grid2,.two,.mpair{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+  .grid3,.must{grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+  .mfacts{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+  .vcard{grid-template-columns:120px minmax(0,1fr);gap:10px;padding:10px}
+  .vcover{width:120px;max-width:120px}
+  .pane{display:block !important}
+  .table-wrap{overflow:visible;border:none}
+  details.script{border:none;padding:0}
+  /* 宽表打印：固定列宽 + 缩小字号，绝不出现 1-2 字竖排 */
+  table.md-table{table-layout:fixed;width:100%;min-width:0;font-size:8.5pt}
+  table.md-table th,table.md-table td{padding:4px 5px;line-height:1.4;white-space:normal;
+    word-break:break-word;overflow-wrap:anywhere}
+  table.md-table thead th{font-size:8pt;word-break:break-word}
+  table.md-table tr{break-inside:avoid}
+  table.md-table.material-table,table.md-table.timeline-table,
+  .shots-table,.gate-table,.violation-table,table.md-table.tbl-fixed{table-layout:fixed}
+  .mini,.mini-card,.frame,.mcard,.tseg .tbody,.kv{break-inside:avoid}
+  .mv,.mini .mv,.mini-card .mv{overflow:visible}
+  /* 表单值以打印镜像呈现：只显示已填内容，不显示 placeholder 或控件边框 */
+  .review-input,.review-textarea,.check input{display:none !important}
+  .review-print-value,.review-print-check{display:inline !important;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere}
+  .review-print-value:empty::after{content:"—"}
+  .review-print-check{font-size:11pt}
+  footer{margin-top:18px;font-size:8pt}
+}
+</style>
+</head>
+<body data-view="creator">
+
+<aside class="side">
+  <div class="brand">
+    <div class="dot">美</div>
+    <div>
+      <h1>带货全案看板</h1>
+      <p>选品 · 拆解 · 脚本 · 拍摄 · 剪辑</p>
+    </div>
+  </div>
+  <nav id="nav">
+    <a href="#s1"><span class="num">01</span>选品决策</a>
+    <a href="#s9"><span class="num">02</span>商品准入闸</a>
+    <a href="#s2"><span class="num">03</span>爆款视频拆解</a>
+    <a href="#s3"><span class="num">04</span>口播脚本</a>
+    <a href="#s4"><span class="num">05</span>拍摄执行</a>
+    <a href="#s5"><span class="num">06</span>三套剪辑方案</a>
+    <a href="#s7"><span class="num">07</span>一品三版脚本</a>
+    <a href="#s6"><span class="num">08</span>四关与达人分层</a>
+    <a href="#s8"><span class="num">09</span>违规词审查</a>
+    <a href="#s10"><span class="num">10</span>口径与交付</a>
+  </nav>
+  <div class="side-foot">
+    <div><span class="badge {% if '回放' in meta.mode_label %}warn{% elif '样例' in meta.mode_label %}neu{% else %}ok{% endif %}">{{ meta.mode_label }}</span></div>
+    生成时间 {{ meta.generated_at }}<br>
+    {% if meta.stat_window %}{{ meta.stat_window }}{% endif %}
+    <button class="btn ghost side-dl" id="dlBtnSide" type="button">{{ icon("download", 14) }} 下载报告</button>
+  </div>
+</aside>
+
+<main class="main"><div class="inner">
+
+  <div class="hero">
+    <div class="hero-top">
+      <div class="eyebrow">Meika · Douyin Commerce Playbook</div>
+      <div class="hero-act">
+        <button class="btn solid" id="dlBtn" type="button">{{ icon("download", 15) }} 下载 HTML 报告</button>
+        <button class="btn ghost" id="printBtn" type="button">{{ icon("print", 15) }} 打印 / 存为 PDF</button>
+      </div>
+    </div>
+    <div class="view-switch" role="group" aria-label="看板视图">
+      <button type="button" class="active" data-view-btn="creator">达人执行版（默认）</button>
+      <button type="button" data-view-btn="ops">运营审核版</button>
+    </div>
+    <h2>{{ meta.primary_name }}</h2>
+    <div class="lede">60 秒内可执行的完整链路：先看选品与准入，再学爆款手法，最后拿脚本、分镜与三套剪辑方案直接开拍。</div>
+    <div class="src">
+      <span class="badge plain">数据来源：{{ meta.mode_label }}</span>
+      <span class="badge plain">商品榜 {{ product_rank_label }}</span>
+      <span class="badge plain">视频榜 {{ video_rank_label }}</span>
+      <span class="badge plain">周期 {{ rank_period_label }}</span>
+    </div>
+    {% if selection_decision and selection_decision.notice %}
+    <div class="decision">
+      <b>选品决策｜{{ selection_decision.label }}</b>
+      <div>{{ selection_decision.notice }}</div>
+      {% if selection_decision.exhausted and selection_decision.suggestion %}
+      <div class="decision-tip">放宽建议：{{ selection_decision.suggestion }}</div>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  <div class="kpis">
+    {% for k in kpi %}
+    <div class="kpi {% if k.tone == 'accent' %}accent{% endif %} {% if k.small %}small{% endif %}">
+      <div class="k">{{ k.label }}</div>
+      <div class="v"{% if k.small %} title="{{ k.value }}"{% endif %}>{{ k.value }}</div>
+      <div class="s">{{ k.sub }}</div>
+    </div>
+    {% endfor %}
+    <div class="kpi state">
+      <div>
+        <div class="k">{{ price_card.label }}</div>
+        {% if price_card.missing %}
+        <div class="v" style="font-size:15px"><span class="badge warn">{{ price_card.status }}</span></div>
+        {% else %}
+        <div class="v">{{ price_card.status }}</div>
+        {% endif %}
+      </div>
+      <div class="s">{{ price_card.note }}</div>
+    </div>
+  </div>
+
+  <!-- 01 选品 -->
+  <section class="sec" id="s1">
+    <div class="sec-head"><span class="n">01</span><h3>选品决策与数据对比</h3></div>
+    {% if selection_decision and selection_decision.notice %}<p class="sec-sub">选品路径：{{ selection_decision.label }}。{{ selection_decision.notice }}</p>{% endif %}
+    <p class="sec-sub">主推与备选均为通过硬准入的商品。{% if cards %}{% for c in cards %}{{ c.rank_label }}{% if c.img %}主图已获取{% else %}主图暂缺（接口未返回或未补拉），开拍前人工补核{% endif %}{% if not loop.last %}；{% endif %}{% endfor %}{% endif %}。佣金率、销量、达人均为接口原值；到手价缺失只标状态，不做估算。</p>
+
+    <div class="goods">
+      {% for c in cards %}
+      <article class="good {% if c.is_primary %}primary{% endif %}">
+        <span class="flag {% if not c.is_primary %}alt{% endif %}">{{ c.rank_label }}</span>
+        <div class="pic">
+          {% if c.img %}<img src="{{ c.img }}" alt="{{ c.name }}" loading="lazy" referrerpolicy="no-referrer">
+          {% else %}{{ img_ph() }}{% endif %}
+        </div>
+        <div class="brandline">
+          <span class="brand">{{ c.brand or "品牌未标注" }}</span>
+          {% if c.shop %}<span class="brand">{{ c.shop }}</span>{% endif %}
+        </div>
+        <h5 title="{{ c.name }}">{{ c.name }}</h5>
+        <div class="metrics">
+          {% for m in c.metrics %}
+          <div class="m">
+            <div class="mk">{{ m.k }}</div>
+            <div class="mv">{% if m.badge %}<span class="badge {{ m.badge }}">{{ m.v }}</span>{% else %}{{ m.v }}{% endif %}</div>
+          </div>
+          {% endfor %}
+        </div>
+        {% if c.points %}
+        <div class="chips">{% for p in c.points %}<span class="chip {% if c.is_primary %}rose{% endif %}">{{ p }}</span>{% endfor %}</div>
+        {% endif %}
+        {% if c.is_primary and c.reason %}<div class="note">选择理由：{{ c.reason }}</div>{% endif %}
+        <div class="foot" style="flex-direction:column;align-items:flex-start;gap:8px">
+          <div class="vlinks">
+            {% if c.link %}
+            <a class="btn ghost" href="{{ c.link }}" target="_blank" rel="noopener noreferrer">{{ icon("link", 15) }} 查看商品页</a>
+            {% else %}
+            <span class="note">商品链接未返回</span>
+            {% endif %}
+            {% if c.cm_link %}
+            <a class="btn ghost" href="{{ c.cm_link }}" target="_blank" rel="noopener noreferrer">{{ icon("link", 15) }} 蝉妈妈详情</a>
+            {% endif %}
+          </div>
+          <span class="note">销售额 {{ c.sales_amount }}</span>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+
+    <div class="card ops-only" style="margin-top:14px">
+      <div class="card-h"><h4>佣金率与关联达人数对比</h4><span class="cn">接口原值 · 不做换算</span></div>
+      <p class="note">名称独立成行，条形只表示相对大小；两栏各自归一化，不能横向比较不同指标。</p>
+      <div class="chart">
+        {% for r in chart.rows %}
+        <div class="crow">
+          <div class="cl">
+            <span class="tag {% if not r.is_primary %}alt{% endif %}">{{ r.label }}</span>
+            <span class="nm">{{ r.name }}</span>
+          </div>
+          <div class="bars">
+            <span class="bl">佣金率</span>
+            <span class="track"><span class="fill" style="width:{{ r.c_width }}%;display:block"></span></span>
+            <span class="bv">{{ r.commission_text }}</span>
+            <span class="bl">关联达人</span>
+            <span class="track"><span class="fill alt" style="width:{{ r.a_width }}%;display:block"></span></span>
+            <span class="bv">{{ r.authors_text }}</span>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+      <div class="legend">口径：佣金率为蝉选佣金率（接口唯一可核实的佣金率口径）；商品公开佣金为单件佣金金额（元），不得当率使用，接口不返回公开佣金率；关联达人数为近 7 日带货达人数，均为区间/计数值，禁止求和或取平均。</div>
+    </div>
+
+    {% if backup_scenarios %}
+    <div class="card ops-only"><div class="card-h"><h4>合格备选替换场景与开拍前待核实项</h4></div>
+      <div class="table-wrap"><table class="md-table tbl-fixed"><colgroup><col style="width:24%"><col style="width:40%"><col style="width:36%"></colgroup>
+      <thead><tr><th>备选</th><th>替换场景</th><th>开拍前待核实项</th></tr></thead><tbody>
+      {% for b in backup_scenarios %}<tr><td>{{ b.name }}</td><td>{{ b.scenario }}</td><td>{{ b.pending }}</td></tr>{% endfor %}
+      </tbody></table></div>
+    </div>
+    {% endif %}
+    {% if opportunities or risks %}
+    <div class="grid2 ops-only">
+      {% if opportunities %}<div class="card tight"><div class="card-h"><h4>机会点</h4></div><ul class="clean">{% for o in opportunities %}<li>{{ o }}</li>{% endfor %}</ul></div>{% endif %}
+      {% if risks %}<div class="card tight"><div class="card-h"><h4>风险点</h4></div><ul class="clean">{% for r in risks %}<li>{{ r }}</li>{% endfor %}</ul></div>{% endif %}
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- 02 准入闸（紧跟选品，先看能不能说） -->
+  <section class="sec" id="s9">
+    <div class="sec-head"><span class="n">02</span><h3>商品准入闸</h3></div>
+    <p class="sec-sub">脚本开写前的硬闸门：能说什么、不能说什么，先在这里定死。备案号、好评率、体验分、主图与佣金来自 product_basic_info；搜索接口未返回的字段明确待核实。</p>
+    <div class="card creator-only">
+      <div class="grid2">
+        <div class="mini-card"><div class="mk">开拍前必核项</div><ul class="clean"><li>到手价：{{ price_card.status }}，以开拍当日商品页为准</li><li>禁说红线：{{ admission_restrictions | join("；") if admission_restrictions else "按 02 限制清单执行" }}</li></ul></div>
+        <div class="mini-card"><div class="mk">商家核实清单</div><ul class="clean">{% for m in admission.merchant_checklist %}<li>{{ m }}</li>{% else %}<li>备案/注册证、佣金、库存与发货时效</li>{% endfor %}</ul></div>
+      </div>
+    </div>
+    <div class="card ops-only">
+      <div class="target">
+        <span class="lbl">当前审查对象</span>
+        <span class="val">{{ admission.target }}</span>
+        <span class="badge {% if admission.badge == 'blocked' %}bad{% elif admission.badge == 'warn' %}warn{% else %}ok{% endif %}">{{ admission.badge_text }}</span>
+        <span class="badge plain">通过 {{ admission.ok_count }} 项 / 待核实 {{ admission.pending_count }} 项</span>
+      </div>
+
+      {% if commission_conflicts %}<p class="note" style="margin:0 0 10px"><b>触发待核实的原因：</b>{{ commission_conflicts | join("；") }}。</p>{% endif %}
+
+      {% if admission.summary %}<p class="note">{{ admission.summary }}</p>{% endif %}
+
+      {% if admission.checks %}
+      <div class="table-wrap">
+        <table class="md-table">
+          <thead><tr><th style="width:96px">核查项</th><th>实测值</th><th style="width:92px">结论</th><th>处理要求</th></tr></thead>
+          <tbody>
+          {% for c in admission.checks %}
+            <tr>
+              <td><b>{{ c.item }}</b></td>
+              <td>{{ c.value }}</td>
+              <td><span class="badge {{ c.tone }}">{{ c.status }}</span></td>
+              <td>{{ c.action }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+
+      <div class="grid2" style="margin-top:14px">
+        {% if admission.restrictions %}
+        <div class="mini-card"><div class="mk">限制清单（脚本硬性）</div><ul class="clean">{% for r in admission.restrictions %}<li>{{ r }}</li>{% endfor %}</ul></div>
+        {% endif %}
+        {% if admission.merchant_checklist %}
+        <div class="mini-card"><div class="mk">商家核实清单</div><ul class="clean">{% for m in admission.merchant_checklist %}<li>{{ m }}</li>{% endfor %}</ul></div>
+        {% endif %}
+      </div>
+    </div>
+  </section>
+
+  <!-- 03 爆款视频 -->
+  <section class="sec" id="s2">
+    <div class="sec-head"><span class="n">03</span><h3>爆款视频方法拆解</h3></div>
+    <p class="sec-sub">三级漏斗：同款成交优先，同价竞品补位，类目形式兜底。形式样本只学“怎么拍”，其商品、价格、功效、销量一律不得进入本品产出。</p>
+
+    <div class="card tight">
+      <p class="note" style="margin:0">来源：{{ video_note }}{% if video_stat_window %}｜{{ video_stat_window }}{% endif %}</p>
+    </div>
+
+    {% if method_cards %}
+    <div class="card">
+      <div class="card-h"><h4>可复用手法线索卡</h4><span class="cn">一条样本一张卡 · 后端真值</span></div>
+      <div class="methods">
+        {% for m in method_cards %}
+        <article class="mcard">
+          <div class="mh">
+            <div class="mcover">
+              {% if m.cover %}<img src="{{ m.cover }}" alt="{{ m.title }}" loading="lazy" referrerpolicy="no-referrer">{% else %}{{ video_ph() }}{% endif %}
+            </div>
+            <span class="mno">样本 {{ m.no }} · {{ m.sample_level }}</span>
+            <div class="chips" style="margin:4px 0"><span class="chip rose">{{ m.conversion_judgement }}</span><span class="chip">转化依赖：{{ m.conversion_dependency }}</span><span class="chip">投流：{{ m.paid_promotion }}</span></div>
+            <div class="mt">
+              <h5 title="{{ m.title }}">{{ m.title }}</h5>
+              <div class="sub">达人 {{ m.author or "未知" }}{% if m.facts[0].v and m.facts[0].v != "接口未返回" %} · 单条带货额 {{ m.facts[0].v }}{% endif %}</div>
+            </div>
+          </div>
+          <div class="mb">
+            <div class="mblock">
+              <div class="mk">基础信息</div>
+              <div class="mfacts">
+                {% for f in m.facts %}
+                <div class="f"><div class="fk">{{ f.k }}</div><div class="fv" title="{{ f.v }}">{{ f.v }}</div></div>
+                {% endfor %}
+              </div>
+            </div>
+
+            {% if m.hotwords %}
+            <div class="mblock">
+              <div class="mk">评论热词<span class="cnt">（样本品类用户真实关注点）</span></div>
+              <div class="chips">{% for h in m.hotwords %}<span class="chip rose">{{ h.word }}{% if h.count %} · {{ h.count }}{% endif %}</span>{% endfor %}</div>
+            </div>
+            {% endif %}
+
+            {% if m.blue_words %}
+            <div class="mblock">
+              <div class="mk">看后搜小蓝词<span class="cnt">（看完视频去搜了什么）</span></div>
+              <div class="chips">{% for b in m.blue_words %}<span class="chip">{{ b }}</span>{% endfor %}</div>
+            </div>
+            {% endif %}
+
+            {% if m.questions %}
+            <div class="mblock">
+              <div class="mk">高频疑问<span class="cnt">（决策障碍，迁移时必须换成本品的）</span></div>
+              <div class="mq">{% for q in m.questions %}<div class="q">{{ q }}</div>{% endfor %}</div>
+            </div>
+            {% endif %}
+
+            <div class="mblock">
+              <div class="mk">可迁移 / 不可迁移</div>
+              <div class="mpair">
+                <div class="mini warm">
+                  <div class="mk">可迁移到本品</div>
+                  <ul class="mlist">{% for x in m.migrate %}<li>{{ x }}</li>{% endfor %}</ul>
+                </div>
+                <div class="mini">
+                  <div class="mk">不可迁移（硬性禁止）</div>
+                  <ul class="mlist">{% for x in m.blocked %}<li>{{ x }}</li>{% endfor %}</ul>
+                </div>
+              </div>
+            </div>
+
+            <div class="mblock">
+              {% if m.has_script %}
+              <details class="script"><summary>展开原文台词（只学结构节奏，禁止照抄）</summary><p>{{ m.script }}</p></details>
+              {% else %}
+              <p class="note" style="margin:0">该样本未提供台本文案，不得臆造台词。</p>
+              {% endif %}
+            </div>
+          </div>
+          <div class="mfoot">
+            {% if m.url %}<a class="btn ghost" href="{{ m.url }}" target="_blank" rel="noopener noreferrer">{{ icon("play", 15) }} 去抖音看原视频</a>{% endif %}
+            {% if m.cm_url %}<a class="btn ghost" href="{{ m.cm_url }}" target="_blank" rel="noopener noreferrer">{{ icon("link", 15) }} 蝉妈妈视频详情</a>{% endif %}
+          </div>
+        </article>
+        {% endfor %}
+      </div>
+      {% if method_rule %}<div class="mrule" style="margin-top:14px"><b>迁移硬规则：</b>{{ method_rule }}</div>{% endif %}
+    </div>
+    {% else %}
+      <div class="card"><p class="note" style="margin:0">本次未获取到爆款视频数据；下列拆解按共性生成，不代表对真实爆款视频的分析。</p></div>
+    {% endif %}
+
+    <div class="card">
+      <div class="card-h"><h4>03 实战结构 · 三列时间轴</h4><span class="cn">为什么停下来 / 相信 / 愿意点商品</span></div>
+      <div class="table-wrap"><table class="md-table tbl-fixed timeline-table"><colgroup><col style="width:13%"><col style="width:29%"><col style="width:32%"><col style="width:26%"></colgroup>
+        <thead><tr><th>时间</th><th>画面拍了什么</th><th>口播或字幕说了什么</th><th>这段解决了什么顾虑</th></tr></thead><tbody>
+        {% for t in timeline %}<tr><td>{{ t.time }}</td><td>{{ t.picture }}</td><td>{{ t.oral }}</td><td>{{ t.concern }}</td></tr>{% endfor %}
+        </tbody></table></div>
+      <div class="card-h" style="margin-top:16px"><h4>跨样本交叉验证 &amp; 首轮测试假设</h4></div>
+      <ul class="clean">{% for h in cross_hypotheses %}<li>{{ h }}</li>{% endfor %}</ul>
+      <p class="note"><b>固定声明：</b>以上属于值得优先验证的测试假设，非因果证明。</p>
+    </div>
+    {% if breakdown %}
+    <div class="card ops-only">
+      <div class="card-h"><h4>拆解维度 · 双栏对照</h4><span class="cn">左：样本怎么做 · 右：迁移到本品</span></div>
+      {% for b in breakdown %}
+      <div style="margin-bottom:14px">
+        <div class="card-h" style="margin-bottom:8px"><h4 style="font-size:13.5px;color:var(--rose)">{{ b.title }}</h4></div>
+        <div class="two">
+          <div class="mini"><div class="mk">样本做法</div><div class="mv">{% if b.sample_html %}{{ b.sample_html | safe }}{% else %}<span class="note">未提供</span>{% endif %}</div></div>
+          <div class="mini warm"><div class="mk">迁移到本品</div><div class="mv">{% if b.apply_html %}{{ b.apply_html | safe }}{% else %}<span class="note">未提供</span>{% endif %}</div></div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- 04 口播脚本 -->
+  <section class="sec" id="s3">
+    <div class="sec-head"><span class="n">04</span><h3>0-58s 口播脚本</h3></div>
+    <p class="sec-sub">五段固定节奏。大字为纯口播台词，可直接做提词器；语气标签提示表演状态。</p>
+    {% if reproducibility %}<div class="card tight"><span class="badge plain">趋势与达人复现性</span> <span class="note">{{ reproducibility.note }}</span></div>{% endif %}
+    <div class="card tight" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+      <span class="note">点击复制全部纯口播台词，粘贴到提词器即可。</span>
+      <button class="btn solid" id="copyBtn" type="button">一键复制全部口播台词</button>
+    </div>
+    <div class="tl">
+      {% for s in script %}
+      <div class="tseg">
+        <div class="tbody">
+          <div class="th">
+            <span class="time">{{ s.label }}</span>
+            <span class="ttl">{{ s.title }}</span>
+            {% if s.tone %}<span class="badge accent">语气 · {{ s.tone }}</span>{% endif %}
+          </div>
+          <div class="line-big">{{ s.line or "（本段未解析到台词，见原稿）" }}</div>
+          <div class="two">
+            <div class="mini"><div class="mk">画面与景别</div><div class="mv">{{ s.shot or "—" }}</div></div>
+            <div class="mini"><div class="mk">花字{% if s.sound %} / 音效{% endif %}</div><div class="mv">{{ s.overlay or "—" }}{% if s.sound %}<br><span class="note">音效：{{ s.sound }}</span>{% endif %}</div></div>
+          </div>
+        </div>
+      </div>
+      {% endfor %}
+      {% if not script %}<div class="card"><p class="note" style="margin:0">未解析到口播脚本，请查看原始输出。</p></div>{% endif %}
+    </div>
+  </section>
+
+  <!-- 05 拍摄 -->
+  <section class="sec" id="s4">
+    <div class="sec-head"><span class="n">05</span><h3>拍摄执行</h3></div>
+    <p class="sec-sub">一次拍齐三套模板的素材，后期只做剪辑差异，不重复布景。</p>
+    <div class="card">
+      <div class="card-h"><h4>单账号首测控制变量卡</h4><span class="cn">只测开场钩子，不同时改价格与演示</span></div>
+      <div class="qual-grid">
+        <div class="mini-card"><div class="mk">锁定不变</div><ul class="clean"><li>中段核心演示与镜头顺序一致</li><li>商品链接、到手价与优惠口径一致</li><li>发布时间、投放与发布人群尽量一致</li></ul></div>
+        <div class="mini-card"><div class="mk">唯一变量</div><ul class="clean"><li>只替换 0–3s 开场钩子，拍 A/B 两条</li><li>其他五段结构、字幕与素材保持一致</li><li>首轮各发一条，按同一观察周期比较</li></ul></div>
+      </div>
+    </div>
+
+    {% if shooting.points %}
+    <div class="card">
+      <div class="card-h"><h4>① 拍摄核心四要点</h4><span class="cn">先定光线与稳定性</span></div>
+      <div class="grid2">
+        {% for p in shooting.points %}
+        <div class="mini-card"><div class="mk">{{ p.k }}</div><div class="mv">{{ p.v }}</div></div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if shooting.material_rows %}
+    <div class="card">
+      <div class="card-h"><h4>② 三套模板素材最大公约数核对</h4><span class="cn">一次拍齐</span></div>
+      <div class="table-wrap"><table class="md-table tbl-fixed material-table"><colgroup><col style="width:10%"><col style="width:29%"><col style="width:17%"><col style="width:29%"><col style="width:15%"></colgroup>
+        <thead><tr><th>编号</th><th>要拍的画面</th><th>使用片段/时间码</th><th>拍摄要求</th><th>共用或专用</th></tr></thead>
+        <tbody>
+        {% for m in shooting.material_rows %}
+          <tr><td class="num"><b>{{ m.no }}</b></td><td>{{ m.picture }}</td><td>{{ m.timecode }}<br><span class="tpltags">{{ m.tpl or "全部模板" }}</span></td>
+            <td>{{ m.requirement }}</td><td>{{ m.shared }}{% if m.tpl %} · {{ m.tpl }}{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% if shooting.material_note %}<p class="note">{{ shooting.material_note }}</p>{% endif %}
+    </div>
+    {% endif %}
+
+    {% if shooting.must_shoot %}
+    <div class="card">
+      <div class="card-h"><h4>③ 3 个 P0 必拍硬性镜头</h4><span class="cn">缺一不可</span></div>
+      <div class="must">
+        {% for m in shooting.must_shoot %}
+        <div class="mc">
+          <h6><span class="no">{{ loop.index }}</span>{{ m.name }}</h6>
+          {% for d in m.desc %}<p>{{ d }}</p>{% endfor %}
+          {% if m.cover %}<div class="cov">覆盖位置：{{ m.cover }}</div>{% endif %}
+        </div>
+        {% endfor %}
+      </div>
+
+      {% if shooting.lock_vars %}
+      <div class="divider"></div>
+      <div class="card-h"><h4>8 变量锁定核查表</h4><span class="cn">拍前逐项打勾</span></div>
+      <div class="grid2">
+        {% for v in shooting.lock_vars %}
+        <label class="check"><input type="checkbox"><span><b>{{ v.name }}</b>：{{ v.value }}</span></label>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% if shooting.red_line %}<div class="redline">{{ shooting.red_line }}</div>{% endif %}
+    </div>
+    {% endif %}
+
+    {% if shooting.shots %}
+    <div class="card">
+      <div class="card-h"><h4>④ 5 镜逐镜拍摄执行表</h4><span class="cn">按镜号顺序拍</span></div>
+      <div class="table-wrap"><table class="md-table tbl-fixed tbl-shoot">
+        <colgroup>
+          <col style="width:7%"><col style="width:8%"><col style="width:16%">
+          <col style="width:27%"><col style="width:7%"><col style="width:20%"><col style="width:15%">
+        </colgroup>
+        <thead><tr><th>镜号</th><th>时间段</th><th>景别与机位</th><th>画面动作细节</th><th>服务模板</th><th>对应口播要点</th><th>拍摄避坑</th></tr></thead>
+        <tbody>
+        {% for s in shooting.shots %}
+          <tr>
+            <td class="num"><b>{{ s.no }}</b></td>
+            <td class="num">{{ s.time }}</td>
+            <td>{{ s.scene or "—" }}</td>
+            <td>{{ s.action or "—" }}</td>
+            <td>{{ s.tpl or "—" }}</td>
+            <td>{{ s.line or "—" }}</td>
+            <td class="note">{{ s.pit or "—" }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+    {% endif %}
+
+    {% if shooting.prep %}
+    <div class="card">
+      <div class="card-h"><h4>⑤ 拍前准备清单</h4><span class="cn">按组核对</span></div>
+      <div class="grid3">
+        {% for g in shooting.prep %}
+        <div class="mini-card">
+          <div class="mk">{{ g.name }}</div>
+          {% for it in g["items"] %}
+          <div class="kv">{% if it.k %}<i>{{ it.k }}</i>{% endif %}{{ it.v }}</div>
+          {% endfor %}
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- 06 剪辑 -->
+  <section class="sec" id="s5">
+    <div class="sec-head"><span class="n">06</span><h3>A / B / C 三套剪辑方案</h3></div>
+    <p class="sec-sub">同一批素材，三种节奏。每套内含时间轴、剪映与 PR 参数、核心转化帧、素材清单与导出规格。</p>
+    <div class="tabs" data-tabs="plan">
+      {% for p in plans %}<button class="tab {% if loop.first %}on{% endif %}" type="button" data-g="plan" data-i="{{ loop.index0 }}">{{ p.name }} · {{ p.slogan }}</button>{% endfor %}
+    </div>
+    {% for p in plans %}
+    <div class="pane {% if loop.first %}on{% endif %}" data-g="plan" data-i="{{ loop.index0 }}">
+      <div class="card">
+        <div class="card-h"><h4>{{ p.name }}：{{ p.slogan }}</h4><span class="cn">按此顺序剪</span></div>
+        {% if p.fallbacks %}
+        <div class="mrule" style="margin:0 0 12px"><b>结构化兜底：</b>{{ p.fallbacks | join("、") }} 在模型原文中缺失或不可解析，已按 SOP 默认值补齐；请回原始输出核对后再拍。</div>
+        {% endif %}
+        {% if p.position %}
+        <div class="badges" style="margin-bottom:12px">
+          {% for kv in p.position %}<span class="chip {% if loop.first %}rose{% endif %}">{{ kv.k }}：{{ kv.v }}</span>{% endfor %}
+        </div>
+        {% endif %}
+
+        {% if p.segments %}
+        <div class="card-h" style="margin:14px 0 8px"><h4 style="font-size:13.5px">5 片段剪辑时间轴</h4></div>
+        <div class="table-wrap"><table class="md-table">
+          <thead><tr><th style="width:132px">片段</th><th>画面处理</th><th style="width:210px">花字标注</th><th style="width:200px">音效 / BGM</th></tr></thead>
+          <tbody>
+          {% for s in p.segments %}
+            <tr><td><b>{{ s.title }}</b>{% if s.time %}<br><span class="note">{{ s.time }}</span>{% endif %}</td>
+                <td>{{ s.scene or "—" }}</td><td>{{ s.overlay or "—" }}</td><td class="note">{{ s.sound or "—" }}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table></div>
+        {% endif %}
+
+        <div class="grid2" style="margin-top:14px">
+          <div class="mini-card"><div class="mk">剪映工程参数</div>
+            {% for kv in p.jianying %}<div class="kv">{% if kv.k %}<i>{{ kv.k }}</i>{% endif %}{{ kv.v }}</div>{% endfor %}
+            {% if not p.jianying %}<div class="kv note">原文未提供，且兜底失败，请联系管理员核对上游输出。</div>{% endif %}
+          </div>
+          <div class="mini-card"><div class="mk">PR 工程适配</div>
+            {% for kv in p.pr %}<div class="kv">{% if kv.k %}<i>{{ kv.k }}</i>{% endif %}{{ kv.v }}</div>{% endfor %}
+            {% if not p.pr %}<div class="kv note">原文未提供，且兜底失败，请联系管理员核对上游输出。</div>{% endif %}
+          </div>
+        </div>
+
+        {% if p.frames %}
+        <div class="card-h" style="margin:16px 0 8px"><h4 style="font-size:13.5px">2 个核心转化帧</h4></div>
+        <div class="grid2">
+          {% for f in p.frames %}
+          <div class="frame">
+            <h6>{{ f.title }}</h6>
+            {% if f.time %}<div class="kv"><i>时间码</i>{{ f.time }}</div>{% endif %}
+            {% if f.content %}<div class="kv"><i>画面内容</i>{{ f.content }}</div>{% endif %}
+            {% if f.badge %}<div class="kv"><i>角标文案</i>{{ f.badge }}</div>{% endif %}
+            {% if f.intent %}<div class="kv"><i>转化意图</i>{{ f.intent }}</div>{% endif %}
+          </div>
+          {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if p.material_rows %}
+        <div class="card-h" style="margin:16px 0 8px"><h4 style="font-size:13.5px">素材需求清单</h4></div>
+        <div class="table-wrap"><table class="md-table">
+          <thead><tr><th style="width:120px">素材编号</th><th>用途</th><th style="width:160px">标注</th></tr></thead>
+          <tbody>{% for m in p.material_rows %}<tr><td><b>{{ m.no }}</b></td><td>{{ m.use }}</td><td>{{ m.note }}</td></tr>{% endfor %}</tbody>
+        </table></div>
+        {% endif %}
+
+        {% if p.export %}
+        <div class="card-h" style="margin:16px 0 8px"><h4 style="font-size:13.5px">导出规格</h4></div>
+        <div class="badges">{% for e in p.export %}<span class="badge plain">{{ e }}</span>{% endfor %}</div>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </section>
+
+  <!-- 07 一品三版 -->
+  <section class="sec" id="s7">
+    <div class="sec-head"><span class="n">07</span><h3>一品三版脚本（A / B / C 变体）</h3></div>
+    <p class="sec-sub">同一品，三种开场与收口。任意两版连续 8 字相同即不合格。</p>
+    <div class="card tight ops-only">
+      {% if variant_overlap %}
+      <span class="badge bad">重复自查未通过</span> <span class="note">{{ variant_overlap | join("；") }}</span>
+      {% else %}
+      <span class="badge ok">重复自查通过</span> <span class="note">未发现连续 8 字重复；同一账号 7 天内不重复同版。</span>
+      {% endif %}
+      {% if variant_issues %}
+      <span class="badge bad">结构自查未通过</span> <span class="note">{{ variant_issues | join("；") }}</span>
+      {% endif %}
+    </div>
+    {% if admission_restrictions %}
+    <div class="card tight">
+      <span class="badge plain">按 02 准入闸限制清单生成</span>
+      <span class="note">{{ admission_restrictions | join("；") }}</span>
+    </div>
+    {% endif %}
+
+    {% if variants %}
+    <div class="card tight">
+      <span class="badge plain">三版结构自检</span>
+      <span class="note">{% for v in variants %}{{ v.key }} 版 {{ v.seg_count }} 段{% if v.complete %}（齐全）{% else %}（缺段，见下方提示）{% endif %}{% if not loop.last %} · {% endif %}{% endfor %}｜每版固定 5 段：0-3s / 3-15s / 15-35s / 35-50s / 50-58s</span>
+    </div>
+    <div class="tabs" data-tabs="var">
+      {% for v in variants %}<button class="tab {% if loop.first %}on{% endif %}" type="button" data-g="var" data-i="{{ loop.index0 }}">{{ v.key }} 版 · {{ v.seg_count }} 段</button>{% endfor %}
+    </div>
+    {% for v in variants %}
+    <div class="pane {% if loop.first %}on{% endif %}" data-g="var" data-i="{{ loop.index0 }}">
+      <div class="card">
+        <div class="card-h"><h4>{{ v.headline }}</h4><span class="cn">{{ v.key }} 版 · {{ v.seg_count }} 段</span></div>
+        {% if v.note %}<p class="note">{{ v.note }}</p>{% endif %}
+        {% if not v.complete %}
+        <p class="note"><span class="badge warn">结构不完整</span> 本版仅解析到 {{ v.seg_count }} 段，缺的段请回到原始输出核对，看板不补写台词。</p>
+        {% endif %}
+        <div class="tl" style="margin-top:12px">
+          {% for s in v.segments %}
+          <div class="tseg"><div class="tbody">
+            <div class="th"><span class="time">{{ s.label }}</span><span class="ttl">{{ s.title }}</span>{% if s.tone %}<span class="badge accent">{{ s.tone }}</span>{% endif %}</div>
+            <div class="line-big">{{ s.line }}</div>
+            <div class="two">
+              <div class="mini"><div class="mk">画面与景别</div><div class="mv">{{ s.shot or "—" }}</div></div>
+              <div class="mini"><div class="mk">花字 / 音效</div><div class="mv">{{ s.overlay or "—" }}{% if s.sound %}<br><span class="note">音效：{{ s.sound }}</span>{% endif %}</div></div>
+            </div>
+          </div></div>
+          {% endfor %}
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+    {% else %}
+    <div class="card"><p class="note" style="margin:0">本次未生成一品三版脚本。</p></div>
+    {% endif %}
+  </section>
+
+  <!-- 08 四关 -->
+  <section class="sec ops-only" id="s6">
+    <div class="sec-head"><span class="n">08</span><h3>分销四关、达人号门槛与达人分层</h3></div>
+    <p class="sec-sub">四关只比较区间下限，不做区间数学运算；销售额/销量原样引用。</p>
+    <div class="card">
+      {% if author_gate %}<div class="mini warm" style="margin-bottom:12px"><div class="mk">达人号销售额 ≥ 2.5 万</div><div class="mv">{{ author_gate.text }}</div></div>{% endif %}
+      {% if commission_conflicts %}<div class="mini" style="margin-bottom:12px"><div class="mk">佣金口径提示</div><div class="mv">{% for c in commission_conflicts %}{{ c }}{% if not loop.last %}；{% endif %}{% endfor %}</div></div>{% endif %}
+      <div class="table-wrap"><table class="md-table">
+        <thead><tr><th>商品</th><th style="width:110px">四关</th><th>能赚</th><th>能卖</th><th>能交付</th><th>能合规</th></tr></thead>
+        <tbody>
+        {% for g in gates %}
+          <tr>
+            <td>{{ g.name }}</td>
+            <td>{% if g.earn.tone == 'ok' %}<span class="badge ok">通过</span>{% elif g.earn.tone == 'warn' %}<span class="badge warn">注意</span>{% elif g.earn.tone == 'bad' %}<span class="badge bad">不通过</span>{% else %}<span class="badge neu">—</span>{% endif %}</td>
+            <td><span class="badge {{ g.earn.tone }}">{{ g.earn.status }}</span><div class="note">{{ g.earn.reason }}</div></td>
+            <td><span class="badge {{ g.sell.tone }}">{{ g.sell.status }}</span><div class="note">{{ g.sell.reason }}</div></td>
+            <td><span class="badge {{ g.deliver.tone }}">{{ g.deliver.status }}</span><div class="note">{{ g.deliver.reason }}</div></td>
+            <td><span class="badge {{ g.compliance.tone }}">{{ g.compliance.status }}</span><div class="note">{{ g.compliance.reason }}</div></td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+    </div>
+
+    {% if tiers %}
+    <div class="card">
+      <div class="card-h"><h4>达人分层分派建议</h4><span class="cn">只给判断依据</span></div>
+      <div class="table-wrap"><table class="md-table">
+        <thead><tr><th>层级</th><th>规模</th><th>选什么品</th><th>目标</th><th>脚本侧重</th><th>理由</th><th>节奏</th></tr></thead>
+        <tbody>{% for t in tiers %}<tr><td><b>{{ t.tier }}</b></td><td>{{ t.scale }}</td><td>{{ t.pick }}</td><td>{{ t.goal }}</td><td>{{ t.focus }}</td><td class="note">{{ t.reason }}</td><td>{{ t.cadence }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- 09 违规词 -->
+  <section class="sec ops-only" id="s8">
+    <div class="sec-head"><span class="n">09</span><h3>违规词多位置审查</h3></div>
+    <p class="sec-sub">商品标题 → 口播 → 字幕/花字/封面/话题词 → 评论区置顶，逐位置查，不只清口播。</p>
+    <div class="card">
+      <p class="note" style="margin:0 0 10px">{{ surface_summary }}</p>
+      {% if surface_hits %}
+      <div class="table-wrap"><table class="md-table tbl-fixed">
+        <colgroup>
+          <col style="width:13%"><col style="width:15%"><col style="width:9%">
+          <col style="width:21%"><col style="width:34%"><col style="width:8%">
+        </colgroup>
+        <thead><tr><th>位置</th><th>命中原文</th><th>类别</th><th>判定</th><th>处理动作</th><th>风险</th></tr></thead>
+        <tbody>
+        {% for h in surface_hits %}
+          <tr><td><b>{{ h.surface }}</b></td><td>{{ h.word }}</td><td>{{ h.category }}</td>
+              <td class="jcell">{% if (h.judgement or '')|length <= 6 %}<span class="badge {% if '删' in (h.judgement or '') or '禁' in (h.judgement or '') %}bad{% else %}warn{% endif %}">{{ h.judgement }}</span>{% else %}<span class="jtxt">{{ h.judgement }}</span>{% endif %}</td>
+              <td>{{ h.action }}</td><td>{{ h.level }}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% else %}
+      <p class="note" style="margin:0">本次未命中违规词。</p>
+      {% endif %}
+      {% if wording_fixes %}
+      <div class="divider"></div>
+      <div class="card-h"><h4 style="font-size:13px">措辞闸自动改写记录（06/07 正文已同步更新）</h4></div>
+      <div class="badges">
+        {% for f in wording_fixes %}<span class="badge warn">{{ f.where }}：「{{ f.from }}」→「{{ f.to or "删除" }}」</span>{% endfor %}
+      </div>
+      {% endif %}
+      <p class="note" style="margin-top:12px">降级规则：D 类无注册证必删且不得换近义词；E 类无功效评价报告只留体感（用着舒服、不紧绷、摸着软、上妆服帖、凉凉的）；“加我觉得”不能洗白功效宣称。发布前最终审核由甲方负责。</p>
+    </div>
+  </section>
+
+  <!-- 10 口径与交付 -->
+  <section class="sec ops-only" id="s10">
+    <div class="sec-head"><span class="n">10</span><h3>口径声明与交付回流</h3></div>
+    <p class="sec-sub">数据口径随成品一起交付；发布后按同一张表回填效果。</p>
+    <div class="grid2">
+      <div class="card">
+        <div class="card-h"><h4>口径声明</h4><span class="cn">不得混用</span></div>
+        <ul class="clean">{% for c in data_caliber %}<li>{{ c }}</li>{% endfor %}</ul>
+      </div>
+      <div class="card">
+        <div class="card-h"><h4>交付清单</h4><span class="cn">发布前逐项打勾</span></div>
+        {% for item in ["三套成片（A/B/C）", "时间码表 + .srt 字幕", "字体包 + BGM 授权说明", "剪映 / PR 工程文件", "拍摄原片 + 替换记录表", "商家核实清单（如有阻断项）"] %}
+        <label class="check"><input type="checkbox" data-delivery-item="{{ loop.index0 }}"><span>{{ item }}</span><span class="review-print-check" data-print-check="{{ loop.index0 }}" aria-hidden="true">☐</span></label>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="card" id="reviewCard" data-review-scope="{{ meta.primary_name | default('未命名商品', true) }}|{{ meta.generated_at | default('', true) }}|{{ meta.download_name | default('', true) }}">
+      <div class="card-h">
+        <h4>运营人工复盘表</h4><span class="cn">运营人工填写，不自动拉数</span>
+        <div class="review-actions">
+          <label class="note">统计周期 <input class="review-input" id="reviewPeriod" data-review-period style="width:150px" value="{{ meta.stat_window | default('', true) }}" placeholder="点击填写"></label>
+          <button type="button" class="btn" id="clearReviewBtn">清空重填</button>
+          <button type="button" class="btn solid" id="exportReviewBtn">导出复盘表 (.csv)</button>
+        </div>
+      </div>
+      <p class="review-status" id="reviewStatus" role="status">填写后自动暂存在本机；离线刷新可恢复。导出的 CSV 含 UTF-8 BOM，可直接用 Windows Excel 打开。</p>
+      <div class="table-wrap"><table class="md-table tbl-fixed review-table"><colgroup><col style="width:8%"><col style="width:12%"><col style="width:12%"><col style="width:13%"><col style="width:11%"><col style="width:11%"><col style="width:33%"></colgroup>
+      <thead><tr><th>版本</th><th>播放</th><th>互动</th><th>商品点击</th><th>成交</th><th>退款</th><th>评论新增疑问</th></tr></thead><tbody>
+      {% for v in ("A", "B", "C") %}
+      <tr>
+        <td>{{ v }} 版</td>
+        {% for metric, label in [("play", "播放"), ("engagement", "互动"), ("clicks", "商品点击"), ("orders", "成交"), ("refunds", "退款")] %}
+        <td><input class="review-input" type="text" inputmode="numeric" data-review-field data-version="{{ v }}" data-metric="{{ metric }}" aria-label="{{ v }}版{{ label }}" placeholder="点击填写"><span class="review-print-value" data-print-for="{{ v }}-{{ metric }}" aria-hidden="true"></span></td>
+        {% endfor %}
+        <td><textarea class="review-textarea" rows="2" data-review-field data-version="{{ v }}" data-metric="questions" aria-label="{{ v }}版评论新增疑问" placeholder="点击填写"></textarea><span class="review-print-value" data-print-for="{{ v }}-questions" aria-hidden="true"></span></td>
+      </tr>
+      {% endfor %}
+      </tbody></table></div>
+      <p class="note">只记录平台实际可获取的数据；不采集或推断平台未提供的帧级行为数据。</p>
+    </div>
+  </section>
+
+  <footer>
+    数据来源：{{ meta.data_source_note }}<br>
+    生成时间 {{ meta.generated_at }} · 本看板为离线单文件，零外部依赖，可直接打印或导出 PDF。
+  </footer>
+</div></main>
+
+<div class="toast" id="toast">已复制</div>
+
+<script>
+var COPY_TXT = {{ copy_txt | tojson }};
+(function(){
+  var btn = document.getElementById("copyBtn");
+  var toast = document.getElementById("toast");
+  function flash(msg){
+    if(!toast) return;
+    toast.textContent = msg || "已复制";
+    toast.classList.add("on");
+    setTimeout(function(){ toast.classList.remove("on"); }, 1800);
+  }
+  function fallbackCopy(text){
+    var ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand("copy"); flash("已复制，可粘贴到提词器"); }
+    catch(e){ flash("复制失败，请手动选择"); }
+    document.body.removeChild(ta);
+  }
+  if(btn){
+    btn.addEventListener("click", function(){
+      if(navigator.clipboard && navigator.clipboard.writeText){
+        navigator.clipboard.writeText(COPY_TXT).then(function(){ flash("已复制，可粘贴到提词器"); },
+          function(){ fallbackCopy(COPY_TXT); });
+      } else { fallbackCopy(COPY_TXT); }
+    });
+  }
+  // 标签页：按钮 + 面板按 data-g / data-i 配对
+  var tabs = document.querySelectorAll(".tab[data-g]");
+  Array.prototype.forEach.call(tabs, function(t){
+    t.addEventListener("click", function(){
+      var g = t.getAttribute("data-g"), i = t.getAttribute("data-i");
+      Array.prototype.forEach.call(document.querySelectorAll('.tab[data-g="'+g+'"]'), function(x){
+        x.classList.toggle("on", x === t);
+      });
+      Array.prototype.forEach.call(document.querySelectorAll('.pane[data-g="'+g+'"]'), function(p){
+        p.classList.toggle("on", p.getAttribute("data-i") === i);
+      });
+    });
+  });
+  // 目录高亮
+  var links = document.querySelectorAll("#nav a");
+  var sections = [];
+  Array.prototype.forEach.call(links, function(a){
+    var id = a.getAttribute("href").slice(1);
+    var el = document.getElementById(id);
+    if(el) sections.push({el:el, a:a});
+  });
+  if("IntersectionObserver" in window){
+    var io = new IntersectionObserver(function(entries){
+      entries.forEach(function(en){
+        if(en.isIntersecting){
+          Array.prototype.forEach.call(links, function(x){ x.classList.remove("on"); });
+          sections.forEach(function(s){ if(s.el === en.target) s.a.classList.add("on"); });
+        }
+      });
+    }, {rootMargin:"-20% 0px -70% 0px"});
+    sections.forEach(function(s){ io.observe(s.el); });
+  }
+
+  // 双视图：打印与下载均保留当前选中视图。
+  var viewButtons = document.querySelectorAll("[data-view-btn]");
+  function setView(view){
+    document.body.setAttribute("data-view", view);
+    Array.prototype.forEach.call(viewButtons, function(b){
+      b.classList.toggle("active", b.getAttribute("data-view-btn") === view);
+    });
+    try{ localStorage.setItem("meika_board_view", view); }catch(e){}
+  }
+  Array.prototype.forEach.call(viewButtons, function(b){
+    b.addEventListener("click", function(){ setView(b.getAttribute("data-view-btn")); });
+  });
+  try{ setView(localStorage.getItem("meika_board_view") || "creator"); }catch(e){ setView("creator"); }
+
+  // ---------------------------------------------------------------- 运营人工复盘
+  // 仅操作本页 DOM 与 localStorage；file:// 离线打开同样可用，不发起任何请求。
+  var REVIEW_META = {
+    "product": {{ meta.primary_name | default('未命名商品', true) | tojson }},
+    "period": {{ meta.stat_window | default('', true) | tojson }},
+    "generatedAt": {{ meta.generated_at | default('', true) | tojson }},
+    "run": {{ meta.download_name | default('', true) | tojson }}
+  };
+  var reviewFields = document.querySelectorAll("[data-review-field]");
+  var deliveryItems = document.querySelectorAll("[data-delivery-item]");
+  var reviewPeriod = document.getElementById("reviewPeriod");
+  var reviewStatus = document.getElementById("reviewStatus");
+  var reviewScope = JSON.stringify([REVIEW_META.product, REVIEW_META.generatedAt, REVIEW_META.run]);
+  var reviewHash = 2166136261;
+  for(var ri = 0; ri < reviewScope.length; ri++){
+    reviewHash ^= reviewScope.charCodeAt(ri);
+    reviewHash = Math.imul(reviewHash, 16777619);
+  }
+  var REVIEW_KEY = "meika_ops_review_v1:" + (reviewHash >>> 0) + ":" + encodeURIComponent(REVIEW_META.product).slice(0, 120);
+
+  function fieldKey(el){ return el.getAttribute("data-version") + "-" + el.getAttribute("data-metric"); }
+  function syncReviewMirrors(root){
+    root = root || document;
+    Array.prototype.forEach.call(root.querySelectorAll("[data-review-field]"), function(el){
+      var mirror = root.querySelector('[data-print-for="' + fieldKey(el) + '"]');
+      if(mirror) mirror.textContent = el.value || "";
+    });
+    Array.prototype.forEach.call(root.querySelectorAll("[data-delivery-item]"), function(el){
+      var mirror = root.querySelector('[data-print-check="' + el.getAttribute("data-delivery-item") + '"]');
+      if(mirror) mirror.textContent = el.checked ? "☑" : "☐";
+    });
+  }
+  function collectReview(){
+    var values = {};
+    Array.prototype.forEach.call(reviewFields, function(el){ values[fieldKey(el)] = el.value; });
+    var delivery = {};
+    Array.prototype.forEach.call(deliveryItems, function(el){
+      delivery[el.getAttribute("data-delivery-item")] = el.checked;
+    });
+    return {values: values, delivery: delivery, period: reviewPeriod ? reviewPeriod.value : ""};
+  }
+  function saveReview(){
+    if(!reviewFields.length) return;
+    try{
+      localStorage.setItem(REVIEW_KEY, JSON.stringify(collectReview()));
+      if(reviewStatus) reviewStatus.textContent = "已自动暂存在本机；离线刷新可恢复。";
+    }catch(e){
+      if(reviewStatus) reviewStatus.textContent = "浏览器未允许本地暂存；本次填写仍可编辑并导出 CSV。";
+    }
+    syncReviewMirrors();
+  }
+  function resizeReviewTextareas(){
+    Array.prototype.forEach.call(reviewFields, function(el){
+      if(el.tagName !== "TEXTAREA") return;
+      el.style.height = "auto";
+      el.style.height = Math.max(64, el.scrollHeight) + "px";
+    });
+  }
+  function restoreReview(){
+    if(!reviewFields.length) return;
+    try{
+      var raw = localStorage.getItem(REVIEW_KEY);
+      if(!raw) return;
+      var saved = JSON.parse(raw);
+      Array.prototype.forEach.call(reviewFields, function(el){
+        var value = saved.values && saved.values[fieldKey(el)];
+        if(typeof value === "string") el.value = value;
+      });
+      Array.prototype.forEach.call(deliveryItems, function(el){
+        var key = el.getAttribute("data-delivery-item");
+        el.checked = !!(saved.delivery && saved.delivery[key]);
+      });
+      if(reviewPeriod && typeof saved.period === "string") reviewPeriod.value = saved.period;
+      if(reviewStatus) reviewStatus.textContent = "已恢复本机上次暂存的复盘数据与交付清单。";
+    }catch(e){
+      if(reviewStatus) reviewStatus.textContent = "本机暂存数据无法读取，已显示空白表格。";
+    }
+  }
+  function csvCell(value){
+    var text = value == null ? "" : String(value);
+    return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+  }
+  function reviewDate(){
+    var d = new Date();
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
+  function exportReviewCsv(){
+    var state = collectReview();
+    var period = state.period || REVIEW_META.period || "";
+    var rows = [["商品名", "统计周期", "版本", "播放", "互动", "商品点击", "成交", "退款", "评论新增疑问"]];
+    ["A", "B", "C"].forEach(function(version){
+      rows.push([REVIEW_META.product, period, version + "版", state.values[version + "-play"] || "",
+        state.values[version + "-engagement"] || "", state.values[version + "-clicks"] || "",
+        state.values[version + "-orders"] || "", state.values[version + "-refunds"] || "",
+        state.values[version + "-questions"] || ""]);
+    });
+    // 关键：开头显式加入 UTF-8 BOM，Windows Excel 打开中文不乱码。
+    var csv = "\uFEFF" + rows.map(function(row){ return row.map(csvCell).join(","); }).join("\r\n");
+    var blob = new Blob([csv], {type:"text/csv;charset=utf-8"});
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    var shortName = (REVIEW_META.product || "商品").replace(/[\\/:*?"<>|]/g, "_").slice(0, 24);
+    a.href = url;
+    a.download = "运营复盘-" + shortName + "-" + reviewDate() + ".csv";
+    a.style.display = "none";
+    document.body.appendChild(a); a.click();
+    setTimeout(function(){ URL.revokeObjectURL(url); a.remove(); }, 1500);
+    if(reviewStatus) reviewStatus.textContent = "复盘 CSV 已开始下载（UTF-8 BOM）。";
+  }
+  Array.prototype.forEach.call(reviewFields, function(el){
+    el.addEventListener("input", saveReview);
+    el.addEventListener("change", saveReview);
+  });
+  Array.prototype.forEach.call(deliveryItems, function(el){
+    el.addEventListener("change", saveReview);
+  });
+  if(reviewPeriod) reviewPeriod.addEventListener("input", saveReview);
+  var clearReviewBtn = document.getElementById("clearReviewBtn");
+  if(clearReviewBtn) clearReviewBtn.addEventListener("click", function(){
+    if(!window.confirm("确定清空本看板的复盘数据与交付勾选吗？此操作不可撤销。")) return;
+    Array.prototype.forEach.call(reviewFields, function(el){ el.value = ""; });
+    Array.prototype.forEach.call(deliveryItems, function(el){ el.checked = false; });
+    if(reviewPeriod) reviewPeriod.value = REVIEW_META.period || "";
+    try{ localStorage.removeItem(REVIEW_KEY); }catch(e){}
+    syncReviewMirrors(); resizeReviewTextareas();
+    if(reviewStatus) reviewStatus.textContent = "已清空，可重新填写；填写后会自动暂存。";
+  });
+  var exportReviewBtn = document.getElementById("exportReviewBtn");
+  if(exportReviewBtn) exportReviewBtn.addEventListener("click", exportReviewCsv);
+  restoreReview(); resizeReviewTextareas(); syncReviewMirrors();
+
+  // ---------------------------------------------------------------- 下载报告
+  // 纯前端 Blob，不联网、不依赖 CDN；下载的是「规范化」后的完整单文件。
+  var REPORT_NAME = {{ meta.download_name | tojson }};
+
+  function normalizeCopy(root){
+    // 1) 标签页恢复默认（只留第一版），避免下载后只剩用户当时点开的那一版
+    Array.prototype.forEach.call(root.querySelectorAll(".tab[data-g]"), function(t){
+      t.classList.toggle("on", t.getAttribute("data-i") === "0");
+    });
+    Array.prototype.forEach.call(root.querySelectorAll(".pane[data-g]"), function(p){
+      p.classList.toggle("on", p.getAttribute("data-i") === "0");
+    });
+    // 2) 清掉调试/临时状态
+    root.removeAttribute("data-probe");
+    root.removeAttribute("data-clip");
+    Array.prototype.forEach.call(root.querySelectorAll("[data-probe],[data-clip]"), function(el){
+      el.removeAttribute("data-probe"); el.removeAttribute("data-clip");
+    });
+    return root;
+  }
+
+  function buildReport(){
+    var clone = normalizeCopy(document.documentElement.cloneNode(true));
+    // 把运行时表单值/勾选状态写进克隆节点，下载的报告脱离本机暂存也能完整还原。
+    Array.prototype.forEach.call(clone.querySelectorAll("[data-review-field]"), function(el, index){
+      var live = reviewFields[index];
+      el.setAttribute("value", live ? live.value : "");
+      if(el.tagName === "TEXTAREA") el.textContent = live ? live.value : "";
+    });
+    Array.prototype.forEach.call(clone.querySelectorAll("[data-delivery-item]"), function(el, index){
+      var live = deliveryItems[index];
+      if(live && live.checked) el.setAttribute("checked", "checked");
+      else el.removeAttribute("checked");
+    });
+    var clonedPeriod = clone.querySelector("#reviewPeriod");
+    if(clonedPeriod && reviewPeriod) clonedPeriod.setAttribute("value", reviewPeriod.value);
+    syncReviewMirrors(clone);
+    return "<!DOCTYPE html>\n" + clone.outerHTML;
+  }
+
+  function downloadReport(){
+    try{
+      var html = buildReport();
+      var blob = new Blob([html], {type:"text/html;charset=utf-8"});
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement("a");
+      a.href = url; a.download = REPORT_NAME;
+      a.style.display = "none";
+      document.body.appendChild(a); a.click();
+      setTimeout(function(){ URL.revokeObjectURL(url); a.remove(); }, 1500);
+      flash("报告已开始下载（" + REPORT_NAME + "）");
+    }catch(e){
+      flash("下载失败：" + (e && e.message ? e.message : "浏览器不支持"));
+    }
+  }
+
+  ["dlBtn", "dlBtnSide"].forEach(function(id){
+    var b = document.getElementById(id);
+    if(b) b.addEventListener("click", downloadReport);
+  });
+  var pb = document.getElementById("printBtn");
+  if(pb) pb.addEventListener("click", function(){ window.print(); });
+
+  // 打印时展开所有折叠（原文台词等），打完恢复，保证 PDF 是完整报告
+  var reopened = [];
+  function openAll(){
+    syncReviewMirrors();
+    reopened = [];
+    Array.prototype.forEach.call(document.querySelectorAll("details"), function(d){
+      if(!d.open){ reopened.push(d); d.open = true; }
+    });
+  }
+  function restoreAll(){
+    reopened.forEach(function(d){ d.open = false; });
+    reopened = [];
+  }
+  if(window.matchMedia){
+    window.addEventListener("beforeprint", openAll);
+    window.addEventListener("afterprint", restoreAll);
+  }
+})();
+</script>
+</body>
+</html>

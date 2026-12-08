@@ -1,0 +1,30 @@
+<Slide style={{ width: 1280, height: 720, background: '#F8F5F0', padding: 60, flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#102224', fontWeight: 'bold' }}>同行公司普遍卡在这四道坎</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D9CFC2', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 56, marginTop: 28 }}>
+    <Box style={{ width: 300 }}>
+      <Text style={{ fontSize: 22, color: '#102224', fontWeight: 'bold', lineHeight: 1.45 }}>不是缺内容，是缺一条能稳定复用、且不出事的生产线。</Text>
+      <Text style={{ fontSize: 16, color: '#6C7C7C', lineHeight: 1.6, marginTop: 18 }}>四个环节各自靠人盯，产能上不去、风险压不住、成本还算不清。</Text>
+    </Box>
+    <Box style={{ flex: 1, flexDirection: 'column', gap: 14 }}>
+      {[
+        { no: '01', t: '选品靠经验', d: '品名、价格、佣金口径不一致，主推与备选说不清依据。' },
+        { no: '02', t: '脚本同质化', d: '多达人共用一套话术，连续重复句被平台判重、流量互相稀释。' },
+        { no: '03', t: '违规词人工漏检', d: '标题、花字、评论区各查一遍，仍会漏掉功效与医疗类表述。' },
+        { no: '04', t: '部署与成本失控', d: '依赖云端工作流与自购服务器，多机并跑重复扣积分。' },
+      ].map((it, i) => (
+        <Box key={i} style={{ flexDirection: 'row', gap: 20, alignItems: 'flex-start', paddingBottom: 14, borderBottom: i < 3 ? '1px solid #D9CFC2' : 'none' }}>
+          <Text style={{ fontSize: 20, color: '#F26A4B', fontWeight: 'bold', width: 44 }}>{it.no}</Text>
+          <Box style={{ flex: 1 }}>
+            <Text style={{ fontSize: 22, color: '#102224', fontWeight: 'bold' }}>{it.t}</Text>
+            <Text style={{ fontSize: 16, color: '#6C7C7C', lineHeight: 1.5, marginTop: 4 }}>{it.d}</Text>
+          </Box>
+        </Box>
+      ))}
+    </Box>
+  </Box>
+  <Box style={{ marginTop: 'auto', flexDirection: 'row', justifyContent: 'space-between' }}>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>美妆带货智能体工作台 · 同行复用方案</Text>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>03 / 11</Text>
+  </Box>
+</Slide>

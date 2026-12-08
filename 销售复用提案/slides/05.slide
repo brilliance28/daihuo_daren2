@@ -1,0 +1,36 @@
+<Slide style={{ width: 1280, height: 720, background: '#F8F5F0', padding: 60, flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#102224', fontWeight: 'bold' }}>选品不再靠感觉：四关判定 + 达人分层</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D9CFC2', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 52, marginTop: 28 }}>
+    <Box style={{ width: 560, flexDirection: 'column', gap: 16 }}>
+      {[
+        { t: '能赚', d: '高佣不等于净赚，佣金口径与到手价分开看。' },
+        { t: '能卖', d: '近 7 天销量与销售额区间原样引用，不做区间运算。' },
+        { t: '能交付', d: '功效与资质要求匹配，饱和品不占推荐位第一。' },
+        { t: '能合规', d: '医疗敷料、祛痘等高风险品类直接判❌，不进主推。' },
+      ].map((it, i) => (
+        <Box key={i} style={{ flexDirection: 'row', gap: 18, alignItems: 'flex-start', paddingBottom: 14, borderBottom: '1px solid #D9CFC2' }}>
+          <Text style={{ fontSize: 22, color: '#F26A4B', fontWeight: 'bold', width: 80 }}>{it.t}</Text>
+          <Text style={{ fontSize: 17, color: '#1D2B2C', lineHeight: 1.5, flex: 1 }}>{it.d}</Text>
+        </Box>
+      ))}
+    </Box>
+    <Box style={{ flex: 1 }}>
+      <Text style={{ fontSize: 18, color: '#6C7C7C' }}>达人号销售额门槛</Text>
+      <Box style={{ flexDirection: 'row', alignItems: 'flex-end', marginTop: 8 }}>
+        <Text style={{ fontSize: 72, color: '#F26A4B', fontWeight: 'bold', lineHeight: 1.1 }}>2.5</Text>
+        <Text style={{ fontSize: 24, color: '#F26A4B', fontWeight: 'bold', paddingBottom: 10, marginLeft: 8 }}>万</Text>
+      </Box>
+      <Text style={{ fontSize: 16, color: '#6C7C7C', lineHeight: 1.5, marginTop: 10 }}>渠道未标注时，用商品近 7 天销售额区间下限近似，并注明口径。</Text>
+      <Box style={{ marginTop: 26, padding: 16, background: '#FFFFFF', borderLeft: '4px solid #F26A4B' }}>
+        <Text style={{ fontSize: 17, color: '#102224', fontWeight: 'bold' }}>佣金口径冲突提示</Text>
+        <Text style={{ fontSize: 16, color: '#6C7C7C', lineHeight: 1.5, marginTop: 6 }}>同一商品的平台佣金与结算佣金不一致时单独标出，避免按错口径报数。</Text>
+      </Box>
+      <Text style={{ fontSize: 17, color: '#1D2B2C', lineHeight: 1.5, marginTop: 22 }}>输出主推 / 备选商品，并给出达人分层分派建议。</Text>
+    </Box>
+  </Box>
+  <Box style={{ marginTop: 'auto', flexDirection: 'row', justifyContent: 'space-between' }}>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>美妆带货智能体工作台 · 同行复用方案</Text>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>05 / 11</Text>
+  </Box>
+</Slide>

@@ -1,0 +1,33 @@
+<Slide style={{ width: 1280, height: 720, background: '#102224', padding: 60, flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#F8F5F0', fontWeight: 'bold' }}>一品三版不撞车，五类违规词逐位置扫</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D9CFC2', opacity: 0.4, marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', alignItems: 'flex-end', gap: 20, marginTop: 24 }}>
+    <Text style={{ fontSize: 72, color: '#F26A4B', fontWeight: 'bold', lineHeight: 1.1 }}>8</Text>
+    <Text style={{ fontSize: 24, color: '#F8F5F0', fontWeight: 'bold', paddingBottom: 12 }}>字重复即整轮失败</Text>
+  </Box>
+  <Text style={{ fontSize: 16, color: '#D9CFC2', lineHeight: 1.5, marginTop: 8 }}>A / B / C 三版共用卖点顺序，但开场、场景、收口各不相同；任意两版连续 8 字相同，整轮判为失败重跑。</Text>
+  <Box style={{ flexDirection: 'row', gap: 20, marginTop: 26 }}>
+    {[
+      { k: 'A 版', w: 300, d: '痛点开场 · 通勤场景 · 结果式收口' },
+      { k: 'B 版', w: 380, d: '成分视角 · 居家场景 · 对比式收口' },
+      { k: 'C 版', w: 420, d: '体感描述 · 妆前场景 · 清单式收口' },
+    ].map((v, i) => (
+      <Box key={i} style={{ width: v.w, padding: 18, background: '#1A3234', borderTop: '3px solid #F26A4B' }}>
+        <Text style={{ fontSize: 22, color: '#F8F5F0', fontWeight: 'bold' }}>{v.k}</Text>
+        <Text style={{ fontSize: 16, color: '#D9CFC2', lineHeight: 1.5, marginTop: 8 }}>{v.d}</Text>
+      </Box>
+    ))}
+  </Box>
+  <Text style={{ fontSize: 18, color: '#F8F5F0', fontWeight: 'bold', marginTop: 30 }}>五类违规词 · 五个位置逐项扫描</Text>
+  <Box style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+    {['A 极限词', 'B 医疗疗效', 'C 高风险夸大', 'D 特妆证词', 'E 功效报告词'].map((w, i) => (
+      <Box key={i} style={{ flex: 1, padding: 12, background: '#1A3234', borderBottom: '2px solid #D9CFC2' }}>
+        <Text style={{ fontSize: 16, color: '#F8F5F0', textAlign: 'center', fontWeight: 'bold' }}>{w}</Text>
+      </Box>
+    ))}
+  </Box>
+  <Box style={{ marginTop: 'auto', flexDirection: 'row', justifyContent: 'space-between' }}>
+    <Text style={{ fontSize: 14, color: '#D9CFC2' }}>美妆带货智能体工作台 · 同行复用方案</Text>
+    <Text style={{ fontSize: 14, color: '#D9CFC2' }}>06 / 11</Text>
+  </Box>
+</Slide>

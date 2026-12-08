@@ -1,0 +1,25 @@
+<Slide style={{ width: 1280, height: 720, background: '#F8F5F0', padding: 60, flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#102224', fontWeight: 'bold' }}>一条链路，把「选品」直接推到「可执行看板」</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D9CFC2', marginTop: 16 }} />
+  <Text style={{ fontSize: 18, color: '#6C7C7C', lineHeight: 1.5, marginTop: 22 }}>八个环节由同一份结构化候选数据驱动，品名、品牌、佣金与价格全程硬绑定。</Text>
+  <Box style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 36 }}>
+    {[
+      '四关选品', '达人分层', '爆款拆解', '脚本重写', '一品三版', '五类合规', '拍摄剪辑', '看板导出',
+    ].map((n, i) => (
+      <Box key={i} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <Box style={{ width: 116, padding: 14, background: i === 7 ? '#102224' : '#FFFFFF', borderTop: i === 7 ? '3px solid #F26A4B' : '3px solid #D9CFC2' }}>
+          <Text style={{ fontSize: 15, color: i === 7 ? '#F8F5F0' : '#102224', fontWeight: 'bold', textAlign: 'center', lineHeight: 1.35 }}>{n}</Text>
+        </Box>
+        {i < 7 ? <Text style={{ fontSize: 18, color: '#F26A4B' }}>›</Text> : null}
+      </Box>
+    ))}
+  </Box>
+  <Box style={{ marginTop: 48, padding: 22, background: '#FFFFFF', borderLeft: '4px solid #F26A4B' }}>
+    <Text style={{ fontSize: 22, color: '#102224', fontWeight: 'bold' }}>本地单机闭环</Text>
+    <Text style={{ fontSize: 18, color: '#6C7C7C', lineHeight: 1.5, marginTop: 8 }}>生成、审查、渲染与导出都在这台电脑上完成；不依赖扣子平台，也不需要自购服务器。</Text>
+  </Box>
+  <Box style={{ marginTop: 'auto', flexDirection: 'row', justifyContent: 'space-between' }}>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>美妆带货智能体工作台 · 同行复用方案</Text>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>04 / 11</Text>
+  </Box>
+</Slide>

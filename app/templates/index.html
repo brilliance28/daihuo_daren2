@@ -1,0 +1,138 @@
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>美妆带货智能体工作台</title><link rel="stylesheet" href="/static/styles.css"></head><body>
+<header><h1>美妆带货智能体工作台 <b>· 抖音电商</b></h1><span class="sp"></span>
+<span class="who" id="who"></span>
+<button class="btn ghost small" id="adminLink" style="display:none" onclick="location.href='/admin'">后台管理</button>
+<button class="btn ghost small" id="logoutBtn" style="display:none">退出登录</button></header>
+<main>
+<div id="loginBox" class="card login" style="display:none">
+  <h2>登录工作台</h2>
+  <p class="muted">默认管理员账号 <b>admin / admin123</b>，首次登录会强制改密码。</p>
+  <div id="loginErr"></div>
+  <label>用户名</label><input id="username" value="admin" autocomplete="username">
+  <label>密码</label><input id="password" type="password" value="admin123" autocomplete="current-password">
+  <div style="margin-top:14px"><button class="btn" id="loginBtn">登录</button></div>
+  <div id="changeBox" style="display:none;margin-top:16px;border-top:1px solid #E2E8F0;padding-top:14px">
+    <h3>首次登录，请修改初始密码</h3>
+    <label>新密码（至少 8 位）</label><input id="newPassword" type="password" autocomplete="new-password">
+    <div style="margin-top:10px"><button class="btn" id="changeBtn">修改密码并继续</button></div>
+  </div>
+</div>
+
+<div id="workbench" style="display:none">
+  <div class="grid">
+    <div>
+      <div class="card">
+        <h2>说一句就行</h2>
+        <p class="muted">不用先把人群、价格、功效想清楚——“不知道带什么好”正是这个工具要解决的事。说个大概方向，系统按蝉妈妈近期榜单给候选，你再挑。</p>
+        <textarea id="chatRequest" rows="3" placeholder="例：最近什么口红好卖 / 想带个一百块以内的精华，不知道选哪个 / 换季脸泛红，有没有能带的修护品"></textarea>
+        <div style="margin-top:10px" class="row"><button class="btn" id="parseBtn">提取参数填入表单</button></div>
+        <div id="parseNote"></div>
+      </div>
+      <div class="card">
+        <h2>生成内容</h2>
+        <div id="chanmamaNote" class="muted">数据源：加载中…</div>
+        <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;cursor:pointer">
+          <input type="checkbox" id="reuseCache" style="width:auto;margin-top:3px">
+          <span>复用本地缓存数据（仅重跑大模型与看板渲染，<b>0 蝉妈妈积分</b>）<br>
+          <span class="muted" style="font-size:12px">勾选后即使缓存过期也只读上次落盘的真实数据；调脚本、改版式时务必勾上。</span></span>
+        </label>
+        <label>类目 *</label>
+        <select id="category">
+          <option value="美妆全类">美妆全类（护肤 + 彩妆，推荐）</option>
+          <option value="美妆护肤">只护肤（面霜/精华/面膜）</option>
+          <option value="彩妆香氛">只彩妆（口红/气垫/眼影）</option>
+        </select>
+        <label>选品条件 *</label><textarea id="selection_criteria" rows="2" placeholder="用大白话写就行，例：最近好卖的口红，学生党价位"></textarea>
+        <label>价格区间条件</label><input id="filter_price_range" value="" placeholder="不填自动分档：彩妆 39-199 元 / 护肤 59-299 元；要改直接写，例：0-100元">
+        <div class="muted" style="font-size:12px;margin-top:4px">没提价格时按类目自动分档（彩妆 39-199 元、护肤 59-299 元），解析后会明填进这里，可随时改；后台也可设为“不限价格”。</div>
+        <label>销量周期条件（可空 = 跟随榜单周期）</label><input id="filter_sales_period" value="" placeholder="留空＝不定；要指定再写，例：近30天">
+        <label>功效与人群属性（可空 = 不做限制）</label><input id="filter_efficacy" value="" placeholder="留空＝不限；例：保湿、25-35岁">
+        <details class="adv" style="margin-top:14px">
+          <summary style="cursor:pointer;color:#666;font-size:13px">高级参数（一般不用改）</summary>
+        <label>参考品牌（仅当候选数据无品牌时兜底，留空=不臆造）</label><input id="reference_brand" value="" placeholder="可不填">
+        <label>目标类目（逗号分隔）</label><input id="target_categories" value="美妆护肤, 彩妆香氛">
+        <label>商品榜单锁定（输入关键词后自动识别，也可手动改）</label>
+        <select id="product_rank">
+          <option value="">自动（短视频带货优先，推荐）</option>
+          <option value="sales">抖音销量榜</option>
+          <option value="hot">抖音热推榜</option>
+          <option value="potential">潜力爆品榜</option>
+          <option value="steady">持续好货榜</option>
+          <option value="live">直播商品榜</option>
+          <option value="video">视频商品榜</option>
+          <option value="card">商品卡榜</option>
+        </select>
+        <label>视频榜单锁定（只取创作手法，不与商品匹配）</label>
+        <select id="video_rank">
+          <option value="">自动（带货视频榜）</option>
+          <option value="commerce">带货视频榜</option>
+          <option value="image">图文带货榜</option>
+          <option value="ai">AI带货号</option>
+          <option value="hot_video">热门视频榜</option>
+          <option value="golden">黄金3秒台词榜</option>
+          <option value="official_hot">官方热点榜</option>
+          <option value="topic">热门话题榜</option>
+        </select>
+        <label>榜单周期</label>
+        <select id="rank_period">
+          <option value="">自动（跟随需求）</option>
+          <option value="day">日榜</option>
+          <option value="week">周榜</option>
+          <option value="month">月榜</option>
+        </select>
+        <label>对标视频 1（链接或描述，可空）</label><input id="benchmark_1" placeholder="例：痛点对比型爆款视频链接">
+        <label>对标视频 2（可空）</label><input id="benchmark_2">
+        <label>对标视频 3（可空）</label><input id="benchmark_3">
+        <label>查询口径</label>
+        <select id="query_scope"><option value="selection">达人选品排产（默认）</option><option value="trend">大盘趋势速览</option></select>
+        <label>达人阶段（仅在达标商品内调节排序）</label>
+        <select id="audience_stage"><option value="newbie">新手跑量</option><option value="waist">腰部抢空位</option><option value="head">头部稳大盘</option></select>
+        <label>成品视频（可空）</label><input id="finished_video" placeholder="已有成品视频链接或描述">
+        <label>候选商品 JSON（留空 = 用测试样例）</label>
+        <textarea id="candidate_products" rows="6" placeholder="留空使用测试样例；或粘贴候选商品 JSON 数组"></textarea>
+        <div class="row" style="margin-top:6px">
+          <button class="btn ghost small" id="loadCandidatesBtn">加载当前候选表</button>
+          <button class="btn ghost small" id="clearCandidatesBtn">恢复样例默认</button>
+        </div>
+        </details>
+        <div style="margin-top:16px"><button class="btn" id="runBtn">生成内容</button></div>
+        <div id="runErr"></div>
+      </div>
+      <div class="card">
+        <h2>历史记录</h2>
+        <div id="historyList" class="muted">加载中…</div>
+      </div>
+    </div>
+    <div>
+      <div class="card" id="statusCard" style="display:none">
+        <h2>运行状态</h2>
+        <div id="runStatus" class="muted"></div>
+        <div id="runIssues"></div>
+        <div id="runRepairs"></div>
+        <div id="runMeta" class="muted" style="margin-top:8px"></div>
+        <div id="runCredits" class="muted"></div>
+        <div id="runSteps" style="margin-top:10px"></div>
+        <div class="row" style="margin-top:10px">
+          <button class="btn ghost small" id="retryBtn" style="display:none">一键重试（复用已取数，不再扣分）</button>
+          <button class="btn ghost small" id="snapshotBtn" style="display:none">保存本轮真实数据为样例快照</button>
+        </div>
+      </div>
+      <div class="card" id="resultCard" style="display:none">
+        <h2>执行看板</h2>
+        <div id="boardActions" class="row" style="margin-bottom:10px">
+          <button class="btn small" id="downloadBoardBtn">下载独立看板 .html</button>
+          <span class="muted" id="guideTip"></span>
+        </div>
+        <iframe class="board" id="boardFrame" sandbox="allow-scripts"></iframe>
+      </div>
+      <div class="card" id="deliverableCard" style="display:none">
+        <h2>完整交付文案</h2>
+        <div id="deliverable" class="md"></div>
+      </div>
+    </div>
+  </div>
+</div>
+</main>
+<script src="/static/app.js"></script>
+</body></html>

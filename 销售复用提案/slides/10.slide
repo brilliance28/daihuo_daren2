@@ -1,0 +1,45 @@
+<Slide style={{ width: 1280, height: 720, background: '#F8F5F0', padding: 60, flexDirection: 'column' }}>
+  <Text style={{ fontSize: 34, color: '#102224', fontWeight: 'bold' }}>从试用包到多机复用，路径已经铺好</Text>
+  <Box style={{ width: 1160, height: 1, background: '#D9CFC2', marginTop: 16 }} />
+  <Box style={{ flexDirection: 'row', gap: 52, marginTop: 26 }}>
+    <Box style={{ width: 620, flexDirection: 'column', gap: 15 }}>
+      {[
+        { t: '绿色分发包', d: 'Windows 自带运行时，解压双击即用，免装开发环境。' },
+        { t: '启动脚本与跨端说明', d: 'Windows .bat / macOS .command，含首次运行与故障排查。' },
+        { t: '样例看板', d: '单文件 HTML，零外部 CDN，可直接发给客户预览产出形态。' },
+        { t: '管理员 Key 录入', d: '各机管理员自行录入并测试，加密存储、掩码显示，Key 不随包传递。' },
+      ].map((it, i) => (
+        <Box key={i} style={{ flexDirection: 'row', gap: 18, alignItems: 'flex-start', paddingBottom: 13, borderBottom: '1px solid #D9CFC2' }}>
+          <Text style={{ fontSize: 20, color: '#F26A4B', fontWeight: 'bold', width: 40 }}>0{i + 1}</Text>
+          <Box style={{ flex: 1 }}>
+            <Text style={{ fontSize: 21, color: '#102224', fontWeight: 'bold' }}>{it.t}</Text>
+            <Text style={{ fontSize: 16, color: '#6C7C7C', lineHeight: 1.5, marginTop: 4 }}>{it.d}</Text>
+          </Box>
+        </Box>
+      ))}
+    </Box>
+    <Box style={{ flex: 1 }}>
+      <Text style={{ fontSize: 18, color: '#102224', fontWeight: 'bold' }}>部署示意：3–6 台笔记本各自独立</Text>
+      <Box style={{ marginTop: 12, width: 420, height: 250 }}>
+        <svg width={420} height={250} viewBox='0 0 420 250'>
+          <rect x='20' y='20' width='130' height='82' rx='4' fill='none' stroke='#102224' strokeWidth='2' />
+          <rect x='145' y='20' width='130' height='82' rx='4' fill='none' stroke='#102224' strokeWidth='2' />
+          <rect x='270' y='20' width='130' height='82' rx='4' fill='none' stroke='#F26A4B' strokeWidth='3' />
+          <path d='M10 106 L150 106 L142 114 L18 114 Z' fill='#D9CFC2' />
+          <path d='M135 106 L275 106 L267 114 L143 114 Z' fill='#D9CFC2' />
+          <path d='M260 106 L400 106 L392 114 L268 114 Z' fill='#F26A4B' opacity='0.6' />
+          <line x1='85' y1='140' x2='85' y2='178' stroke='#D9CFC2' strokeWidth='2' />
+          <line x1='210' y1='140' x2='210' y2='178' stroke='#D9CFC2' strokeWidth='2' />
+          <line x1='335' y1='140' x2='335' y2='178' stroke='#F26A4B' strokeWidth='2' />
+          <rect x='20' y='180' width='380' height='48' rx='4' fill='none' stroke='#102224' strokeWidth='1' />
+          <text x='210' y='210' textAnchor='middle' fontSize='16' fill='#1D2B2C'>本机 data/ · 缓存 · 密钥 · 审计日志</text>
+        </svg>
+      </Box>
+      <Text style={{ fontSize: 16, color: '#6C7C7C', lineHeight: 1.55, marginTop: 10 }}>服务只监听 127.0.0.1；缓存 60 分钟、单飞锁与 5 秒节流避免多机并发重复消耗积分。</Text>
+    </Box>
+  </Box>
+  <Box style={{ marginTop: 'auto', flexDirection: 'row', justifyContent: 'space-between' }}>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>美妆带货智能体工作台 · 同行复用方案</Text>
+    <Text style={{ fontSize: 14, color: '#6C7C7C' }}>10 / 11</Text>
+  </Box>
+</Slide>
