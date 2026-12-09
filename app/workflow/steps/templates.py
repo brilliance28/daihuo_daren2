@@ -54,7 +54,11 @@ async def build_templates(
         _one_template("tpl_a", inp, script_final, shooting, facts, cfg, chat_fn),
         _one_template("tpl_b", inp, script_final, shooting, facts, cfg, chat_fn),
         _one_template("tpl_c", inp, script_final, shooting, facts, cfg, chat_fn),
+        return_exceptions=True,
     )
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
     return {
         "edit_list_A": results[0],
         "edit_list_B": results[1],

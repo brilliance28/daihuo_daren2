@@ -6,16 +6,18 @@
 - 更新配置时 api_key 留空表示“不改”，避免前端回传掩码串覆盖真 Key；
 - 所有管理操作记 audit_log。
 """
+import json
 import sqlite3
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from app import deps
+from app.industry_profiles import get_profile
 from app.llm import client as llm_client
 from app.llm.providers import PRESETS
-from app.workflow.run import get_lockable_model, get_model_lock
+from app.workflow.run import get_failover_settings, get_lockable_model, get_model_lock
 from app.security import (
     decrypt_secret,
     encrypt_secret,
@@ -302,6 +304,8 @@ def patch_llm_config(
     conn.execute("BEGIN IMMEDIATE")
     if body.model is not None and not body.model.strip() and get_model_lock(conn) == (True, cfg_id):
         raise deps.api_error(409, "LOCKED_MODEL_IN_USE", "请先关闭模型锁或选择其他模型")
+    if body.model is not None and not body.model.strip() and _failover_references(conn, cfg_id):
+        raise deps.api_error(409, "FAILOVER_MODEL_IN_USE", "请先从备用模型顺延列表移除此配置")
     row = conn.execute("SELECT * FROM api_keys WHERE id = ?", (cfg_id,)).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="配置不存在")
@@ -338,6 +342,10 @@ def patch_llm_config(
     return {"ok": True}
 
 
+def _failover_references(conn: sqlite3.Connection, cfg_id: int) -> bool:
+    return cfg_id in get_failover_settings(conn)[1]
+
+
 @router.delete("/admin/llm-configs/{cfg_id}")
 def delete_llm_config(
     cfg_id: int,
@@ -347,6 +355,8 @@ def delete_llm_config(
     conn.execute("BEGIN IMMEDIATE")
     if get_model_lock(conn) == (True, cfg_id):
         raise deps.api_error(409, "LOCKED_MODEL_IN_USE", "请先关闭模型锁或选择其他模型")
+    if _failover_references(conn, cfg_id):
+        raise deps.api_error(409, "FAILOVER_MODEL_IN_USE", "请先从备用模型顺延列表移除此配置")
     conn.execute("DELETE FROM api_keys WHERE id = ?", (cfg_id,))
     conn.commit()
     _audit(conn, admin["id"], "delete_llm_config", f"删除模型配置 {cfg_id}")
@@ -426,13 +436,18 @@ def get_settings(
 ):
     rows = conn.execute("SELECT key, value FROM settings").fetchall()
     locked, config_id = get_model_lock(conn)
+    failover, failover_ids = get_failover_settings(conn)
     return {**{r["key"]: r["value"] for r in rows},
-            "model_lock_enabled": locked, "locked_model_config_id": config_id}
+            "model_lock_enabled": locked, "locked_model_config_id": config_id,
+            "failover_enabled": failover, "failover_model_config_ids": list(failover_ids)}
 
 
 class SettingsIn(BaseModel):
     model_lock_enabled: bool | None = None
     locked_model_config_id: int | None = Field(default=None, gt=0)
+    failover_enabled: StrictBool | None = None
+    failover_model_config_ids: list[StrictInt] | None = Field(default=None, max_length=4)
+    industry_profile: str | None = None
     data_source_mode: str | None = None
     chanmama_cache_ttl_min: int | None = None
     chanmama_min_interval_s: float | None = None
@@ -485,9 +500,32 @@ def patch_settings(
         raise HTTPException(status_code=400, detail="复现核验开关只能是 0/1")
     if body.chanmama_min_sales_amount is not None and body.chanmama_min_sales_amount < 0:
         raise HTTPException(status_code=400, detail="销售额门槛不能为负数")
+    if body.industry_profile is not None:
+        try:
+            get_profile(body.industry_profile)
+        except KeyError as exc:
+            raise deps.api_error(400, "INVALID_INDUSTRY_PROFILE", "行业配置未注册") from exc
     updates = body.model_dump(exclude_none=True)
-    if body.model_fields_set & {"model_lock_enabled", "locked_model_config_id"}:
+    lock_fields = {"model_lock_enabled", "locked_model_config_id"}
+    if body.model_fields_set & (lock_fields | {"failover_enabled", "failover_model_config_ids"}):
         conn.execute("BEGIN IMMEDIATE")
+    if body.failover_model_config_ids is not None:
+        ids = body.failover_model_config_ids
+        if len(ids) != len(set(ids)):
+            raise deps.api_error(400, "INVALID_FAILOVER_MODELS", "备用模型配置 ID 不得重复")
+        for config_id in ids:
+            row = get_lockable_model(conn, config_id) if 0 < config_id < 2**63 else None
+            if not row or row["provider"] == "mock" or not row["base_url"].strip():
+                raise deps.api_error(400, "INVALID_FAILOVER_MODELS", "备用列表包含不存在或不可用的真实模型配置")
+            try:
+                if not decrypt_secret(row["key_encrypted"]):
+                    raise ValueError("empty key")
+            except Exception as exc:
+                raise deps.api_error(400, "INVALID_FAILOVER_MODELS", "备用模型密钥不可用") from exc
+        updates["failover_model_config_ids"] = json.dumps(ids)
+    if body.failover_enabled is not None:
+        updates["failover_enabled"] = int(body.failover_enabled)
+    if body.model_fields_set & lock_fields:
         enabled, config_id = get_model_lock(conn)
         enabled = enabled if body.model_lock_enabled is None else body.model_lock_enabled
         if "locked_model_config_id" in body.model_fields_set:

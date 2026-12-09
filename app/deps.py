@@ -3,6 +3,7 @@
 import hashlib
 import secrets
 import time
+from contextlib import closing
 
 from fastapi import Depends, HTTPException, Request
 
@@ -36,17 +37,18 @@ def issue_session(conn, user_id: int) -> str:
     return token
 
 
-def get_current_user(request: Request, conn=Depends(get_db)):
+def get_current_user(request: Request):
     scheme, _, token = request.headers.get("Authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
         raise api_error(401, "AUTH_REQUIRED", "请先登录")
     digest = token_digest(token.strip())
-    row = conn.execute(
-        "SELECT u.id, u.username, u.role, u.must_change_password FROM user_sessions s"
-        " JOIN users u ON u.id = s.user_id"
-        " WHERE s.token_digest = ? AND s.expires_at > ? AND u.is_active = 1",
-        (digest, int(time.time())),
-    ).fetchone()
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT u.id, u.username, u.role, u.must_change_password FROM user_sessions s"
+            " JOIN users u ON u.id = s.user_id"
+            " WHERE s.token_digest = ? AND s.expires_at > ? AND u.is_active = 1",
+            (digest, int(time.time())),
+        ).fetchone()
     if not row:
         raise api_error(401, "INVALID_SESSION", "登录已失效，请重新登录")
     return {**dict(row), "session_digest": digest}

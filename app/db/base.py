@@ -157,6 +157,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                 "created_at": "TEXT",
                 "last_login_at": "TEXT",
             },
+            "run_steps": {"model_calls_json": "TEXT NOT NULL DEFAULT '[]'"},
             "run_pulls": {"raw_json": "TEXT NOT NULL DEFAULT '[]'"},
         }
         for table, additions in migrations.items():

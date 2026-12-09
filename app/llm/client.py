@@ -11,7 +11,7 @@ import logging
 import os
 import time
 from urllib.parse import urlsplit
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import httpx
 
@@ -79,6 +79,7 @@ class LLMConfig:
     # 天翼 AI（teleai）兼容参数：max_completion_tokens 替代已弃用的 max_tokens；
     # 关闭深度思考以节省 token（思考 token 也计费）。仅当 base_url 命中该网关时启用。
     teleai_compat: bool = False
+    config_id: int | None = None
 
 
 class LLMError(Exception):
@@ -87,6 +88,54 @@ class LLMError(Exception):
     def __init__(self, message: str, *, status_code: int | None = None):
         super().__init__(message)
         self.status_code = status_code
+
+
+class FailoverError(LLMError):
+    def __init__(self, attempts: list[dict]):
+        super().__init__("模型顺延链调用失败：" + "、".join(x["reason"] for x in attempts))
+        self.attempts = attempts
+
+
+def failure_reason(exc):
+    cause = exc.__cause__ if isinstance(exc, LLMError) else exc
+    if isinstance(cause, (TimeoutError, httpx.TimeoutException)):
+        return "TIMEOUT"
+    if isinstance(cause, (httpx.NetworkError, httpx.ProxyError, httpx.RemoteProtocolError)):
+        return "CONNECTION_ERROR"
+    status = getattr(exc, "status_code", None)
+    if status == 429 or (status is not None and 500 <= status <= 599):
+        return f"HTTP_{status}"
+    return None
+
+
+def call_metadata(effective, attempts):
+    count = len(attempts) if effective else max(0, len(attempts) - 1)
+    return {"actual_model": effective.model if effective else None,
+            "actual_model_config_id": effective.config_id if effective else None,
+            "actual_provider": effective.provider if effective else None,
+            "failover_used": count > 0, "failover_count": count, "failover_reasons": attempts}
+
+
+async def chat_with_failover(configs, messages: list[dict], *, chat_fn=None, **kwargs):
+    """只消费内存快照；没有备用时保持 2A 单模型参数与行为。"""
+    fn = chat_fn or chat
+    if len(configs) == 1:
+        return await fn(configs[0], messages, **kwargs), configs[0], []
+    attempts = []
+    for candidate in configs:
+        timeout = max(0.1, min(candidate.timeout_s, 30.0))
+        bounded = replace(candidate, timeout_s=timeout, max_retries=0)
+        try:
+            result = await asyncio.wait_for(fn(bounded, messages, **kwargs), timeout=timeout)
+            if not result.text.strip():
+                raise LLMError("模型返回空内容")
+            return result, candidate, attempts
+        except Exception as exc:
+            reason = failure_reason(exc)
+            attempts.append({"model_config_id": candidate.config_id, "reason": reason or "MODEL_REQUEST_FAILED"})
+            if not reason:
+                raise FailoverError(attempts) from exc
+    raise FailoverError(attempts)
 
 
 _MOCK_TEXT = (

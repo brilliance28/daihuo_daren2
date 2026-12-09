@@ -13,15 +13,18 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+from app.industry_profiles import get_profile
 
-SEED_PATH = Path(__file__).resolve().parents[1] / "seeds" / "banned_words_default.json"
+SEED_PATH = get_profile("beauty").redline_seed
 
 
 def seed_patterns() -> list[dict]:
     """读种子红线词库（新装机与离线测试的兜底真值）。"""
+    seed = get_profile().redline_seed
+    if seed is None:
+        return []
     try:
-        data = json.loads(SEED_PATH.read_text(encoding="utf-8"))
+        data = json.loads(seed.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     return [
@@ -90,14 +93,24 @@ def b_terms(patterns: list[dict] | None = None) -> list[str]:
 
 B_TERMS: list[str] = b_terms()
 
-B_BAN_RULE = (
-    "【B 类医疗疗效红线（生成前置硬约束，优先级高于一切风格要求）】"
-    "口播、花字、字幕、画面文字、BGM/音效说明、拍摄与剪辑说明中，"
-    "严禁出现以下医疗疗效词及其谐音、拆字、拼音、拆行变体："
-    + "、".join(B_TERMS)
-    + "。命中即自动改写为中性表达或整句删除；不得声称任何医疗疗效，"
-    "不得以“系”“型”等后缀规避审查。商品名由后端绑定逐字照抄，模型不得自行改写。"
-)
+def _ban_rule(terms):
+    return (
+        "【B 类医疗疗效红线（生成前置硬约束，优先级高于一切风格要求）】"
+        "口播、花字、字幕、画面文字、BGM/音效说明、拍摄与剪辑说明中，"
+        "严禁出现以下医疗疗效词及其谐音、拆字、拼音、拆行变体："
+        + "、".join(terms)
+        + "。命中即自动改写为中性表达或整句删除；不得声称任何医疗疗效，"
+        "不得以“系”“型”等后缀规避审查。商品名由后端绑定逐字照抄，模型不得自行改写。"
+    )
+
+
+B_BAN_RULE = _ban_rule(B_TERMS)
+
+
+def prompt_rule():
+    if get_profile().name == "beauty":
+        return B_BAN_RULE
+    return _ban_rule(list(dict.fromkeys([*B_TERMS, *b_terms()])))
 
 
 def strip_b_literals(text: str, patterns: list[dict] | None = None) -> str:

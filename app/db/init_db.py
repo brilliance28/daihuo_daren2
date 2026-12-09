@@ -13,6 +13,7 @@ from pathlib import Path
 
 from app.config import settings
 from app.db.base import connect, ensure_schema
+from app.industry_profiles import get_profile
 from app.security import hash_password
 
 SEEDS_DIR = Path(__file__).resolve().parent.parent / "seeds"
@@ -33,6 +34,9 @@ DEFAULT_SETTINGS = {
     "chanmama_low_credit_threshold": "20",  # 低于该余额时二次确认
     # 未提价格时：auto=彩妆 39-199 / 护肤 59-299；none=不限价格
     "chanmama_price_default_mode": "auto",
+    "failover_enabled": "0",
+    "failover_model_config_ids": "[]",
+    "industry_profile": "beauty",
 }
 
 
@@ -58,8 +62,8 @@ def _migrate_smart_defaults(conn: sqlite3.Connection) -> None:
 
 
 def _seed_banned_words(conn: sqlite3.Connection) -> None:
-    f = SEEDS_DIR / "banned_words_default.json"
-    if not f.exists():
+    f = get_profile("beauty").redline_seed
+    if f is None or not f.exists():
         return
     words = json.loads(f.read_text(encoding="utf-8"))
     for item in words:

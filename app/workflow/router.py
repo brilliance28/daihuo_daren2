@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 from app import deps
 from app.chanmama import client as cm
 from app.db.base import connect
+from app.llm.client import FailoverError
 from app.workflow.inputs import RunInput
 from app.workflow.parse_request import parse_request
 from app.workflow.run import load_pull_snapshot, start_run
@@ -85,25 +86,25 @@ def retry_run(
             inputs = {}
         allowed = set(RunInput.model_fields)
         inp = RunInput(**{k: v for k, v in inputs.items() if k in allowed})
-        if body and body.get("allow_low_credit") in ("1", 1, True):
-            inp.allow_low_credit = "1"
-        if pull is None:
-            # 没有快照：只能重新取数，仍要过余额闸
-            _guard_low_credit(inp)
-        new_id = start_run(user["id"], inp, resume_from=run_id if pull else None)
-        return {
-            "run_id": new_id,
-            "status": "running",
-            "resumed": pull is not None,
-            "source_run": run_id,
-            "note": (
-                f"已复用第 {run_id} 轮取数快照，从大模型步骤继续，本轮 0 蝉妈妈积分"
-                if pull else
-                "该轮没有已取数快照，将重新取数（可能消耗积分）"
-            ),
-        }
     finally:
         conn.close()
+    if body and body.get("allow_low_credit") in ("1", 1, True):
+        inp.allow_low_credit = "1"
+    if pull is None:
+        # 没有快照：只能重新取数，仍要过余额闸
+        _guard_low_credit(inp)
+    new_id = start_run(user["id"], inp, resume_from=run_id if pull else None)
+    return {
+        "run_id": new_id,
+        "status": "running",
+        "resumed": pull is not None,
+        "source_run": run_id,
+        "note": (
+            f"已复用第 {run_id} 轮取数快照，从大模型步骤继续，本轮 0 蝉妈妈积分"
+            if pull else
+            "该轮没有已取数快照，将重新取数（可能消耗积分）"
+        ),
+    }
 
 
 class ParseRequestIn(BaseModel):
@@ -115,5 +116,7 @@ async def parse_request_endpoint(
     body: ParseRequestIn,
     user: dict = Depends(deps.require_password_changed),
 ):
-    """对话提需求：模型提取参数，失败自动降级本地规则，绝不挡路。"""
-    return await parse_request(body.text)
+    try:
+        return await parse_request(body.text, user_id=user["id"])
+    except FailoverError as exc:
+        raise deps.api_error(503, "MODEL_FAILOVER_FAILED", str(exc)) from exc

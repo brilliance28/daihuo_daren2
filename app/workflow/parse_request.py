@@ -7,10 +7,13 @@
 其余留空由表单默认值补齐。
 """
 import json
+import logging
 import re
+import sqlite3
 
 from app.chanmama import rankings
 from app.llm import client as llm_client
+from app.industry_profiles import get_profile
 
 FIELDS = [
     "category",
@@ -54,7 +57,6 @@ EFFICACY_WORDS = [
 # 不会主动说“彩妆香氛”，没有这张表就会被一律归到护肤，选错类目。
 # 词表与取数侧共用 app/chanmama/taxonomy.py，避免两处漂移。
 from app.chanmama.taxonomy import (  # noqa: E402
-    SUBCATEGORY as SUB_CATEGORY,
     default_price as _default_price,
     detect_precise as _detect_precise,
 )
@@ -79,14 +81,14 @@ def detect_category(text: str) -> tuple[str, list[str]]:
     """
     t = text or ""
     hits: dict[str, list[str]] = {}
-    for cat, words in SUB_CATEGORY.items():
+    profile = get_profile()
+    for cat, words in profile.subcategories.items():
         got = [w for w in words if w in t]
         if got:
             hits[cat] = got
     if not hits:
-        return ("美妆护肤", [])
-    # 命中词最多的类目优先；同分时彩妆优先（“口红”这类词很明确）
-    best = max(hits.items(), key=lambda kv: (len(kv[1]), kv[0] == "彩妆香氛"))
+        return (profile.default_category, [])
+    best = max(hits.items(), key=lambda kv: (len(kv[1]), kv[0] == profile.preferred_category))
     return best[0], best[1]
 
 _URL_RE = re.compile(r"https?://[^\s，,、；;]+")
@@ -112,7 +114,7 @@ def extract_by_rules(text: str) -> dict:
     # 明确说“彩妆/护肤/美妆护肤”或点了二级品类词，才算指定类目；
     # 只说“最近什么好卖”→ 不指定，查全美妆。
     explicit = bool(subs) or bool(p["sub_category"]) or any(
-        w in t for w in ("彩妆", "护肤", "美妆护肤")
+        w in t for w in get_profile().explicit_terms
     )
     p["category_explicit"] = "1" if explicit else ""
     for b in BRANDS:
@@ -206,37 +208,66 @@ _EXTRACT_SYSTEM = (
 )
 
 
-async def parse_request(text: str, chat_fn=None) -> dict:
-    """返回 {"params": {...}, "source": "llm"|"rules", "note": str}。"""
-    rules = extract_by_rules(text)
-    try:
-        from app.db.base import connect
-        from app.workflow.run import get_active_llm_config
+async def parse_request(text: str, chat_fn=None, *, user_id=None) -> dict:
+    from contextlib import closing
+    from app.db.base import connect
+    from app.industry_profiles import use_profile
+    from app.workflow.run import get_model_chain, get_setting
 
-        conn = connect()
-        try:
-            cfg = get_active_llm_config(conn)
-        finally:
-            conn.close()
-        chat = chat_fn or llm_client.chat
-        # 参数提取是整条链路的第一步，超时过短会让偶发抖动直接降级。
-        # 低于 20s 统一抬到 30s；正常配置（如 180s）不受影响。
-        if getattr(cfg, "timeout_s", 0) and cfg.timeout_s < 20:
-            cfg.timeout_s = 30.0
-        res = await chat(
-            cfg,
-            [
-                {"role": "system", "content": _EXTRACT_SYSTEM},
-                {"role": "user", "content": f"用户需求：{text}\n请提取参数。"},
-            ],
-            max_tokens=800,
-        )
+    try:
+        with closing(connect()) as conn:
+            profile_name = get_setting(conn, "industry_profile", "beauty")
+            try:
+                chain = get_model_chain(conn)
+            except llm_client.LLMError:
+                chain = ()
+    except Exception:
+        profile_name, chain = "beauty", ()
+    with use_profile(profile_name):
+        return await _parse_request(text, chain, chat_fn, user_id)
+
+
+def _audit_model_call(user_id, effective, attempts):
+    if user_id is None:
+        return
+    from contextlib import closing
+    from app.db.base import connect
+
+    try:
+        with closing(connect()) as conn, conn:
+            conn.execute("INSERT INTO audit_log (user_id, action, detail) VALUES (?, ?, ?)",
+                         (user_id, "parse_request_model", json.dumps(llm_client.call_metadata(effective, attempts), ensure_ascii=False)))
+    except sqlite3.Error:
+        logging.getLogger(__name__).exception("无法写入参数提取模型审计")
+
+
+async def _parse_request(text, chain, chat_fn, user_id):
+    rules = extract_by_rules(text)
+    effective = None
+    try:
+        if not chain:
+            raise llm_client.LLMError("没有可用模型")
+        if len(chain) == 1 and 0 < chain[0].timeout_s < 20:
+            chain[0].timeout_s = 30.0  # 2A 参数提取既有口径
+        profile = get_profile()
+        system = _EXTRACT_SYSTEM if profile.name == "beauty" else (
+            f"你是 {profile.name} 行业的参数提取助手。只输出 JSON，字段为 {', '.join(FIELDS)}。"
+            f"category 和 target_categories 仅可使用 {', '.join(profile.subcategories)}；"
+            "仅提取用户明确填写的事实，缺失填空，不编造。")
+        messages = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": f"用户需求：{text}\n请提取参数。"},
+        ]
+        res, effective, attempts = await llm_client.chat_with_failover(
+            chain, messages, chat_fn=chat_fn, max_tokens=800)
         raw = res.text.strip()
         if raw.startswith("```"):
             raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S)
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("提取结果不是 JSON 对象")
+        if len(chain) > 1 and not any(str(data.get(f) or "").strip() for f in FIELDS):
+            raise ValueError("模型未提取到参数")
         merged = {f: str(data.get(f) or "").strip() for f in FIELDS}
         # 模型没填的字段用规则结果补
         for f in FIELDS:
@@ -271,8 +302,19 @@ async def parse_request(text: str, chat_fn=None) -> dict:
         filled = sum(1 for f, v in merged.items() if v and f != "category_explicit")
         if filled == 0:
             raise ValueError("提取结果全空")
+        _audit_model_call(user_id, effective, attempts)
         return {"params": merged, "source": "llm",
                 "note": "已用当前模型提取参数，请核对后点“生成内容”。"}
+    except llm_client.FailoverError as exc:
+        _audit_model_call(user_id, None, exc.attempts)
+        raise
     except Exception as exc:  # Keep the class for support, not the provider's error text.
+        if len(chain) > 1 and effective is not None:
+            failed = [*attempts, {"model_config_id": effective.config_id, "reason": "INVALID_MODEL_RESPONSE"}]
+            _audit_model_call(user_id, None, failed)
+            raise llm_client.FailoverError(failed) from exc
+        if chain:
+            _audit_model_call(user_id, None, [{"model_config_id": chain[0].config_id,
+                "reason": llm_client.failure_reason(exc) or "MODEL_REQUEST_FAILED"}])
         return {"params": rules, "source": "rules",
                 "note": f"模型暂不可用（{type(exc).__name__}），已改用本地规则提取，请核对。"}

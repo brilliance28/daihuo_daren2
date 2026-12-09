@@ -41,11 +41,8 @@ from decimal import Decimal, InvalidOperation
 
 from app.db.base import connect
 from app.chanmama.rankings import product_query_options
+from app.industry_profiles import get_profile
 from app.chanmama.taxonomy import (
-    CROSS_CATEGORY_AMBIGUOUS_TERMS,
-    KNOWN_NON_BEAUTY_CATEGORY_IDS,
-    SAFE_CATEGORY_IDS,
-    SAFE_SUB_CATEGORY_IDS,
     default_price,
     default_price_label,
     detect_precise,
@@ -349,18 +346,9 @@ def _amount(value: object) -> str:
 
 # 类目接口已验证的关键词（2026-12-04 官方网关实测）：先用"护肤品"命中稳定。
 # 用户侧"美妆护肤/美妆榜单/彩妆香氛"等措辞不能直接当类目名查。
-_CATEGORY_API_KEYWORDS = {
-    "美妆护肤": "护肤品",
-    "彩妆香氛": "彩妆",
-}
-_CATEGORY_API_FALLBACKS = ["护肤品", "美妆", "彩妆", "彩妆香氛"]
-_CATEGORY_SAFE_IDS = {"护肤品": "176", "护肤": "176", "美妆": "8",
-                      "彩妆": "8", "彩妆香氛": "8"}
-
-
 def category_api_keyword(raw: object) -> str:
-    """表单类目 → 蝉妈妈 product_category_search 可用的检索词。"""
-    return _CATEGORY_API_KEYWORDS.get(normalize_category(raw), "护肤品")
+    """表单类目 → 当前行业的蝉妈妈检索词。"""
+    return get_profile().category_keywords[normalize_category(raw)]
 
 
 @dataclass
@@ -440,16 +428,15 @@ def _payload_group(payload) -> str:
     回放时同一台机器上往往并存“护肤批次”和“彩妆批次”，若只按抓取时间
     取最近一条，会出现“问彩妆却拿护肤批次、配彩妆视频”的错位。
     """
-    from app.chanmama.taxonomy import SUBCATEGORY
-
+    profile = get_profile()
     if not isinstance(payload, list):
         return ""
-    score = {"彩妆香氛": 0, "美妆护肤": 0}
+    score = dict.fromkeys(profile.subcategories, 0)
     for it in payload:
         if not isinstance(it, dict):
             continue
         txt = f"{it.get('category') or ''} {it.get('title') or ''}".lower()
-        for grp, words in SUBCATEGORY.items():
+        for grp, words in profile.subcategories.items():
             if any(w in txt for w in words):
                 score[grp] += 1
                 break
@@ -1340,8 +1327,9 @@ class ChanmamaClient:
 
     def _category_id(self, conn, cfg: dict, keyword: str, timeout_s: float) -> str:
         """名称→美妆安全品类 ID；缓存 7 天，黑名单/重名绝不盲用首项。"""
+        profile = get_profile()
         primary = category_api_keyword(keyword)
-        keywords = [primary] + [k for k in _CATEGORY_API_FALLBACKS if k != primary]
+        keywords = [primary] + [k for k in profile.keyword_fallbacks if k != primary]
         tried: list[str] = []
         for kw in keywords:
             cache_k = "chanmama_cat_" + hashlib.sha256(kw.encode()).hexdigest()[:12]
@@ -1350,7 +1338,7 @@ class ChanmamaClient:
                 try:
                     obj = json.loads(row["value"])
                     cached_id = str(obj["id"])
-                    if (cached_id not in KNOWN_NON_BEAUTY_CATEGORY_IDS
+                    if (cached_id not in get_profile().excluded_category_ids
                             and datetime.now(timezone.utc) - datetime.fromisoformat(obj["at"])
                             < timedelta(days=CATEGORY_CACHE_DAYS)):
                         return cached_id
@@ -1379,9 +1367,9 @@ class ChanmamaClient:
         data = res.get("data") or {}
         arr = data.get("data") or []
         candidate = str((arr[0].get("category_id") or "")) if arr else ""
-        if candidate in KNOWN_NON_BEAUTY_CATEGORY_IDS:
-            return _CATEGORY_SAFE_IDS.get(keyword, SAFE_CATEGORY_IDS["美妆护肤"])
-        return candidate or _CATEGORY_SAFE_IDS.get(keyword, "")
+        if candidate in get_profile().excluded_category_ids:
+            return get_profile().keyword_ids.get(keyword, get_profile().category_ids[get_profile().default_category])
+        return candidate or get_profile().keyword_ids.get(keyword, "")
 
     def _precise_category_id(self, conn, cfg: dict, word: str,
                              timeout_s: float) -> str:
@@ -1392,9 +1380,9 @@ class ChanmamaClient:
         跨类重名不请求无层级信息的类目接口，直接使用美妆安全 ID。
         """
         word = str(word or "").strip()
-        if word in CROSS_CATEGORY_AMBIGUOUS_TERMS:
+        if word in get_profile().ambiguous_terms:
             match = detect_precise(word)
-            return SAFE_CATEGORY_IDS[(match.big if match else "美妆护肤")]
+            return get_profile().category_ids[match.big if match else get_profile().default_category]
         for kw in search_terms(word):
             cache_k = "chanmama_catp_" + hashlib.sha256(kw.encode()).hexdigest()[:12]
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (cache_k,)).fetchone()
@@ -1402,7 +1390,7 @@ class ChanmamaClient:
                 try:
                     obj = json.loads(row["value"])
                     cached_id = str(obj["id"])
-                    if (cached_id not in KNOWN_NON_BEAUTY_CATEGORY_IDS
+                    if (cached_id not in get_profile().excluded_category_ids
                             and datetime.now(timezone.utc)
                             - datetime.fromisoformat(obj["at"]) < timedelta(days=CATEGORY_CACHE_DAYS)):
                         return cached_id
@@ -1421,8 +1409,8 @@ class ChanmamaClient:
             arr = data.get("data") or []
             candidate = str((arr[0].get("category_id") or "")) if arr else ""
             match = detect_precise(word)
-            safe_id = SAFE_CATEGORY_IDS[(match.big if match else "美妆护肤")]
-            cid = safe_id if candidate in KNOWN_NON_BEAUTY_CATEGORY_IDS else candidate
+            safe_id = get_profile().category_ids[match.big if match else get_profile().default_category]
+            cid = safe_id if candidate in get_profile().excluded_category_ids else candidate
             if cid:
                 conn.execute(
                     "INSERT INTO settings (key, value) VALUES (?, ?)"
@@ -1451,7 +1439,7 @@ class ChanmamaClient:
 
         # 细分品类优先用已实测的精准子类目 ID（不走无层级的类目搜索接口）；
         # 其他细分词仍走 0 积分的 product_category_search，查不到再回退一级白名单。
-        sub_id = "" if official_video else SAFE_SUB_CATEGORY_IDS.get(precise, "")
+        sub_id = "" if official_video else get_profile().subcategory_ids.get(precise, "")
         precise_id = sub_id or (self._precise_category_id(conn, cfg, precise, timeout_s) if precise else "")
         if precise_id:
             category_id = precise_id
@@ -1492,7 +1480,7 @@ class ChanmamaClient:
 
         api_name = ("product_top_selling_video_product_rank_period" if official_video
                     else "product_library_custom_search_product")
-        fallback_id = SAFE_CATEGORY_IDS["美妆护肤"]
+        fallback_id = get_profile().category_ids[get_profile().default_category]
 
         def _build_query(cid: str) -> dict:
             if official_video:
@@ -1849,7 +1837,7 @@ def resolve_plan_c(inp, conn: sqlite3.Connection | None = None, *,
             precise="",  # 大类重拉：不再按细分词过滤
             price_defaulted=not str(raw_price or "").strip(),
             relaxed_gate=True,
-            category_id_override=SAFE_CATEGORY_IDS.get(big, "8"),
+            category_id_override=get_profile().category_ids[big],
             cache_suffix="plan_c",
         )
         result.note = "Plan C 扩类目重拉（一级大类 " + big + "，最多 +1 次取数）｜" + result.note
@@ -1881,7 +1869,7 @@ def resolve_candidates(mode: str, inp, conn: sqlite3.Connection | None = None,
         # 模型可能把“榜单/爆款”等需求词填进 target_categories，统一归一化
         category = (
             normalize_category(inp.category)
-            if normalize_category(inp.category) == "彩妆香氛"
+            if normalize_category(inp.category) == get_profile().preferred_category
             else normalize_target_categories(inp.target_categories or inp.category)
         )
         explicit = str(getattr(inp, "category_explicit", "") or "").strip() == "1"
@@ -1900,7 +1888,8 @@ def resolve_candidates(mode: str, inp, conn: sqlite3.Connection | None = None,
         else:
             # 没指定类目（“最近什么好卖”）→ 护肤+彩妆都查，否则“好卖”被悄悄
             # 缩成“护肤好卖”，口红/气垫永远不会出现。
-            categories = [category] if explicit else ["美妆护肤", "彩妆香氛"]
+            profile = get_profile()
+            categories = [category] if explicit else [profile.default_category, *(c for c in profile.subcategories if c != profile.default_category)]
 
         # 未提价格：按类目分档（彩妆 39-199 / 护肤 59-299），两类别各用各的；
         # 后台设为“不限”时为空，请求里不传 price。默认值由 get_candidates

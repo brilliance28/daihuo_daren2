@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.chanmama.rankings import video_query_options
 from app.config import settings
+from app.industry_profiles import get_profile
 from app.workflow.inputs import normalize_category, normalize_target_categories
 
 from app.chanmama.client import (
@@ -139,9 +140,10 @@ def video_search_keyword(inp) -> str:
     first = re.split(r"[,，、]", category)[0].strip() if category else ""
     first_target = re.split(r"[,，、]", targets)[0].strip() if targets else ""
     if not first and not first_target:
-        return "美妆"
-    if normalize_category(first or first_target) == "彩妆香氛":
-        return "彩妆香氛"
+        return get_profile().video_default or get_profile().default_category
+    preferred = get_profile().preferred_category
+    if preferred and normalize_category(first or first_target) == preferred:
+        return preferred
     return normalize_target_categories(targets or category)
 
 
@@ -249,12 +251,11 @@ def _cover(raw: dict, vi: dict) -> str:
     return ""
 
 
-_NON_BEAUTY = re.compile(r"裤子|裤装|短裤|长裤|牛仔裤|打底裤|上衣|服装|童装|外套|连衣裙|家居服|睡衣|内裤|内衣|文胸|袜子|童鞋|鞋靴|运动鞋|球鞋|拖鞋|凉鞋|皮鞋|百货|纸品|洗衣|食品|饮料")
-_BEAUTY = re.compile(r"护肤|面膜|精华|面霜|乳液|口红|唇|眼|防晒|洁面|化妆|粉底|气垫|洗面|水乳|彩妆|香氛|香水|涂抹|美妆")
-
-
 def filter_beauty_videos(rows, *, require_beauty=False):
-    """标题和关联商品名任一命中即排除，先于排序、去重和详情请求。"""
+    """按当前行业过滤标题和关联商品名，保留原调用签名。"""
+    profile = get_profile()
+    exclude = re.compile(profile.video_exclude) if profile.video_exclude else None
+    include = re.compile(profile.video_include) if profile.video_include else None
     clean = []
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
@@ -262,9 +263,9 @@ def filter_beauty_videos(rows, *, require_beauty=False):
         fields = (_text(row.get("title")), _text(row.get("related_product")))
         if not row.get("video_id") and not fields[0]:
             continue
-        if any(_NON_BEAUTY.search(value) for value in fields):
+        if exclude and any(exclude.search(value) for value in fields):
             continue
-        if require_beauty and not any(_BEAUTY.search(value) for value in fields):
+        if require_beauty and include and not any(include.search(value) for value in fields):
             continue
         clean.append(row)
     return clean
@@ -616,7 +617,7 @@ def resolve_video_benchmarks(mode: str, products: list | None = None,
     """
     if mode == "replay" or (mode == "chanmama" and reuse_cache):
         # 回放 / 复用缓存：只读历史缓存，不联网、不扣积分。
-        kw = _text(keyword) or "美妆"
+        kw = _text(keyword) or get_profile().video_default or get_profile().default_category
         rank_opts = video_query_options(rank, period)
         use_reuse = mode == "chanmama" and reuse_cache
         own = conn is None
@@ -635,7 +636,7 @@ def resolve_video_benchmarks(mode: str, products: list | None = None,
         return _cached_video_result(cached, use_reuse=use_reuse, label=rank_opts["label"])
     if mode != "chanmama":
         return sample_videos()
-    kw = _text(keyword) or "美妆"
+    kw = _text(keyword) or get_profile().video_default or get_profile().default_category
     rank_opts = video_query_options(rank, period)
     is_golden = rank == "golden"
     own = conn is None

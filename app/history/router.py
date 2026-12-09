@@ -84,7 +84,11 @@ def get_run(
     d = dict(row)
     d["inputs"] = json.loads(d.pop("inputs_json") or "{}")
     d["result"] = json.loads(d.pop("result_json") or "{}")
-    d["steps"] = [dict(s) for s in steps]
+    d["steps"] = []
+    for row in steps:
+        step = dict(row)
+        step["model_calls"] = json.loads(step.pop("model_calls_json"))
+        d["steps"].append(step)
     from app.workflow.run import RUN_PROGRESS_STEPS
 
     terminal = {s["step"] for s in steps if s["status"] in {"success", "done", "failed"}}

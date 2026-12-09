@@ -12,7 +12,7 @@
 """
 import re
 
-from app.workflow.redlines import B_BAN_RULE
+from app.workflow.redlines import B_BAN_RULE, prompt_rule
 
 # 生成前置硬约束：04 重写脚本、06 三套剪辑方案共用同一份 B 类红线词库。
 # 07 三版变体是确定性生成（无 LLM 提示词），在 variants.py 出生时按同一词库过滤。
@@ -125,7 +125,7 @@ def messages_for(node: str, ctx: dict) -> list:
         if node in {"auto_select", "analyze"}:
             system += "\n缺失字段不可编造；数据来源以业务后端给定值为准，不得根据商品曾经实时拉取而把缓存误标为实时。"
     if node in _B_REDLINE_NODES:
-        system = system + "\n\n" + B_BAN_RULE
+        system = system + "\n\n" + prompt_rule()
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": render(spec["user"], ctx)},

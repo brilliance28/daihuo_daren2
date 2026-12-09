@@ -32,7 +32,22 @@
 ---
 
 ## 2. 任务 3A：多模型主备顺延（Failover）与类目配置
-> （待 `V2.1-3A` 完工后由后端任务自动补齐）
+### 2.1 管理员配置与冲突
+- `GET /api/admin/settings`：保留既有设置结构；新增 `failover_enabled: boolean`（默认 `false`）、`failover_model_config_ids: integer[]`（默认 `[]`，顺序即优先级）、`industry_profile: string`（默认 `beauty`）。既有 `model_lock_enabled: boolean`、`locked_model_config_id: integer|null` 不变。
+- `PATCH /api/admin/settings`：上述字段可独立提交，省略不改；三个新增字段传 `null` 不改，`[]` 清空备用列表，成功返回 `{"ok":true}`。备用列表最多 4 项，重复、非正数、不存在、蝉妈妈 Key 行、Mock、空模型名或不可用密钥/缺失网关的 ID 返回 `400 INVALID_FAILOVER_MODELS`；字段类型不符或数组过长为 `422`。未注册行业返回 `400 INVALID_INDUSTRY_PROFILE`，锁定校验仍为 `400 INVALID_LOCKED_MODEL`。
+- `DELETE /api/admin/llm-configs/{cfg_id}` 或 `PATCH /api/admin/llm-configs/{cfg_id}` 清空模型名：锁定中返回既有 `409 LOCKED_MODEL_IN_USE`，否则若被备用列表引用返回 `409 FAILOVER_MODEL_IN_USE`（即使关闭顺延也保护引用；先移除再操作）。设置及详细日志仅管理员可见。
+
+### 2.2 执行规则与错误
+- `POST /api/parse-request` 接受 `{"text":"…"}`；成功仍为 `{params, source, note}`。开启模型锁时只用锁定模型、保留原有本地规则降级行为。未锁定且有生效备用时，每次模型调用按主模型及备用列表顺序执行，同一配置 ID 只尝试一次；每个模型不做内部重试，单次硬超时上限 30 秒。建连或网络通信失败、超时、`429`、`5xx` 才顺延；其他错误立即停止。链路失败或链路中的模型结果无法解析时返回 `503 MODEL_FAILOVER_FAILED`，不会伪装为提取成功。
+- `POST /api/runs` 的入参和异步回执 `{run_id,status,resumed}` 不变；普通生成各模型步骤使用同一配置快照，失败时运行状态为 `failed`，不生成伪造结果。非模型步骤不顺延。锁定或没有可用备用时走既有单模型模式；运行开始后修改配置不改变本轮快照。
+- `GET /api/runs/{run_id}/result` 员工精简响应仍为 `{run_id,status,duration_ms,board_available,result,error}`；失败仍使用 `RUN_FAILED`，不会返回模型配置、底层错误明细或步骤日志。
+
+### 2.3 管理员模型观测
+- `GET /api/runs/{run_id}` 的每条 `steps[]` 新增 `model_calls: object[]`。历史记录及不调用模型的步骤返回 `[]`；并行模板步可有多条记录，按调用完成顺序记录。`GET /api/admin/audit-log` 中 `action=parse_request_model` 的 `detail` 是同结构单条对象的 JSON 字符串。
+- 每条记录：`actual_model: string|null`、`actual_model_config_id: integer|null`、`actual_provider: string|null`（未成功时为 `null`）；`failover_used: boolean`、`failover_count: integer`（实际切换次数）、`failover_reasons: {model_config_id: integer|null, reason: string}[]`（按失败尝试排序，含最后一次失败）。原因包括 `CONNECTION_ERROR`、`TIMEOUT`、`HTTP_429`、`HTTP_5xx`（如 `HTTP_501`）、`MODEL_REQUEST_FAILED`、`INVALID_MODEL_RESPONSE`；不记录密钥或供应商响应正文。SQLite 启动时幂等补齐步骤观测字段，不回填历史模型。
+
+### 2.4 行业 Profile
+- 在后端启动时注册 `IndustryProfile`，通过 `industry_profile` 选择。配置包含类目 ID、检索词、细分词及同义词、默认价格、视频包含/排除规则、行业红线词库入口。默认 `beauty` 沿用原映射和可编辑数据库词库；其他行业的词库作为补充，仍需通过原有合规终检。新增行业配置无需修改解析、类目检索、视频过滤和词库调度流程。
 
 ---
 

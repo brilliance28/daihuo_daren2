@@ -19,6 +19,7 @@ from dataclasses import replace
 
 from app.chanmama import videos as cm_videos
 from app.db.base import connect
+from app.industry_profiles import get_profile, use_profile
 from app.llm import client as llm_client
 from app.security import decrypt_secret
 from app.workflow import aggregate as agg
@@ -95,9 +96,47 @@ def get_active_llm_config(conn: sqlite3.Connection) -> llm_client.LLMConfig:
         ).fetchone()
         if not row:
             raise llm_client.LLMError("未配置模型：请管理员在后台录入 API Key 并激活一个模型配置")
-    api_key = ""
-    if row["key_encrypted"]:
-        api_key = decrypt_secret(row["key_encrypted"])
+    return _llm_config_from_row(row)
+
+
+def get_failover_settings(conn):
+    values = dict(conn.execute("SELECT key,value FROM settings WHERE key IN "
+                               "('failover_enabled','failover_model_config_ids')").fetchall())
+    try:
+        ids = json.loads(values.get("failover_model_config_ids", "[]"))
+        ids = tuple(dict.fromkeys(x for x in ids if type(x) is int and x > 0)) if isinstance(ids, list) else ()
+    except ValueError:
+        ids = ()
+    return values.get("failover_enabled") == "1", ids
+
+
+def get_model_chain(conn):
+    # Read both settings and model rows from a single SQLite snapshot.
+    conn.execute("BEGIN")
+    try:
+        primary = get_active_llm_config(conn)
+        enabled, ids = get_failover_settings(conn)
+        backups = []
+        if enabled and not get_model_lock(conn)[0] and primary.provider != "mock":
+            for config_id in ids:
+                if config_id == primary.config_id:
+                    continue
+                row = get_lockable_model(conn, config_id)
+                if row and row["provider"] != "mock":
+                    try:
+                        backups.append(_llm_config_from_row(row))
+                    except llm_client.LLMError:
+                        continue
+        return (primary, *backups)
+    finally:
+        conn.rollback()
+
+
+def _llm_config_from_row(row):
+    try:
+        api_key = decrypt_secret(row["key_encrypted"]) if row["key_encrypted"] else ""
+    except Exception as exc:
+        raise llm_client.LLMError("模型配置密钥无法解密，请重新录入") from exc
     if row["provider"] != "mock" and not api_key:
         raise llm_client.LLMError(
             f"模型配置“{row['label']}”没有录入 API Key，请管理员在后台录入"
@@ -109,6 +148,7 @@ def get_active_llm_config(conn: sqlite3.Connection) -> llm_client.LLMConfig:
         api_key=api_key,
         timeout_s=float(row["timeout_s"] or 180),
         max_retries=int(row["max_retries"] if row["max_retries"] is not None else 2),
+        config_id=row["id"],
         teleai_compat=llm_client.is_teleai_base_url(row["base_url"]),
     )
 
@@ -121,11 +161,12 @@ def _record_step(
     duration_ms: int,
     tokens: int,
     error: str = "",
+    model_calls=(),
 ) -> None:
     conn.execute(
-        "INSERT INTO run_steps (run_id, step, status, duration_ms, tokens, error)"
-        " VALUES (?, ?, ?, ?, ?, ?)",
-        (run_id, step, status, duration_ms, tokens, error),
+        "INSERT INTO run_steps (run_id, step, status, duration_ms, tokens, error, model_calls_json)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (run_id, step, status, duration_ms, tokens, error, json.dumps(model_calls, ensure_ascii=False)),
     )
     conn.commit()
 
@@ -362,12 +403,46 @@ async def execute_run(
     started = time.perf_counter()
     conn = connect()
     total_tokens = 0
+    actual_models: list[dict] = []
     outputs: dict = {}
     repairs: list[str] = []
     ledger_on = False
+    profile_scope = None
     mode = inp.data_source_mode or "sample"
+    async def _without_db(awaitable):
+        nonlocal conn
+        conn.close()
+        try:
+            return await awaitable
+        finally:
+            conn = connect()
+
+    async def failover_chat(active_cfg, messages, **kwargs):
+        try:
+            res, effective, attempts = await llm_client.chat_with_failover(
+                chain, messages, chat_fn=chat_fn, **kwargs)
+        except Exception as exc:
+            attempts = getattr(exc, "attempts", None) or [{
+                "model_config_id": active_cfg.config_id,
+                "reason": llm_client.failure_reason(exc) or "MODEL_REQUEST_FAILED",
+            }]
+            actual_models.append(llm_client.call_metadata(None, attempts))
+            raise
+        actual_models.append(llm_client.call_metadata(effective, attempts))
+        return res
+
     try:
-        cfg = get_active_llm_config(conn)
+        scope = use_profile(get_setting(conn, "industry_profile", "beauty"))
+        scope.__enter__()
+        profile_scope = scope
+        profile = get_profile()
+        if profile.name != "beauty":
+            defaults = {"category": profile.default_category,
+                        "target_categories": profile.default_category}
+            inp = inp.model_copy(update={key: value for key, value in defaults.items()
+                if key not in inp.model_fields_set})
+        chain = get_model_chain(conn)
+        cfg = chain[0]
         mode = get_setting(conn, "data_source_mode", "sample") or inp.data_source_mode
         reuse_cache = (str(getattr(inp, "reuse_cache", "") or "") == "1")
         pull = load_pull_snapshot(conn, resume_from) if resume_from else None
@@ -482,6 +557,11 @@ async def execute_run(
         rejected = decision.rejected
         ranked = [(p, gates_map.get(p.full_name) or biz_rules.four_gates(p)) for p in candidates]
         patterns = load_patterns(conn)
+        if get_profile().name != "beauty":
+            from app.workflow.redlines import seed_patterns
+
+            existing = {p["pattern"] for p in patterns}
+            patterns.extend(p for p in seed_patterns() if p["pattern"] not in existing)
         # 商品取数一旦成功就先落快照：哪怕紧接着大模型选品就失败，
         # 也能「一键重试」零积分续跑，不用再拉一次商品榜。
         if mode == "chanmama" and pull is None:
@@ -519,22 +599,24 @@ async def execute_run(
         async def _step(name, coro, res_index=1):
             nonlocal total_tokens
             t0 = time.perf_counter()
+            first_call = len(actual_models)
             try:
-                result = await coro
+                result = await _without_db(coro)
                 res = result[res_index]
                 total_tokens += res.total_tokens
                 _record_step(conn, run_id, name, "success",
-                             int((time.perf_counter() - t0) * 1000), res.total_tokens)
+                             int((time.perf_counter() - t0) * 1000), res.total_tokens,
+                             model_calls=actual_models[first_call:])
                 return result
             except Exception as exc:
                 _record_step(conn, run_id, name, "failed",
-                             int((time.perf_counter() - t0) * 1000), 0, str(exc))
+                             int((time.perf_counter() - t0) * 1000), 0, str(exc), actual_models[first_call:])
                 raise
 
         # 候选只保留达标品；备选也不得由模型从淘汰池硬凑。
         # 1 自动选品（结构化绑定：价格按候选表覆盖）
         sel, _, _ = await _step(
-            "auto_select", step_select.auto_select(inp, candidates, cfg, chat_fn)
+            "auto_select", step_select.auto_select(inp, candidates, cfg, failover_chat)
         )
         # 完整序列化（含蝉妈妈结构化字段），看板与历史回看都只读这一份真值。
         outputs["selection"] = {
@@ -757,14 +839,14 @@ async def execute_run(
         # 2 选品分析
         analyze_payload = step_analyze.analysis_payload(outputs["selection"])
         text, _, _ = await _step(
-            "analyze", step_analyze.analyze(inp, analyze_payload, cfg, chat_fn)
+            "analyze", step_analyze.analyze(inp, analyze_payload, cfg, failover_chat)
         )
         outputs["selection_report"] = step_select.selection_report(text, sel, changed=bool(original_name))
 
         # 3 爆款拆解
         text, _, _ = await _step(
             "breakdown", step_breakdown.breakdown(
-                inp, sel.primary, cfg, chat_fn,
+                inp, sel.primary, cfg, failover_chat,
                 video_evidence=video_result.evidence,
                 video_benchmarks=video_result.videos,
                 video_source=video_result.source,
@@ -779,7 +861,7 @@ async def execute_run(
             "rewrite_script",
             step_script.rewrite_script(
                 sel.primary, selling_points, target_audience,
-                outputs["breakdown_report"], facts, cfg, chat_fn,
+                outputs["breakdown_report"], facts, cfg, failover_chat,
             ),
         )
         outputs["draft_script"] = draft
@@ -794,7 +876,7 @@ async def execute_run(
         # 6 去违规词 + 复筛（polish_script 返回 5 元组，LLMResult 在第 3 位）
         script_final, changes, remaining, _, _ = await _step(
             "compliance",
-            step_compliance.polish_script(draft, hits_json, facts, cfg, chat_fn, patterns),
+            step_compliance.polish_script(draft, hits_json, facts, cfg, failover_chat, patterns),
             res_index=3,
         )
         outputs["script_final"] = script_final
@@ -804,19 +886,21 @@ async def execute_run(
         # 7 三套剪辑骨架先行（SOP v2.0：骨架不定会漏拍）
         # 先定三套模板的时间码与素材需求，再据此生成拍摄执行单。
         t0 = time.perf_counter()
+        first_call = len(actual_models)
         try:
-            tpl = await step_templates.build_templates(
+            tpl = await _without_db(step_templates.build_templates(
                 inp, script_final, "",
-                facts + method_facts, cfg, chat_fn
-            )
-            for key, (_, res, _) in tpl.items():
+                facts + method_facts, cfg, failover_chat
+            ))
+            for _, res, _ in tpl.values():
                 total_tokens += res.total_tokens
             _record_step(conn, run_id, "templates", "success",
                          int((time.perf_counter() - t0) * 1000),
-                         sum(res.total_tokens for _, res, _ in tpl.values()))
+                         sum(res.total_tokens for _, res, _ in tpl.values()),
+                         model_calls=actual_models[first_call:])
         except Exception as exc:
             _record_step(conn, run_id, "templates", "failed",
-                         int((time.perf_counter() - t0) * 1000), 0, str(exc))
+                         int((time.perf_counter() - t0) * 1000), 0, str(exc), actual_models[first_call:])
             raise
         from app.board.parse import jianying_only, normalize_template_materials
 
@@ -836,7 +920,7 @@ async def execute_run(
             "shooting",
             step_shooting.shooting_guide(
                 inp, sel.primary, selling_points, script_final,
-                facts + method_facts + skeleton, cfg, chat_fn
+                facts + method_facts + skeleton, cfg, failover_chat
             ),
         )
         outputs["shooting_guide"] = text
@@ -1006,7 +1090,7 @@ async def execute_run(
             "total_tokens": total_tokens,
             "duration_ms": duration_ms,
         }
-        # 步骤 ④ 的看板渲染（模块存在时自动接上）
+        # 步骤 ④ 的看板渲染
         try:
             from app.board.render import render_board
 
@@ -1072,6 +1156,8 @@ async def execute_run(
             except Exception:
                 pass
         conn.close()
+        if profile_scope is not None:
+            profile_scope.__exit__(None, None, None)
 
 
 def start_run(user_id: int, inp: RunInput, chat_fn=None,

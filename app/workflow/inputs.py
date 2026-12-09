@@ -14,6 +14,7 @@ import re
 from pydantic import BaseModel, Field
 
 from app.config import settings
+from app.industry_profiles import get_profile
 from app.seeds import SEEDS_DIR
 
 # 类目白名单：表单/模型提取/free-text 的脏值一律收敛到这两个值，
@@ -25,15 +26,17 @@ _CATEGORY_NOISE = [
 
 
 def normalize_category(raw: object) -> str:
-    """任意类目措辞 → 白名单一（美妆护肤 / 彩妆香氛）。"""
+    """任意类目措辞收敛到当前行业白名单。"""
+    profile = get_profile()
     s = re.sub(r"\s+", "", str(raw or ""))
-    if not s:
-        return "美妆护肤"
     for word in _CATEGORY_NOISE:
         s = s.replace(word, "")
-    if "彩妆" in s or "香氛" in s or "香水" in s:
-        return "彩妆香氛"
-    return "美妆护肤"
+    if s in profile.subcategories:
+        return s
+    for category, aliases in profile.category_aliases.items():
+        if any(alias in s for alias in aliases):
+            return category
+    return profile.default_category
 
 
 def normalize_target_categories(raw: object) -> str:
@@ -43,7 +46,7 @@ def normalize_target_categories(raw: object) -> str:
         part = part.strip()
         if part:
             return normalize_category(part)
-    return "美妆护肤"
+    return get_profile().default_category
 
 # 自测夹具：3 款虚构商品，仅供离线冒烟测试，绝不冒充真实运行结果
 TEST_CANDIDATES_JSON = (SEEDS_DIR / "test_products.json").read_text(encoding="utf-8")

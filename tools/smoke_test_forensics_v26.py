@@ -119,6 +119,7 @@ async def boom(*a, **k):
     raise TimeoutError()
 
 probe_db = sqlite3.connect(TMP / "probe.db")
+probe_db.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
 with patch("app.db.base.connect", return_value=probe_db), patch("app.workflow.run.get_active_llm_config", return_value=make_cfg()):
     res = asyncio.run(pr.parse_request("帮我找面膜", chat_fn=boom))
 check("提取降级走规则来源", res["source"] == "rules", res)
