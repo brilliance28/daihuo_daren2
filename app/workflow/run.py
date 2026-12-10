@@ -1058,7 +1058,18 @@ async def execute_run(
         allowed_prices = {p.price for p in all_products}
         issues = validate_run(outputs, sel.primary.full_name, allowed_prices,
                               primary_price=sel.primary.price,
-                              variants=extras.get("variants"))
+                              variants=extras.get("variants"), patterns=patterns,
+                              d_exempt=any(
+                                  item.get("item") == "特妆证"
+                                  and item.get("status") == "通过"
+                                  and item.get("value") not in ("", "不涉及特殊化妆品宣称")
+                                  and bool(str(getattr(sel.primary, "special_cert_no", "") or "").strip())
+                                  and str(getattr(sel.primary, "special_cert_no", "") or "").strip().casefold() not in {
+                                      "无", "待核对", "未核实", "未提供", "-", "不涉及特殊化妆品宣称",
+                                      "n/a", "na", "none", "null", "未知", "暂无", "待确认",
+                                  }
+                                  for item in admission.get("checks", [])
+                              ))
         issues.extend(f"三版脚本：{x}" for x in overlap)
         issues.extend(f"三版脚本：{x}" for x in (extras.get("variant_issues") or []))
         duration_ms = int((time.perf_counter() - started) * 1000)

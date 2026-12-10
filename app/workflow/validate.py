@@ -212,9 +212,16 @@ def check_variants(versions: dict[str, str] | None) -> list[str]:
 
 def validate_run(outputs: dict, primary_name: str, allowed_prices: set[int],
                  primary_price: int | None = None,
-                 variants: dict[str, str] | None = None) -> list[str]:
+                 variants: dict[str, str] | None = None,
+                 patterns: list[dict] | None = None,
+                 d_exempt: bool = False) -> list[str]:
     """对整轮输出做硬规则校验。返回问题清单（空 = 通过）。"""
     issues: list[str] = []
+    from app.workflow.sanitize import final_red_word_hits
+    for hit in final_red_word_hits(outputs, patterns=patterns, d_exempt=d_exempt, variants=variants):
+        issues.append(
+            f"{hit['where']}：终检仍命中 {hit.get('category', '')} 类红线词「{hit.get('word', '')}」，不得进入最终通过状态"
+        )
     for key in ("selection_report", "breakdown_report", "script_final", "shooting_guide",
                 "edit_list_A", "edit_list_B", "edit_list_C", "final_deliverable"):
         text = outputs.get(key, "") or ""

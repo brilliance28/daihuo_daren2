@@ -261,6 +261,42 @@ GUARD_KEYS = (
     "edit_list_C", "script_variants", "final_deliverable",
 )
 
+# 只扫描达人/发布端实际交付内容；审查报告、风险提示、改写日志等元信息不纳入。
+DELIVERABLE_KEYS = (
+    "script_final", "shooting_guide", "edit_list_A", "edit_list_B",
+    "edit_list_C", "script_variants",
+)
+HARD_RED_CATEGORIES = ("B", "C", "D")
+
+
+def final_red_word_hits(outputs: dict, patterns: list[dict] | None = None,
+                        protect: list[str] | None = None,
+                        d_exempt: bool = False,
+                        variants: dict[str, str] | None = None) -> list[dict]:
+    """独立终检实际交付字段中的 B/C/D 红词；不依赖初筛命中列表。"""
+    rules = patterns if patterns is not None else seed_patterns()
+    hard_rules = [p for p in rules if str(p.get("category") or "").strip().upper().startswith(HARD_RED_CATEGORIES)]
+    if d_exempt:
+        hard_rules = [p for p in hard_rules if not str(p.get("category") or "").strip().upper().startswith("D")]
+    hits: list[dict] = []
+    scanned: set[tuple[str, str]] = set()
+    has_variants = bool(variants) and any(str(text or "").strip() for text in variants.values())
+    sources = [(key, str(outputs.get(key) or ""))
+               for key in DELIVERABLE_KEYS if not (key == "script_variants" and has_variants)]
+    if has_variants:
+        sources.extend((f"script_variants_{version}", str(text or ""))
+                       for version, text in variants.items())
+    for key, text in sources:
+        if not text or (key, text) in scanned:
+            continue
+        scanned.add((key, text))
+        for hit in screen(text, hard_rules):
+            word = str(hit.get("word") or "")
+            if word and any(word in str(p or "") for p in (protect or [])):
+                continue
+            hits.append({"where": key, **hit})
+    return hits
+
 
 def final_guard(outputs: dict, extras: dict | None = None,
                 patterns: list[dict] | None = None,
