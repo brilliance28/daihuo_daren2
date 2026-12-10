@@ -72,6 +72,10 @@ PRICE_HINTS = [
 
 _ORDER_HINTS = ["好卖", "热销", "爆款", "卖得好", "销量高", "什么卖得好", "推荐"]
 
+# 参数提取是短响应场景：整条模型链（主模型与全部备用）统一 30 秒单次上限，
+# 故障时快速顺延或失败，不让用户干等；长文本生成步骤不走这个上限。
+EXTRACT_TIMEOUT_CAP_S = 30.0
+
 
 def detect_category(text: str) -> tuple[str, list[str]]:
     """从原文识别一级类目，并返回命中的二级品类词（用于写进选品条件）。
@@ -247,8 +251,6 @@ async def _parse_request(text, chain, chat_fn, user_id):
     try:
         if not chain:
             raise llm_client.LLMError("没有可用模型")
-        if len(chain) == 1 and 0 < chain[0].timeout_s < 20:
-            chain[0].timeout_s = 30.0  # 2A 参数提取既有口径
         profile = get_profile()
         system = _EXTRACT_SYSTEM if profile.name == "beauty" else (
             f"你是 {profile.name} 行业的参数提取助手。只输出 JSON，字段为 {', '.join(FIELDS)}。"
@@ -259,7 +261,8 @@ async def _parse_request(text, chain, chat_fn, user_id):
             {"role": "user", "content": f"用户需求：{text}\n请提取参数。"},
         ]
         res, effective, attempts = await llm_client.chat_with_failover(
-            chain, messages, chat_fn=chat_fn, max_tokens=800)
+            chain, messages, chat_fn=chat_fn, max_tokens=800,
+            timeout_cap_s=EXTRACT_TIMEOUT_CAP_S)
         raw = res.text.strip()
         if raw.startswith("```"):
             raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S)

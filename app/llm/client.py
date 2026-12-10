@@ -116,14 +116,32 @@ def call_metadata(effective, attempts):
             "failover_used": count > 0, "failover_count": count, "failover_reasons": attempts}
 
 
-async def chat_with_failover(configs, messages: list[dict], *, chat_fn=None, **kwargs):
-    """只消费内存快照；没有备用时保持 2A 单模型参数与行为。"""
+def _bounded_timeout(cfg, timeout_cap_s=None) -> float:
+    """单次调用超时：默认遵循模型配置自身的 timeout_s，调用方可按需封顶。"""
+    timeout = cfg.timeout_s
+    if timeout_cap_s is not None:
+        timeout = min(timeout, timeout_cap_s)
+    return max(0.1, timeout)
+
+
+async def chat_with_failover(configs, messages: list[dict], *, chat_fn=None,
+                             timeout_cap_s=None, **kwargs):
+    """只消费内存快照；没有备用时保持 2A 单模型参数与行为。
+
+    超时口径：默认按各模型配置自身的 timeout_s 执行，长文本生成步骤不再被
+    固定秒数硬截断；参数提取这类短响应场景由调用方传入 timeout_cap_s，
+    对整条链（主模型与全部备用）统一封顶，故障时快速顺延或失败。
+    """
     fn = chat_fn or chat
     if len(configs) == 1:
-        return await fn(configs[0], messages, **kwargs), configs[0], []
+        cfg = configs[0]
+        if timeout_cap_s is None:
+            return await fn(cfg, messages, **kwargs), cfg, []
+        capped = replace(cfg, timeout_s=_bounded_timeout(cfg, timeout_cap_s))
+        return await fn(capped, messages, **kwargs), cfg, []
     attempts = []
     for candidate in configs:
-        timeout = max(0.1, min(candidate.timeout_s, 30.0))
+        timeout = _bounded_timeout(candidate, timeout_cap_s)
         bounded = replace(candidate, timeout_s=timeout, max_retries=0)
         try:
             result = await asyncio.wait_for(fn(bounded, messages, **kwargs), timeout=timeout)

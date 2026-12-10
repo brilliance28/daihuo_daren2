@@ -38,8 +38,8 @@
 - `DELETE /api/admin/llm-configs/{cfg_id}` 或 `PATCH /api/admin/llm-configs/{cfg_id}` 清空模型名：锁定中返回既有 `409 LOCKED_MODEL_IN_USE`，否则若被备用列表引用返回 `409 FAILOVER_MODEL_IN_USE`（即使关闭顺延也保护引用；先移除再操作）。设置及详细日志仅管理员可见。
 
 ### 2.2 执行规则与错误
-- `POST /api/parse-request` 接受 `{"text":"…"}`；成功仍为 `{params, source, note}`。开启模型锁时只用锁定模型、保留原有本地规则降级行为。未锁定且有生效备用时，每次模型调用按主模型及备用列表顺序执行，同一配置 ID 只尝试一次；每个模型不做内部重试，单次硬超时上限 30 秒。建连或网络通信失败、超时、`429`、`5xx` 才顺延；其他错误立即停止。链路失败或链路中的模型结果无法解析时返回 `503 MODEL_FAILOVER_FAILED`，不会伪装为提取成功。
-- `POST /api/runs` 的入参和异步回执 `{run_id,status,resumed}` 不变；普通生成各模型步骤使用同一配置快照，失败时运行状态为 `failed`，不生成伪造结果。非模型步骤不顺延。锁定或没有可用备用时走既有单模型模式；运行开始后修改配置不改变本轮快照。
+- `POST /api/parse-request` 接受 `{"text":"…"}`；成功仍为 `{params, source, note}`。开启模型锁时只用锁定模型、保留原有本地规则降级行为。未锁定且有生效备用时，每次模型调用按主模型及备用列表顺序执行，同一配置 ID 只尝试一次；每个模型不做内部重试。**超时口径**：普通生成步骤默认遵循各模型配置自身的 `timeout_s`（长文本生成不再被固定秒数硬截断）；`parse-request` 属短响应场景，整条链（主模型与全部备用）统一按 **30 秒单次上限**执行，便于快速顺延或失败。建连或网络通信失败、超时、`429`、`5xx` 才顺延；其他错误立即停止。链路失败或链路中的模型结果无法解析时返回 `503 MODEL_FAILOVER_FAILED`，不会伪装为提取成功。
+- `POST /api/runs` 的入参和异步回执 `{run_id,status,resumed}` 不变；普通生成各模型步骤使用同一配置快照，并按各自 `timeout_s` 执行（不受 `parse-request` 的 30 秒上限约束），失败时运行状态为 `failed`，不生成伪造结果。非模型步骤不顺延。锁定或没有可用备用时走既有单模型模式；运行开始后修改配置不改变本轮快照。
 - `GET /api/runs/{run_id}/result` 员工精简响应仍为 `{run_id,status,duration_ms,board_available,result,error}`；失败仍使用 `RUN_FAILED`，不会返回模型配置、底层错误明细或步骤日志。
 
 ### 2.3 管理员模型观测

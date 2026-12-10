@@ -74,11 +74,13 @@ def main(directory):
 
         original_connect = base.connect
         calls = []
+        timeouts = []
         mode = "timeout"
 
         async def simulated(cfg, messages, **kwargs):
             assert not live, "SQLite connection open during LLM call"
             calls.append(cfg.model)
+            timeouts.append(cfg.timeout_s)
             if cfg.model == "primary" or mode == "all":
                 if mode == "connect":
                     raise httpx.ConnectError("offline")
@@ -107,22 +109,30 @@ def main(directory):
                 assert result.status_code == 409 and result.json()["detail"]["code"] == "FAILOVER_MODEL_IN_USE"
             for mode in ("connect", "timeout", "429", "501"):
                 calls.clear()
+                timeouts.clear()
                 result = api.post("/api/parse-request", headers=sh, json={"text": "查面膜"})
                 assert result.status_code == 200 and result.json()["source"] == "llm", result.text
                 assert result.json()["params"]["selection_criteria"] == "来自备用模型"
                 assert calls == ["primary", "backup"], calls
+                # 参数提取整链 30 秒上限：主模型与备用模型都要受限，才谈得上快速顺延
+                assert timeouts == [30.0, 30.0], timeouts
                 audit = api.get("/api/admin/audit-log", headers=ah).json()[0]
                 assert audit["action"] == "parse_request_model"
                 assert json.loads(audit["detail"])["actual_model_config_id"] == ids[1]
 
             def new_run():
+                timeouts.clear()
                 response = api.post("/api/runs", headers=sh, json={"candidate_products": TEST_CANDIDATES_JSON,
                                     "reference_brand": "珀莱雅", "selection_criteria": "近30天销量高、适合25-35岁抗初老"})
                 assert response.status_code == 200, response.text
                 rid = response.json()["run_id"]
                 run.TASKS[rid].join(timeout=10)
                 assert not run.TASKS[rid].is_alive()
-                return api.get(f"/api/runs/{rid}", headers=ah).json(), api.get(f"/api/runs/{rid}/result", headers=sh).json()
+                detail = api.get(f"/api/runs/{rid}", headers=ah).json()
+                staff = api.get(f"/api/runs/{rid}/result", headers=sh).json()
+                # runs 顺延遵循各模型配置自身 timeout_s(夹具 180s)，不被 30 秒硬截断
+                assert timeouts and all(t == 180.0 for t in timeouts), timeouts
+                return detail, staff
 
             for mode, reason in (("timeout", "TIMEOUT"), ("429", "HTTP_429"), ("501", "HTTP_501")):
                 detail, staff = new_run()
@@ -135,9 +145,11 @@ def main(directory):
                 assert "model_calls" not in staff["result"]
             mode = "all"
             calls.clear()
+            timeouts.clear()
             result = api.post("/api/parse-request", headers=sh, json={"text": "查面膜"})
             assert result.status_code == 503 and result.json()["detail"]["code"] == "MODEL_FAILOVER_FAILED"
             assert calls == ["primary", "backup", "last"]
+            assert timeouts == [30.0, 30.0, 30.0], timeouts
             detail, staff = new_run()
             assert detail["status"] == "failed" and staff["result"] is None and not staff["board_available"]
             failure = detail["steps"][-1]["model_calls"][0]
@@ -145,15 +157,20 @@ def main(directory):
             assert [x["reason"] for x in failure["failover_reasons"]] == ["HTTP_503"] * 3
             mode = "401"
             calls.clear()
+            timeouts.clear()
             assert api.post("/api/parse-request", headers=sh, json={"text": "查面膜"}).status_code == 503
             assert calls == ["primary"]
+            assert timeouts == [30.0], timeouts
             assert api.patch(url, headers=ah, json={"model_lock_enabled": True, "locked_model_config_id": ids[0]}).status_code == 200
             for method, kwargs in ((api.delete, {}), (api.patch, {"json": {"model": " "}})):
                 result = method(f"/api/admin/llm-configs/{ids[0]}", headers=ah, **kwargs)
                 assert result.status_code == 409 and result.json()["detail"]["code"] == "LOCKED_MODEL_IN_USE"
             calls.clear()
+            timeouts.clear()
             assert api.post("/api/parse-request", headers=sh, json={"text": "查面膜"}).json()["source"] == "rules"
             assert calls == ["primary"]
+            # 锁定后走单模型分支，参数提取仍受 30 秒上限约束
+            assert timeouts == [30.0], timeouts
             calls.clear()
             detail, _ = new_run()
             assert detail["status"] == "failed" and calls == ["primary"]
