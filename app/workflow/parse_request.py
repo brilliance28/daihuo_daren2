@@ -35,6 +35,9 @@ FIELDS = [
     "audience_stage",
     "video_rank",
     "rank_period",
+    "filter_min_commission",
+    "filter_min_sales",
+    "selection_scenario",
 ]
 
 BRANDS = [
@@ -151,6 +154,32 @@ def extract_by_rules(text: str) -> dict:
         p["filter_sales_period"] = "近7日销量高增长"
     elif "近30天" in t or "近30日" in t or "近一个月" in t:
         p["filter_sales_period"] = "近30日销量高增长"
+    if "佣金" in t:
+        commission_patterns = (
+            r"佣金[^。；;，,]{0,16}?(\d+(?:\.\d+)?)\s*%\s*(?:以上|起|及以上|不少于)",
+            r"(\d+(?:\.\d+)?)\s*%\s*(?:以上|起|及以上|不少于)?\s*佣金",
+            r"(\d+(?:\.\d+)?)\s*%\s*佣金\s*(?:以上|起|及以上|不少于)",
+        )
+        for pattern in commission_patterns:
+            cm = re.search(pattern, t)
+            if cm:
+                p["filter_min_commission"] = cm.group(1)
+                break
+    if "销量" in t or "销售额" in t:
+        sales_patterns = (
+            r"(?:销量|销售额)[^。；;，,]{0,16}?(\d+(?:\.\d+)?)\s*(万|千)?\s*(?:元)?\s*(?:以上|起|及以上|不少于)",
+            r"(\d+(?:\.\d+)?)\s*(万|千)?\s*(?:元)?\s*(?:销量|销售额)\s*(?:以上|起|及以上|不少于)",
+        )
+        for pattern in sales_patterns:
+            sm = re.search(pattern, t)
+            if sm:
+                amount, unit = sm.group(1), sm.group(2)
+                multiplier = {"万": 10000, "千": 1000, None: 1}.get(unit, 1)
+                p["filter_min_sales"] = str(float(amount) * multiplier)
+                break
+    scenarios = [w for w in ("直播", "短视频", "图文", "通勤", "节日", "换季", "夏季", "冬季") if w in t]
+    if scenarios:
+        p["selection_scenario"] = "、".join(scenarios)
     urls = _URL_RE.findall(t)
     for i, u in enumerate(urls[:3]):
         p[f"benchmark_{i + 1}"] = u
@@ -276,6 +305,10 @@ async def _parse_request(text, chain, chat_fn, user_id):
         for f in FIELDS:
             if not merged[f]:
                 merged[f] = rules[f]
+        # 旧模型提示/响应不含新增槽位时仍回填本地显式解析。
+        for field in ("filter_min_commission", "filter_min_sales", "selection_scenario"):
+            if not merged.get(field):
+                merged[field] = rules.get(field, "")
         # 类目是接口检索词，不是需求措辞：无论模型怎么填都收敛到白名单
         from app.workflow.inputs import normalize_category, normalize_target_categories
 

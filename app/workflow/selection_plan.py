@@ -134,6 +134,9 @@ def select_plan(
     min_commission: float = qualification.DEFAULT_MIN_COMMISSION,
     stage: str = "newbie",
     prefix: str = "",
+    price_range: dict | None = None,
+    category: str | None = None,
+    efficacy: str | None = None,
 ) -> PlanDecision:
     """在同一批候选上依次跑 A → B1 → B2，返回首个非空决策。"""
     gates = gates or {}
@@ -149,7 +152,7 @@ def select_plan(
             usable.append(p)
 
     # Plan A：佣金与销售额都严卡需求门槛。
-    a_rows, a_rejected = qualification.partition(usable, gates, min_sales, min_commission)
+    a_rows, a_rejected = qualification.partition(usable, gates, min_sales, min_commission, price_range=price_range, category=category, efficacy=efficacy)
     a_rows = qualification.sort_for_stage(a_rows, stage)
     if a_rows:
         return PlanDecision(
@@ -166,7 +169,7 @@ def select_plan(
     rejected += [{"title": p.full_name, "reason": "；".join(why)} for p, _, why in a_rejected]
 
     # Plan B1：0 积分复用首轮池，销售额放宽到 1 万，佣金仍严卡需求。
-    b1_rows, b1_rejected = qualification.partition(usable, gates, HARD_MIN_SALES, min_commission)
+    b1_rows, b1_rejected = qualification.partition(usable, gates, HARD_MIN_SALES, min_commission, price_range=price_range, category=category, efficacy=efficacy)
     b1_rows = qualification.sort_for_stage(b1_rows, stage)
     if b1_rows:
         return PlanDecision(
@@ -190,7 +193,7 @@ def select_plan(
         rate = commission_rate(p)
         if rate is None or rate < HARD_MIN_COMMISSION or rate >= min_commission:
             continue
-        reasons = qualification.rejection_reasons(p, HARD_MIN_SALES, HARD_MIN_COMMISSION, gate)
+        reasons = qualification.rejection_reasons(p, HARD_MIN_SALES, HARD_MIN_COMMISSION, gate, price_range=price_range, category=category, efficacy=efficacy)
         if not reasons:
             b2_rows.append((p, rate))
     closest = _closest_b2(b2_rows, min_commission)

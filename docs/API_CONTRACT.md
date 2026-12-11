@@ -67,5 +67,14 @@
 
 ---
 
+## 3.1 包 4：生效筛选条件及来源追溯
+`GET /api/parse-request`（现有解析响应 `{params, source, note}` 保持兼容）新增可选解析槽位：`filter_min_commission`（常规公开佣金率最低百分比）、`filter_min_sales`（近 7 日销售额门槛，元）、`selection_scenario`（场景文本）。既有 `filter_price_range`、`category`、`filter_efficacy` 槽位沿用。
+
+生成结果 `selection.effective_conditions` 为槽位到 `{value, source}` 的映射，覆盖 `price_range`、`category`、`efficacy`、`min_commission`、`min_sales`、`scenario`。`source` 枚举为 `user_override`、`meeting_baseline`、`system_default`、`unspecified`，优先级依次递减。`MEETING_BASELINE` 未核实槽位保持 `null`；系统既有门槛来源标记为 `system_default`，不得描述为会议决议。未指定条件的 `value` 为 `null`。
+
+价格带只有在 `actual_price` 已返回或人工核实后方可用于自动比较；`not_returned`/`unverified` 不据此淘汰候选。佣金准入使用常规公开佣金比例，历史夹具缺双佣金字段时兼容原旧佣金字段；销量条件以近 7 日销售额字段核实。未返回的价格、库存、活动有效期及体验分拆分项不得自动淘汰。
+
+---
+
 ## 4. 任务 4A：剪映工程包一键导出
 > （待 `V2.1-4A` 完工后由后端任务自动补齐）

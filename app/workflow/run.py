@@ -516,6 +516,35 @@ async def execute_run(
             min_commission = float(get_setting(conn, "chanmama_min_commission", "15"))
         except (TypeError, ValueError):
             min_commission = qualification.DEFAULT_MIN_COMMISSION
+        from app.workflow.inputs import resolve_selection_conditions
+        explicit_fields = (
+            ("price_range", "filter_price_range"),
+            ("category", "category"),
+            ("efficacy", "filter_efficacy"),
+            ("min_commission", "filter_min_commission"),
+            ("min_sales", "filter_min_sales"),
+            ("scenario", "selection_scenario"),
+        )
+        explicitly_set = getattr(inp, "model_fields_set", set())
+        price_is_default = str(getattr(inp, "price_is_default", "") or "").strip() == "1"
+        explicit_conditions = {
+            slot: getattr(inp, field_name, "")
+            for slot, field_name in explicit_fields
+            if field_name in explicitly_set
+            and not (slot == "price_range" and price_is_default)
+            and getattr(inp, field_name, "") not in (None, "")
+        }
+        condition_system_defaults = {
+            "min_sales": min_sales,
+            "min_commission": min_commission,
+        }
+        effective_conditions = resolve_selection_conditions(explicit_conditions, system_defaults=condition_system_defaults)
+        price_range = effective_conditions["price_range"]["value"]
+        condition_category = effective_conditions["category"]["value"]
+        condition_efficacy = effective_conditions["efficacy"]["value"]
+        min_sales = effective_conditions["min_sales"]["value"] if effective_conditions["min_sales"]["value"] is not None else min_sales
+        min_commission = effective_conditions["min_commission"]["value"] if effective_conditions["min_commission"]["value"] is not None else min_commission
+        inp.effective_selection_conditions = effective_conditions
         stage = str(getattr(inp, "audience_stage", "newbie") or "newbie")
         if stage not in qualification.STAGE_LABELS:
             stage = "newbie"
@@ -525,7 +554,7 @@ async def execute_run(
             return rows, {p.full_name: g for p, g in rows}
 
         ranked, gates_map = _rank_pool(pool)
-        decision = plan_select.select_plan(pool, gates_map, min_sales, min_commission, stage)
+        decision = plan_select.select_plan(pool, gates_map, min_sales, min_commission, stage, price_range=price_range, category=condition_category, efficacy=condition_efficacy)
         if decision.exhausted and mode == "chanmama" and pull is None and not reuse_cache:
             # Plan C：精准子类目连 B 都归零时，才回退一级大类重拉一页（最多 +1）。
             plan_c = cm.resolve_plan_c(
@@ -542,7 +571,8 @@ async def execute_run(
                         c_keys.add(key)
                 c_ranked, c_gates = _rank_pool(c_pool)
                 c_decision = plan_select.select_plan(
-                    c_pool, c_gates, min_sales, min_commission, stage, prefix="C"
+                    c_pool, c_gates, min_sales, min_commission, stage, prefix="C",
+                    price_range=price_range, category=condition_category, efficacy=condition_efficacy,
                 )
                 if not c_decision.exhausted:
                     decision, pool, ranked, gates_map = c_decision, c_pool, c_ranked, c_gates
@@ -790,6 +820,7 @@ async def execute_run(
             "audience_stage": qualification.STAGE_LABELS.get(stage, stage),
             "selection_status": "qualified",
             "selection_decision": decision.as_dict(),
+            "effective_conditions": effective_conditions,
             "rejected_count": len(rejected),
         }
         outputs["selection"]["plan"] = decision.plan

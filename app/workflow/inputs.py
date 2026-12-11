@@ -11,11 +11,70 @@
 import json
 import re
 
+# 明确区分可配置的达人会议基线与系统既有默认值。
+# selection_logic_v2.md 未给数值的槽位必须保持 None。
+MEETING_BASELINE = {
+    "price_range": None,
+    "category": None,
+    "efficacy": None,
+    "min_commission": None,
+    "min_sales": None,
+    "scenario": None,
+}
+CONDITION_SOURCES = {"user_override", "meeting_baseline", "system_default", "unspecified"}
+
 from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.industry_profiles import get_profile
 from app.seeds import SEEDS_DIR
+def _normalize_slot_value(slot: str, value):
+    if value is None or value == "":
+        return None
+    if slot == "price_range":
+        text = str(value).strip().replace("元", "")
+        match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[-~到至]\s*(\d+(?:\.\d+)?)\s*", text)
+        if not match:
+            return None
+        low, high = float(match.group(1)), float(match.group(2))
+        return {"min": low, "max": high} if low <= high else None
+    if slot in ("min_commission", "min_sales"):
+        text = str(value).strip().rstrip("%元 ")
+        multiplier = 1
+        if slot == "min_sales":
+            if text.endswith("万"):
+                multiplier, text = 10000, text[:-1]
+            elif text.endswith("千"):
+                multiplier, text = 1000, text[:-1]
+        try:
+            number = float(text) * multiplier
+        except (TypeError, ValueError):
+            return None
+        return number if number >= 0 else None
+    return str(value).strip() or None
+
+
+def resolve_selection_conditions(user_values=None, baseline=None, system_defaults=None):
+    """合并槽位条件；用户显式值优先，空/无效值不伪造成约束。"""
+    user_values = user_values or {}
+    baseline = MEETING_BASELINE if baseline is None else baseline
+    system_defaults = system_defaults or {}
+    result = {}
+    for slot in MEETING_BASELINE:
+        candidates = (
+            ("user_override", user_values.get(slot)),
+            ("meeting_baseline", baseline.get(slot)),
+            ("system_default", system_defaults.get(slot)),
+        )
+        value, source = None, "unspecified"
+        for candidate_source, candidate in candidates:
+            normalized = _normalize_slot_value(slot, candidate)
+            if normalized is not None:
+                value, source = normalized, candidate_source
+                break
+        result[slot] = {"value": value, "source": source}
+    return result
+
 
 # 类目白名单：表单/模型提取/free-text 的脏值一律收敛到这两个值，
 # 绝不把“美妆榜单”“一周爆款”这类需求措辞直接传给蝉妈妈类目接口。
@@ -77,6 +136,11 @@ class RunInput(BaseModel):
     filter_sales_period: str = ""
     filter_price_range: str = ""
     filter_efficacy: str = ""
+    filter_min_commission: str = ""
+    filter_min_sales: str = ""
+    selection_scenario: str = ""
+    # resolved conditions/source metadata may be passed by the parser; excluded from legacy flat API fields.
+    effective_selection_conditions: dict = Field(default_factory=dict)
     # "1" = 价格框里的值是系统按类目默认档填的，不是用户提的。
     # 后端看到它就按类目重新分档（用户改了类目也不会用错价格带）。
     price_is_default: str = ""
@@ -105,6 +169,7 @@ class RunInput(BaseModel):
     def start_context(self) -> dict:
         """Coze Start 变量全集（含 YAML 里的别名映射）。"""
         d = self.model_dump()
+        d.pop("effective_selection_conditions", None)
         d["brand_name"] = self.brand
         d["product_catalog"] = self.buyin_candidates
         return d
