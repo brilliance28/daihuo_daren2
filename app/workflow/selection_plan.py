@@ -34,7 +34,11 @@ PLAN_LABELS = {
 
 
 def commission_rate(product: Product) -> float | None:
-    return qualification._rate(product.confirmed_commission_rate or product.commission_rate)
+    public_rate = getattr(product, "public_commission_rate", None)
+    baseline = public_rate if public_rate is not None and str(public_rate).strip() != "" else (
+        product.confirmed_commission_rate or product.commission_rate
+    )
+    return qualification._rate(baseline)
 
 
 def sales_lower(product: Product) -> float | None:

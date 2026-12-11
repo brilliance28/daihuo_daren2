@@ -493,6 +493,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
           {% if c.shop %}<span class="brand">{{ c.shop }}</span>{% endif %}
         </div>
         <h5 title="{{ c.name }}">{{ c.name }}</h5>
+        {% if c.commission_risk_notice %}<p class="note {% if c.commission_risk_level == 'high' %}warn{% endif %}">{{ c.commission_risk_notice }}{% if c.activity_commission_source %}（来源：{{ c.activity_commission_source }}）{% endif %}</p>{% endif %}
         <div class="metrics">
           {% for m in c.metrics %}
           <div class="m">

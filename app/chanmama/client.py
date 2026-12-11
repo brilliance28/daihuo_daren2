@@ -928,6 +928,28 @@ def credit_snapshot(conn: sqlite3.Connection | None = None, ttl: float = 90.0,
     return data
 
 
+def _normalize_high_commission_rate(value):
+    """仅解析明确的比例字段；无单位 1 解释为 1%，0 保留为 0%。"""
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip().replace("％", "%")
+    if not text:
+        return None
+    marked = "%" in text
+    text = text.replace("%", "").strip()
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        return None
+    if marked:
+        return number if 0 <= number <= 100 else None
+    if number == 0:
+        return 0.0
+    if 0 < number < 1:
+        return number * 100
+    return number if 1 <= number <= 100 else None
+
+
 def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
                       window: str, brand: str) -> dict:
     """把一条已通过硬清洗的原始报文映射为统一候选字典。
@@ -940,6 +962,22 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
     cmm_rate = str(raw.get("_adopted_commission") or "").strip()
     source_note = str(raw.get("_commission_source_note") or "").strip()
     public_amt = _amount(public)
+    jx_status = raw.get("jx_status")
+    is_jx_high = str(jx_status).strip() == "2" if jx_status is not None else None
+    # 详情/关联响应优先于搜索字段；元数据记录实际采用来源。
+    activity_raw = raw.get("activity_cos_ratio_trans")
+    jx_raw = raw.get("jx_cos_ratio")
+    activity_source = "chanmama_api:activity_cos_ratio_trans" if activity_raw is not None else (
+        "chanmama_api:jx_cos_ratio" if jx_raw is not None else "none"
+    )
+    activity_rate = _normalize_high_commission_rate(
+        activity_raw if activity_raw is not None else jx_raw
+    )
+    if activity_rate is None:
+        activity_source = "none"
+    public_rate = cmm_rate if raw.get("_commission_source") == "公开佣金" else ""
+    if (public_rate is None or str(public_rate).strip() == "") and raw.get("商品公开佣金率") is not None:
+        public_rate = raw.get("商品公开佣金率")
     promotion_id = str(raw.get("商品 ID") or raw.get("promotion_id") or raw.get("product_id") or "")
     product_id = str(raw.get("product_id") or raw.get("商品 ID") or raw.get("promotion_id") or "")
     return {
@@ -952,10 +990,14 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
         "chanxuan_commission_rate": (
             cmm_rate if raw.get("_commission_source") == "蝉选佣金" else ""
         ),
-        "public_commission_rate": (
-            cmm_rate if raw.get("_commission_source") == "公开佣金" else ""
-        ),
+        "jx_cos_ratio": raw.get("jx_cos_ratio"),
+        "activity_cos_ratio_trans": raw.get("activity_cos_ratio_trans"),
+        "public_commission_rate": public_rate,
         "public_commission_amount": public_amt,
+        "jx_status": jx_status,
+        "is_chanxuan_high_commission": is_jx_high,
+        "activity_commission_rate": activity_rate,
+        "activity_commission_source": activity_source,
         "open_commission": public_amt,
         "open_commission_unit": "元" if public_amt else "",
         "cmm_commission": cmm_rate,
@@ -996,6 +1038,8 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
                           "status": "returned" if (raw.get("备案号（仅美妆）") or raw.get("备案号")) else "not_returned",
                           "source": "chanmama_api" if (raw.get("备案号（仅美妆）") or raw.get("备案号")) else "none"},
             "actual_price": {"value": None, "status": "not_returned", "source": "none"},
+            "jx_status": {"value": jx_status, "status": "returned" if jx_status is not None else "not_returned", "source": "chanmama_api" if jx_status is not None else "none"},
+            "activity_commission_rate": {"value": activity_rate, "status": "returned" if activity_rate is not None else ("unverified" if (activity_raw is not None or jx_raw is not None) else "not_returned"), "source": activity_source},
             **{
                 key: {"value": None if raw.get(raw_key) in (None, "") else raw.get(raw_key),
                       "status": "not_returned" if raw.get(raw_key) in (None, "") else "returned",
@@ -1761,6 +1805,8 @@ def fetch_basic_info(promotion_id: str, conn: sqlite3.Connection,
             res = post(cfg, "product_basic_info", {"promotion_id": pid}, DEFAULT_TIMEOUT_S)
     except Exception:
         return {}
+    if isinstance(res, dict) and res.get("code") == 40400:
+        return {"success": True, "message": "成功但没有匹配商品", "data": {}}
     data = (res.get("data") or {}).get("data") or {}
     if not isinstance(data, dict):
         return {}
@@ -1792,6 +1838,12 @@ def fetch_basic_info(promotion_id: str, conn: sqlite3.Connection,
         "open_commission": _amount(info.get("公开佣金")),  # 单件佣金金额（元），不是率
         "open_commission_unit": "元" if _amount(info.get("公开佣金")) else "",
         "cmm_commission": _pct(chanxuan.get("蝉选佣金")),
+        "jx_status": chanxuan.get("jx_status", data.get("jx_status")),
+        "activity_cos_ratio_trans": chanxuan.get("activity_cos_ratio_trans", data.get("activity_cos_ratio_trans")),
+        "activity_commission_rate": _normalize_high_commission_rate(
+            chanxuan.get("activity_cos_ratio_trans", data.get("activity_cos_ratio_trans"))
+        ) if chanxuan.get("activity_cos_ratio_trans", data.get("activity_cos_ratio_trans")) is not None else None,
+        "activity_commission_source": "chanmama_api:activity_cos_ratio_trans" if chanxuan.get("activity_cos_ratio_trans", data.get("activity_cos_ratio_trans")) is not None else "none",
         "service_guarantees": list(other.get("服务保障") or []),
         "main_image": image,
         "product_link": link,

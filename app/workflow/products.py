@@ -54,13 +54,21 @@ class Product:
     cmm_commission: str = ""
     # 佣金口径拆分（2026-12-06，对齐蝉妈妈 AI 建议）：
     # chanxuan_commission_rate = 蝉选佣金率(%)，唯一可核实口径；
-    # public_commission_rate = 公开佣金率，接口不返回，恒为空；
+    # public_commission_rate = 常规公开佣金率（有值时用于准入/排序）；缺失时兼容历史蝉选佣金率。
     # public_commission_amount = 公开佣金单件金额（元），严禁当率用；
     # confirmed_commission_rate = 与 commission_rate 同值（已核实口径）。
+    # 双佣金模型：公开常规率与单件公开佣金金额始终分离；活动率只作辅助展示。
     chanxuan_commission_rate: str = ""
     public_commission_rate: str = ""
     public_commission_amount: str = ""
     confirmed_commission_rate: str = ""
+    jx_status: object = None
+    is_chanxuan_high_commission: object = None
+    activity_commission_rate: object = None
+    activity_commission_source: str = ""
+    commission_gap_percentage_points: object = None
+    commission_gap_risk_level: str = ""
+    commission_gap_risk_notice: str = ""
     commission_rate_status: str = ""
     filing_no: str = ""
     special_cert_no: str = ""
@@ -218,11 +226,6 @@ def _manual_checklist(product: "Product") -> list:
                            and not _is_missing(metadata.get(k, {}).get("value")) for k in score_keys)
             if not complete:
                 value, status, source = None, "unverified", "none"
-            score_keys = ("product_score", "merchant_score", "logistics_score")
-            complete = all(metadata.get(k, {}).get("status") in ("returned", "verified_external")
-                           and not _is_missing(metadata.get(k, {}).get("value")) for k in score_keys)
-            if not complete:
-                value, status, source = None, "unverified", "none"
         if status not in FIELD_STATUS_ENUM:
             status = "unverified"
             value = None
@@ -241,7 +244,39 @@ def public_dict(p: "Product") -> dict:
     d["field_meta"] = _field_metadata(p)
     d["detail_url"] = _detail_url(p)
     d["manual_checklist"] = _manual_checklist(p)
+    public_rate = _percent_value(p.public_commission_rate)
+    if public_rate is None and p.public_commission_rate in (None, ""):
+        public_rate = _percent_value(p.confirmed_commission_rate or p.commission_rate)
+    active = _percent_value(p.activity_commission_rate)
+    if public_rate is not None and active is not None:
+        gap = active - public_rate
+        d["commission_gap_percentage_points"] = round(gap, 2)
+        if gap >= 20:
+            d["commission_gap_risk_level"] = "high"
+            expiry_meta = d["field_meta"].get("high_commission_expiry", {})
+            expiry_known = expiry_meta.get("status") in ("returned", "verified_external") and expiry_meta.get("value") is not None
+            d["commission_gap_risk_notice"] = (
+                f"常规 {public_rate:g}% vs 活动高佣 {active:g}%，落差 {gap:g} 个百分点；"
+                + ("请核实活动适用性与到期日。" if expiry_known else "有效期未返回，存在活动到期回落风险。")
+            )
+        elif gap >= 10:
+            d["commission_gap_risk_level"] = "medium"
+            d["commission_gap_risk_notice"] = f"常规与活动佣金落差 {gap:g} 个百分点，请核实活动条件与有效期。"
+        else:
+            d["commission_gap_risk_level"] = "low"
+            d["commission_gap_risk_notice"] = "常规与活动佣金落差低于 10 个百分点。"
     return d
+
+
+def _percent_value(value):
+    if value is None or isinstance(value, bool):
+        return None
+    text = str(value).strip().replace("%", "")
+    try:
+        number = float(text)
+    except (TypeError, ValueError):
+        return None
+    return number if 0 <= number <= 100 else None
 
 
 def _norm_title(name: str) -> str:
@@ -257,7 +292,9 @@ _EXTRA_FIELDS = (
     "video_count_7d", "live_count_7d", "author_channel_sales_7d", "channel",
     "open_commission", "open_commission_unit", "cmm_commission",
     "chanxuan_commission_rate", "public_commission_rate",
-    "public_commission_amount", "confirmed_commission_rate",
+    "public_commission_amount", "confirmed_commission_rate", "jx_status",
+    "is_chanxuan_high_commission", "activity_commission_rate", "activity_commission_source",
+    "commission_gap_percentage_points", "commission_gap_risk_level", "commission_gap_risk_notice",
     "commission_rate_status",
     "filing_no", "special_cert_no",
     "efficacy_report_status", "coupon_activity", "main_efficacy",
@@ -377,7 +414,6 @@ def parse_candidates(text: str, reference_brand: str = "") -> list[Product]:
             "merchant_score": item.get("merchant_score"), "logistics_score": item.get("logistics_score"),
             "filing_no": item.get("filing_no"), "actual_price": item.get("actual_price"),
         }
-        supplied_meta = item.get("field_meta") if isinstance(item.get("field_meta"), dict) else {}
         extra["field_meta"] = {}
         for field_name, raw_value in raw_fields.items():
             meta = supplied_meta.get(field_name) if isinstance(supplied_meta.get(field_name), dict) else {}

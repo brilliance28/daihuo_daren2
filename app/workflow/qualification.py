@@ -34,6 +34,14 @@ def _rate(value: object) -> float | None:
     return number if 0 < number <= 100 else None
 
 
+def _commission_baseline(product: Product):
+    """公开常规率优先；历史记录无双佣金字段时回退旧平铺口径。"""
+    public_rate = getattr(product, "public_commission_rate", None)
+    if public_rate is not None and str(public_rate).strip() != "":
+        return public_rate
+    return product.confirmed_commission_rate or product.commission_rate
+
+
 def rejection_reasons(product: Product, min_sales: float = DEFAULT_MIN_SALES,
                       min_commission: float = DEFAULT_MIN_COMMISSION,
                       gate: dict | None = None) -> list[str]:
@@ -43,7 +51,7 @@ def rejection_reasons(product: Product, min_sales: float = DEFAULT_MIN_SALES,
         reasons.append("近7天销售额区间缺失，无法核实热销门槛")
     elif lower < min_sales:
         reasons.append(f"近7天销售额区间下限 {lower:g} 元低于 {min_sales:g} 元")
-    rate = _rate(product.confirmed_commission_rate or product.commission_rate)
+    rate = _rate(_commission_baseline(product))
     if rate is None:
         reasons.append("无已核实蝉选佣金率")
     elif rate < min_commission:
@@ -76,7 +84,7 @@ def sort_for_stage(rows: list[tuple[Product, dict, list[str]]], stage: str) -> l
     def score(row):
         product, gate, _ = row
         sales = rules.interval_lower(product.sales_amount_7d) or 0
-        rate = _rate(product.commission_rate) or 0
+        rate = _rate(_commission_baseline(product)) or 0
         level = gate.get("competition")
         try:
             price = float(product.price or 0)

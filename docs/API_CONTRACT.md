@@ -60,7 +60,10 @@
 - `detail_url: string`：仅包含真实来源提供的 HTTP(S) 商品详情直链；没有时为空字符串，不得据商品 ID 拼接。
 - `manual_checklist: object[]`：每个候选均包含五个固定 `item`：实际到手价及优惠条件、当前库存、活动佣金有效期及适用性、商品备案/资质信息、商品/商家/物流体验分及拆分项；每项结构为 `{"item": string, "value": any|null, "status": enum, "source": string, "detail_url": string}`。
 
-缺失字段不得推定、换算或填默认占位值；旧版平铺属性及响应字段向后兼容。看板仅在真实直链有效时生成链接，否则显示不可跳转提示。该契约不改变佣金筛选或排序口径。
+- 双佣金增量字段：`public_commission_rate`（常规公开佣金比例）、`public_commission_amount`（公开佣金单件金额，单位元，严禁当比例）、`jx_status`、`is_chanxuan_high_commission`、`activity_commission_rate`、`activity_commission_source`、`commission_gap_percentage_points`、`commission_gap_risk_level`、`commission_gap_risk_notice`。活动到期仍由 `high_commission_expiry` / `high_commission_days_remaining` 表达，并沿用 `field_meta` 状态/来源。双佣金落差仅在两种比例均有效时计算；差额 ≥20 个百分点为 high、≥10 且 <20 为 medium、<10 为 low。high 级且有效期未知时提示活动到期回落风险。`jx_status=2`（含字符串 `"2"`）表示蝉选高佣；搜索字段 `jx_cos_ratio`，详情/关联字段 `activity_cos_ratio_trans`，详情/关联值优先，来源写入 `activity_commission_source`。比例字段无 `%` 时：0 保持 0%，(0,1) 按小数换算为百分数，1–100 按百分数读取，其他值缺失。
+- 活动到手价/券后价为合规限制数据，接口不对外提供；接口简介不描述价格返回。统一标为 `not_returned` 并通过真实商品直链人工核对。`40400` 对应 `product_library_custom_search_product` 关联调用；`product_basic_info` 查无匹配返回“成功但没有匹配商品”。
+
+缺失字段不得推定、换算或填默认占位值；旧版平铺属性及响应字段向后兼容。看板仅在真实直链有效时生成链接，否则显示不可跳转提示。该契约不改变常规佣金准入口径；活动高佣仅作风险提示与辅助信息，不可替代常规率过门槛或抬高排序。
 
 ---
 

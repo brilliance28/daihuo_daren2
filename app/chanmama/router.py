@@ -128,12 +128,7 @@ def chanmama_candidates(user: dict = Depends(deps.require_password_changed)):
             "from_cache": result.from_cache,
             "note": result.note,
             "products": [
-                {
-                    **public_dict(p),
-                    "detail_url": public_dict(p)["detail_url"],
-                    "field_meta": public_dict(p)["field_meta"],
-                    "manual_checklist": public_dict(p)["manual_checklist"],
-                }
+                public_dict(p)
                 for p in result.products
             ],
         }

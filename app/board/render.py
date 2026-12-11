@@ -185,7 +185,11 @@ def _product_card(p, rank_label: str, is_primary: bool) -> dict:
     published = product_public_dict(p)
     points = [str(x).strip() for x in (p.selling_points or []) if str(x).strip()][:4]
     metrics = [
-        {"k": "佣金率", "v": p.commission_rate or _MISSING, "tab": True},
+        {"k": "常规佣金率", "v": p.public_commission_rate or p.commission_rate or _MISSING, "tab": True},
+        {"k": "活动/蝉选高佣率", "v": (f"{p.activity_commission_rate:g}%" if isinstance(p.activity_commission_rate, (int, float)) else (p.activity_commission_rate or _MISSING)), "tab": True},
+        {"k": "公开佣金金额", "v": (f"¥{p.public_commission_amount}" if p.public_commission_amount not in (None, "") else _MISSING), "tab": True},
+        {"k": "蝉选高佣标识", "v": ("是" if p.is_chanxuan_high_commission is True else ("否" if p.is_chanxuan_high_commission is False else _MISSING)), "tab": True},
+        {"k": "佣金落差风险", "v": published.get("commission_gap_risk_notice") or "双佣金不足，未计算", "tab": True},
         {"k": "近7日销量", "v": p.sales_volume_7d or _MISSING, "tab": True},
         {"k": "关联达人", "v": (f"{_int(p.author_count_7d)} 位" if _int(p.author_count_7d) else _MISSING), "tab": True},
         # 到手价有真值就显示真值；缺失才降级成状态标签，绝不补 0、不估算
@@ -203,6 +207,9 @@ def _product_card(p, rank_label: str, is_primary: bool) -> dict:
         "cm_link": "",
         "field_meta": published.get("field_meta", {}),
         "manual_checklist": published.get("manual_checklist", []),
+        "commission_risk_notice": published.get("commission_gap_risk_notice", ""),
+        "commission_risk_level": published.get("commission_gap_risk_level", ""),
+        "activity_commission_source": p.activity_commission_source or "",
         "detail_unavailable": not bool(_url(getattr(p, "detail_url", "") or p.product_link)),
         "shop": p.shop_name or "",
         "metrics": metrics,
