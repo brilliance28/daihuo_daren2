@@ -74,6 +74,20 @@ class Product:
     snapshot_at: str = ""
     stat_window: str = ""
     source_note: str = ""
+    # Incremental provenance contract; old flat attributes remain unchanged.
+    field_meta: dict = field(default_factory=dict)
+    detail_url: str = ""
+    manual_checklist: list = field(default_factory=list)
+    actual_price: object = None
+    daily_price: object = None
+    total_stock: object = None
+    high_commission_expiry: object = None
+    high_commission_days_remaining: object = None
+    rank: object = None
+    single_product_audience: object = None
+    product_score: object = None
+    merchant_score: object = None
+    logistics_score: object = None
 
     @property
     def full_name(self) -> str:
@@ -97,16 +111,136 @@ class Product:
         return asdict(self)
 
 
-def public_dict(p: "Product") -> dict:
-    """序列化给前端/看板/历史记录的完整商品字典。
+FIELD_STATUS_ENUM = {"returned", "not_returned", "verified_external", "unverified"}
+_FIELD_SOURCE_KEYS = {
+    "commission_rate": "none",
+    "sales_growth": "chanmama_api", "sales_amount_7d": "chanmama_api",
+    "sales_volume_7d": "chanmama_api", "author_count_7d": "chanmama_api",
+    "shop_score": "chanmama_api", "good_rate": "chanmama_api",
+    "coupon_activity": "chanmama_api", "daily_price": "none",
+    "total_stock": "none", "high_commission_expiry": "none",
+    "high_commission_days_remaining": "none", "rank": "none",
+    "single_product_audience": "none", "product_score": "none",
+    "merchant_score": "none", "logistics_score": "none",
+    "filing_no": "none", "actual_price": "none",
+}
+_MANUAL_CHECK_ITEMS = (
+    "实际到手价及优惠条件", "当前库存", "活动佣金有效期及适用性",
+    "商品备案/资质信息", "商品/商家/物流体验分及拆分项",
+)
 
-    必须整份输出：看板的 KPI 与商品卡四宫格依赖 sales_amount_7d /
-    sales_volume_7d / author_count_7d / shop_name / main_image / product_link
-    等结构化字段，早期版本用 9 字段白名单手工拼字典，导致这些字段在
-    结果 JSON 里全部丢失、看板只能显示「接口未返回」。
-    """
+
+def _is_missing(value) -> bool:
+    return value is None or (isinstance(value, str) and value == "")
+
+
+def _detail_url(product: "Product") -> str:
+    for value in (product.detail_url, product.product_link):
+        if isinstance(value, str):
+            url = value.strip()
+            if url.startswith(("http://", "https://")):
+                return url
+    return ""
+
+
+def _field_metadata(product: "Product") -> dict:
+    supplied = product.field_meta if isinstance(product.field_meta, dict) else {}
+    names = dict(_FIELD_SOURCE_KEYS)
+    names.update({key: _FIELD_SOURCE_KEYS.get(key, "none") for key in (
+        "price", "commission_rate", "sales_growth", "sales_amount_7d", "sales_volume_7d",
+        "author_count_7d", "shop_score", "good_rate", "coupon_activity", "daily_price",
+        "total_stock", "high_commission_expiry", "high_commission_days_remaining", "rank",
+        "single_product_audience", "product_score", "merchant_score", "logistics_score",
+        "filing_no", "actual_price",
+    )})
+    result = {}
+    for name, default_source in names.items():
+        old = supplied.get(name) if isinstance(supplied.get(name), dict) else {}
+        value = old.get("value", getattr(product, name, None))
+        if name in ("price", "commission_rate") and old.get("source"):
+            default_source = old["source"]
+        elif name in ("price", "commission_rate") and product.data_source:
+            default_source = "chanmama_api" if "蝉妈妈" in product.data_source or "chanmama" in product.data_source.lower() else "none"
+        elif name in ("filing_no",) and not _is_missing(value):
+            default_source = "chanmama_api"
+        status = old.get("status")
+        source = old.get("source") or default_source
+        if status not in FIELD_STATUS_ENUM:
+            status = "returned" if not _is_missing(value) else "not_returned"
+        if status in ("not_returned", "unverified"):
+            value = None
+            if status == "not_returned":
+                source = "none"
+        result[name] = {"value": value, "status": status, "source": source}
+    # Preserve explicitly supplied metadata fields without interpreting them.
+    for name, meta in supplied.items():
+        if name not in result and isinstance(meta, dict):
+            status = meta.get("status") if meta.get("status") in FIELD_STATUS_ENUM else "unverified"
+            value = meta.get("value")
+            if status in ("not_returned", "unverified"):
+                value = None
+            result[name] = {"value": value, "status": status, "source": meta.get("source") or "none"}
+    return result
+
+
+def _manual_checklist(product: "Product") -> list:
+    current = {x.get("item"): x for x in (product.manual_checklist or []) if isinstance(x, dict)}
+    values = (
+        ("实际到手价及优惠条件", "actual_price", "product_link"),
+        ("当前库存", "total_stock", "product_link"),
+        ("活动佣金有效期及适用性", "high_commission_expiry", "product_link"),
+        ("商品备案/资质信息", "filing_no", "product_link"),
+        ("商品/商家/物流体验分及拆分项", "shop_score", "product_link"),
+    )
+    metadata = _field_metadata(product)
+    actual_price_meta = metadata.get("actual_price", {"value": None, "status": "not_returned", "source": "none"})
+    price_value = actual_price_meta.get("value")
+    price_status = actual_price_meta.get("status", "unverified")
+    price_source = actual_price_meta.get("source", "none")
+    if price_status in ("not_returned", "unverified"):
+        price_value = None
+    checks = []
+    for item, field_name, _ in values:
+        existing = current.get(item, {})
+        meta = metadata.get(field_name, {})
+        value = existing.get("value", meta.get("value"))
+        status = existing.get("status", meta.get("status"))
+        source = existing.get("source", meta.get("source"))
+        if item == "实际到手价及优惠条件":
+            value, status, source = price_value, price_status, price_source
+        elif item == "商品备案/资质信息":
+            value, status, source = meta.get("value"), meta.get("status"), meta.get("source")
+            if _is_missing(value) or str(value).strip().lower() in ("无", "未知", "未返回", "待核实", "—", "-"):
+                value, status, source = None, "unverified", "none"
+        elif item == "商品/商家/物流体验分及拆分项":
+            score_keys = ("product_score", "merchant_score", "logistics_score")
+            complete = all(metadata.get(k, {}).get("status") in ("returned", "verified_external")
+                           and not _is_missing(metadata.get(k, {}).get("value")) for k in score_keys)
+            if not complete:
+                value, status, source = None, "unverified", "none"
+            score_keys = ("product_score", "merchant_score", "logistics_score")
+            complete = all(metadata.get(k, {}).get("status") in ("returned", "verified_external")
+                           and not _is_missing(metadata.get(k, {}).get("value")) for k in score_keys)
+            if not complete:
+                value, status, source = None, "unverified", "none"
+        if status not in FIELD_STATUS_ENUM:
+            status = "unverified"
+            value = None
+            source = "none"
+        if status in ("not_returned", "unverified"):
+            value = None
+        checks.append({"item": item, "value": value, "status": status,
+                       "source": source or "none", "detail_url": _detail_url(product)})
+    return checks
+
+
+def public_dict(p: "Product") -> dict:
+    """完整旧版商品字典 + 增量字段来源状态和人工核对清单。"""
     d = p.as_dict()
     d["full_name"] = p.full_name
+    d["field_meta"] = _field_metadata(p)
+    d["detail_url"] = _detail_url(p)
+    d["manual_checklist"] = _manual_checklist(p)
     return d
 
 
@@ -128,7 +262,9 @@ _EXTRA_FIELDS = (
     "filing_no", "special_cert_no",
     "efficacy_report_status", "coupon_activity", "main_efficacy",
     "product_link", "main_image", "data_source", "is_live", "snapshot_at", "stat_window",
-    "source_note",
+    "source_note", "field_meta", "detail_url", "manual_checklist", "daily_price", "total_stock",
+    "high_commission_expiry", "high_commission_days_remaining", "rank", "single_product_audience",
+    "product_score", "merchant_score", "logistics_score", "actual_price",
 )
 
 
@@ -226,6 +362,40 @@ def parse_candidates(text: str, reference_brand: str = "") -> list[Product]:
         _link = _pick_link(item)
         if _link and not extra.get("product_link"):
             extra["product_link"] = _link
+        detail = item.get("detail_url")
+        extra["detail_url"] = (str(detail).strip() if isinstance(detail, str) and detail.strip().startswith(("http://", "https://")) else "") or (extra.get("product_link", "").strip() if isinstance(extra.get("product_link"), str) and extra.get("product_link", "").strip().startswith(("http://", "https://")) else "")
+        supplied_meta = item.get("field_meta") if isinstance(item.get("field_meta"), dict) else {}
+        raw_fields = {
+            "price": item.get("price"), "commission_rate": item.get("commission_rate"),
+            "sales_growth": item.get("sales_growth"), "sales_amount_7d": item.get("sales_amount_7d"),
+            "sales_volume_7d": item.get("sales_volume_7d"), "author_count_7d": item.get("author_count_7d"),
+            "shop_score": item.get("shop_score"), "good_rate": item.get("good_rate"),
+            "coupon_activity": item.get("coupon_activity"), "daily_price": item.get("daily_price"),
+            "total_stock": item.get("total_stock"), "high_commission_expiry": item.get("high_commission_expiry"),
+            "high_commission_days_remaining": item.get("high_commission_days_remaining"), "rank": item.get("rank"),
+            "single_product_audience": item.get("single_product_audience"), "product_score": item.get("product_score"),
+            "merchant_score": item.get("merchant_score"), "logistics_score": item.get("logistics_score"),
+            "filing_no": item.get("filing_no"), "actual_price": item.get("actual_price"),
+        }
+        supplied_meta = item.get("field_meta") if isinstance(item.get("field_meta"), dict) else {}
+        extra["field_meta"] = {}
+        for field_name, raw_value in raw_fields.items():
+            meta = supplied_meta.get(field_name) if isinstance(supplied_meta.get(field_name), dict) else {}
+            val = meta.get("value", raw_value)
+            status = meta.get("status")
+            source = meta.get("source")
+            if status not in FIELD_STATUS_ENUM:
+                status = "returned" if not _is_missing(raw_value) else "not_returned"
+                source = source or (_FIELD_SOURCE_KEYS.get(field_name, "chanmama_api") if status == "returned" else "none")
+            if status in ("not_returned", "unverified"):
+                val = None
+            extra["field_meta"][field_name] = {"value": val, "status": status, "source": source or "none"}
+        for name, meta in supplied_meta.items():
+            if name not in extra["field_meta"] and isinstance(meta, dict) and meta.get("status") in FIELD_STATUS_ENUM:
+                val = None if meta["status"] in ("not_returned", "unverified") else meta.get("value")
+                extra["field_meta"][name] = {"value": val, "status": meta["status"], "source": meta.get("source") or "none"}
+        if "filing_no" not in extra:
+            extra["filing_no"] = ""
         if "service_guarantees" in extra and isinstance(extra["service_guarantees"], str):
             extra["service_guarantees"] = [x.strip() for x in re.split(r"[、,，]", extra["service_guarantees"]) if x.strip()]
         products.append(

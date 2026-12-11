@@ -15,6 +15,7 @@ from app.chanmama import client as cm
 from app.chanmama.taxonomy import DEFAULT_PRICE
 from app.db.base import connect
 from app.workflow.inputs import RunInput
+from app.workflow.products import public_dict
 
 router = APIRouter()
 
@@ -128,13 +129,10 @@ def chanmama_candidates(user: dict = Depends(deps.require_password_changed)):
             "note": result.note,
             "products": [
                 {
-                    "full_name": p.full_name,
-                    "title": p.title,
-                    "brand": p.brand,
-                    "price": p.price,
-                    "commission_rate": p.commission_rate,
-                    "sales_growth": p.sales_growth,
-                    "selling_points": p.selling_points,
+                    **public_dict(p),
+                    "detail_url": public_dict(p)["detail_url"],
+                    "field_meta": public_dict(p)["field_meta"],
+                    "manual_checklist": public_dict(p)["manual_checklist"],
                 }
                 for p in result.products
             ],

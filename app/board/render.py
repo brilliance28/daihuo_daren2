@@ -20,7 +20,7 @@ from markupsafe import Markup
 
 from app.board import md as MD
 from app.board import parse as P
-from app.workflow.products import BACKUP_GUIDANCE, PRICE_GUIDANCE
+from app.workflow.products import BACKUP_GUIDANCE, PRICE_GUIDANCE, public_dict as product_public_dict
 from app.workflow.sanitize import display_wording_names
 from app.workflow.steps.select import backup_evidence, normalize_price_guidance, source_label
 
@@ -182,6 +182,7 @@ def _download_name(primary) -> str:
 
 
 def _product_card(p, rank_label: str, is_primary: bool) -> dict:
+    published = product_public_dict(p)
     points = [str(x).strip() for x in (p.selling_points or []) if str(x).strip()][:4]
     metrics = [
         {"k": "佣金率", "v": p.commission_rate or _MISSING, "tab": True},
@@ -198,8 +199,11 @@ def _product_card(p, rank_label: str, is_primary: bool) -> dict:
         "rank_label": rank_label,
         "is_primary": is_primary,
         "img": _url(getattr(p, "main_image", "")),
-        "link": _url(p.product_link),
-        "cm_link": _cm_product_url(p.promotion_id),
+        "link": _url(getattr(p, "detail_url", "") or p.product_link),
+        "cm_link": "",
+        "field_meta": published.get("field_meta", {}),
+        "manual_checklist": published.get("manual_checklist", []),
+        "detail_unavailable": not bool(_url(getattr(p, "detail_url", "") or p.product_link)),
         "shop": p.shop_name or "",
         "metrics": metrics,
         "points": points,

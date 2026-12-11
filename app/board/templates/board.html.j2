@@ -501,6 +501,17 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
           </div>
           {% endfor %}
         </div>
+        {% if c.manual_checklist %}
+        <div class="checklist note"><strong>人工核对清单</strong><ul class="clean">
+          {% for check in c.manual_checklist %}
+          <li>{{ check.item }}：{{ check.status }}{% if check.value is not none %} · {{ check.value }}{% endif %} · 来源 {{ check.source }}</li>
+          {% endfor %}
+        </ul></div>
+        {% else %}
+        <div class="checklist note"><strong>人工核对清单</strong><ul class="clean">
+          <li>实际到手价及优惠条件：待核实</li><li>当前库存：待核实</li><li>活动佣金有效期及适用性：待核实</li><li>商品备案/资质信息：待核实</li><li>商品/商家/物流体验分及拆分项：待核实</li>
+        </ul></div>
+        {% endif %}
         {% if c.points %}
         <div class="chips">{% for p in c.points %}<span class="chip {% if c.is_primary %}rose{% endif %}">{{ p }}</span>{% endfor %}</div>
         {% endif %}
@@ -510,7 +521,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
             {% if c.link %}
             <a class="btn ghost" href="{{ c.link }}" target="_blank" rel="noopener noreferrer">{{ icon("link", 15) }} 查看商品页</a>
             {% else %}
-            <span class="note">商品链接未返回</span>
+            <span class="note">商品详情直链未返回，无法直接跳转核对</span>
             {% endif %}
             {% if c.cm_link %}
             <a class="btn ghost" href="{{ c.cm_link }}" target="_blank" rel="noopener noreferrer">{{ icon("link", 15) }} 蝉妈妈详情</a>

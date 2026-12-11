@@ -51,5 +51,18 @@
 
 ---
 
-## 3. 任务 4A：剪映工程包一键导出
+## 3. 包 2：候选商品字段状态、来源与人工核对清单
+### `GET /api/chanmama/candidates` 与生成结果中的商品对象
+既有平铺字段保持不变，候选商品增量提供：
+- `field_meta: object`：字段名映射到 `{"value": any|null, "status": enum, "source": string}`，包含 `actual_price` 与 `filing_no`；实际到手价只由 `actual_price` 决定，日常价/优惠券不替代它。体验分完整性要求综合分及商品、商家、物流三项拆分分齐备。
+- `status` 固定枚举：`returned`（接口返回）、`not_returned`（接口未返回）、`verified_external`（详情页/其他来源人工核实）、`unverified`（仍未核实）。`not_returned` 与 `unverified` 时 `value` 必须为 `null`；真实数值 `0` 是有效返回值。
+- `source` 示例：`chanxuan_api`、`chanmama_api`、`detail_page`、`manual_verify`、`none`。详情页或人工核实值不得标记为货盘接口来源。
+- `detail_url: string`：仅包含真实来源提供的 HTTP(S) 商品详情直链；没有时为空字符串，不得据商品 ID 拼接。
+- `manual_checklist: object[]`：每个候选均包含五个固定 `item`：实际到手价及优惠条件、当前库存、活动佣金有效期及适用性、商品备案/资质信息、商品/商家/物流体验分及拆分项；每项结构为 `{"item": string, "value": any|null, "status": enum, "source": string, "detail_url": string}`。
+
+缺失字段不得推定、换算或填默认占位值；旧版平铺属性及响应字段向后兼容。看板仅在真实直链有效时生成链接，否则显示不可跳转提示。该契约不改变佣金筛选或排序口径。
+
+---
+
+## 4. 任务 4A：剪映工程包一键导出
 > （待 `V2.1-4A` 完工后由后端任务自动补齐）

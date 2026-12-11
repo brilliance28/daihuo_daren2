@@ -987,6 +987,30 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
         "snapshot_at": fetched_at,
         "stat_window": window,
         "source_note": "实时模式本次真实拉取；到手价未由接口返回，显示待核对。",
+        "field_meta": {
+            "price": {"value": None, "status": "not_returned", "source": "none"},
+            "commission_rate": {"value": cmm_rate or None,
+                                 "status": "returned" if cmm_rate else "not_returned",
+                                 "source": "chanmama_api" if cmm_rate else "none"},
+            "filing_no": {"value": (raw.get("备案号（仅美妆）") or raw.get("备案号")) or None,
+                          "status": "returned" if (raw.get("备案号（仅美妆）") or raw.get("备案号")) else "not_returned",
+                          "source": "chanmama_api" if (raw.get("备案号（仅美妆）") or raw.get("备案号")) else "none"},
+            "actual_price": {"value": None, "status": "not_returned", "source": "none"},
+            **{
+                key: {"value": None if raw.get(raw_key) in (None, "") else raw.get(raw_key),
+                      "status": "not_returned" if raw.get(raw_key) in (None, "") else "returned",
+                      "source": "none" if raw.get(raw_key) in (None, "") else "chanmama_api"}
+                for key, raw_key in {
+                    "daily_price": "日常价", "coupon_activity": "优惠券", "total_stock": "总库存",
+                    "high_commission_expiry": "高佣活动到期时间", "high_commission_days_remaining": "高佣活动剩余天数",
+                    "rank": "榜单排名", "author_count_7d": "关联带货达人数",
+                    "single_product_audience": "单品成交画像", "shop_score": "店铺的体验评分",
+                    "product_score": "商品体验分", "merchant_score": "商家体验分", "logistics_score": "物流体验分",
+                }.items()
+            },
+        },
+        "detail_url": next((str(raw.get(k)).strip() for k in ("detail_url", "商品详情链接", "商品详情页", "抖音商品地址")
+                             if isinstance(raw.get(k), str) and raw.get(k).strip().startswith(("http://", "https://"))), ""),
     }
 
 
