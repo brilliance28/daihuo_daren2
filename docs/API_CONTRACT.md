@@ -76,5 +76,16 @@
 
 ---
 
+## 3.2 包 6：两阶段人工定品
+- `POST /api/runs` 新增可选 `selection_mode`：`single_stage`（默认、旧链路不变）或 `two_stage`（仅 `query_scope=selection`，其他组合或无效模式为 `422`）；异步回执仍为 `{run_id,status:"running",resumed:false}`。
+- 两阶段：`running`（程序初筛，无模型调用）→ `awaiting_confirmation` → `running`（锁定商品后生成）→ `success` / `validation_failed` / `failed`。无达标品走 `no_qualified_product`，不暂停。待确认可跨服务重启；生成进程意外退出不自动重派。
+- `GET /api/runs/{run_id}/result` 顶层字段不变。待确认时 `board_available=false`，`result.selection` 含 `plan`、`plan_notice`、`effective_conditions`、`candidates`；每个候选携带包 2/5 商品字段和本轮唯一字符串 `candidate_id`。成功后 `result.selection` 返回确认标识、主推、备选与条件。管理员列表和详情透出新状态，内部检查点不公开。
+- `POST /api/runs/{run_id}/confirm-selection`：请求 `{candidate_id: string, verified_fields?: object}`，核实项可省略或传 `{}`。仅任务所有者可确认（管理员也不能代确认），原子锁定同一 `run_id`；`202` 回执 `{run_id,status:"running",resumed:true}`。阶段二不重拉货盘或自动选品；仅用本地商品/视频证据，缺失降级。模型配置在阶段二启动时统一读取一次。
+- `verified_fields` 白名单：`actual_price`（非负数字，最多两位小数）、`total_stock`（非负整数）、`high_commission_expiry`（`YYYY-MM-DD`）、`filing_no` / `coupon_activity`（非空有界文本）、`shop_score` / `product_score` / `merchant_score` / `logistics_score`（0–5 数字）。仅已提供的字段更新为 `verified_external` / `manual_verify`，缺失不推断。分角价精确保留在核对资料和看板，不代入旧整数脚本报价。
+- 失败：`404 RUN_NOT_FOUND`、`403 RUN_NOT_OWNED`（未登录/改密沿用现有鉴权）、`422 INVALID_VERIFIED_FIELDS` 或结构校验失败、`409 RUN_NOT_AWAITING_CONFIRMATION` / `INVALID_SELECTION_CANDIDATE` / `SELECTION_OUTSIDE_PRICE_RANGE` / `SELECTION_ADMISSION_BLOCKED`、`503 RUN_DISPATCH_FAILED`。未通过候选、价格带或准入复核时不改状态或检查点，可在同一池重新确认。
+- `POST /api/runs/{run_id}/retry` 对两阶段返回 `409 TWO_STAGE_RETRY_DISABLED`。`GET /api/runs/{run_id}/board` 仅在两阶段状态 `success` 且存在看板时返回 HTML，否则返回 `404 BOARD_NOT_AVAILABLE`；员工轮询不交付未通过终检的全案，旧模式保持原行为。
+
+---
+
 ## 4. 任务 4A：剪映工程包一键导出
 > （待 `V2.1-4A` 完工后由后端任务自动补齐）

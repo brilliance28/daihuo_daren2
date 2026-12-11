@@ -15,7 +15,9 @@ import sqlite3
 import threading
 import time
 
+from contextlib import closing
 from dataclasses import replace
+from types import SimpleNamespace
 
 from app.chanmama import videos as cm_videos
 from app.db.base import connect
@@ -23,6 +25,7 @@ from app.industry_profiles import get_profile, use_profile
 from app.llm import client as llm_client
 from app.security import decrypt_secret
 from app.workflow import aggregate as agg
+from app.workflow import confirmation
 from app.workflow.admission import (
     AdmissionBlocked,
     block_message,
@@ -33,6 +36,7 @@ from app.workflow.banned_words import load_patterns
 from app.workflow.inputs import RunInput
 from app.workflow.products import (
     CandidateError,
+    Product,
     parse_candidates as parse_product_candidates,
     public_dict as product_public,
     merge_product_facts,
@@ -53,6 +57,7 @@ from app.workflow.steps import templates as step_templates
 from app.workflow.validate import validate_run
 
 TASKS: dict[int, threading.Thread] = {}
+_TASKS_LOCK = threading.Lock()
 RUN_PROGRESS_STEPS = (
     "auto_select", "video_benchmark", "analyze", "breakdown", "rewrite_script",
     "risk_screen", "compliance", "templates", "shooting", "aggregate",
@@ -386,12 +391,95 @@ def _credit_summary(conn: sqlite3.Connection, run_id: int) -> dict:
                 "remaining_before": None, "calls": 0}
 
 
+def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache, replay_no_spend):
+    from app.chanmama import client as cm
+    from app.workflow import selection_plan as plan_select
+    from app.workflow.inputs import resolve_selection_conditions
+
+    if pull is not None:
+        candidates = parse_product_candidates(json.dumps(pull["products"], ensure_ascii=False), inp.reference_brand)
+        source = cm.ChanmamaResult(
+            products=candidates, source="chanmama_resume", from_cache=True, fetched_at=time.time(),
+            note=(f"断点续跑：复用第 {resume_from} 轮已取数快照（{pull['created_at']}），"
+                  "从大模型步骤继续；本轮未调用蝉妈妈、0 积分"),
+        )
+    else:
+        source = cm.resolve_candidates(mode, inp, conn, rank=rank_ctx["product_rank"],
+                                       period=rank_ctx["period"], reuse_cache=reuse_cache)
+
+    def combined_pool(result):
+        products = list(result.products)
+        seen = {p.promotion_id or p.full_name for p in products}
+        for p in getattr(result, "flex_products", None) or []:
+            key = p.promotion_id or p.full_name
+            if key not in seen:
+                products.append(p)
+                seen.add(key)
+        return products
+
+    pool = combined_pool(source)
+    if not pool and inp.selection_mode != confirmation.TWO_STAGE:
+        raise CandidateError("没有可用候选商品")
+    if not pool and (mode != "chanmama" or pull is not None or reuse_cache):
+        raise qualification.NoQualifiedProduct("没有可用候选商品，请调整筛选条件")
+
+    def numeric_setting(key, default):
+        try:
+            return float(get_setting(conn, key, str(default)))
+        except (TypeError, ValueError):
+            return default
+
+    explicit_fields = (
+        ("price_range", "filter_price_range"), ("category", "category"), ("efficacy", "filter_efficacy"),
+        ("min_commission", "filter_min_commission"), ("min_sales", "filter_min_sales"), ("scenario", "selection_scenario"),
+    )
+    price_is_default = str(getattr(inp, "price_is_default", "") or "").strip() == "1"
+    explicit_conditions = {
+        slot: getattr(inp, name) for slot, name in explicit_fields
+        if name in inp.model_fields_set and not (slot == "price_range" and price_is_default)
+        and getattr(inp, name) not in (None, "")
+    }
+    defaults = {"min_sales": numeric_setting("chanmama_min_sales_amount", qualification.DEFAULT_MIN_SALES),
+                "min_commission": numeric_setting("chanmama_min_commission", qualification.DEFAULT_MIN_COMMISSION)}
+    conditions = resolve_selection_conditions(explicit_conditions, system_defaults=defaults)
+    stage = str(inp.audience_stage or "newbie")
+    if stage not in qualification.STAGE_LABELS:
+        stage = "newbie"
+
+    def decide(products, prefix=""):
+        gates = {p.full_name: gate for p, gate in biz_rules.rank_candidates(products)}
+        values = {key: item["value"] for key, item in conditions.items()}
+        outcome = plan_select.select_plan(
+            products, gates,
+            values["min_sales"] if values["min_sales"] is not None else defaults["min_sales"],
+            values["min_commission"] if values["min_commission"] is not None else defaults["min_commission"],
+            stage, prefix=prefix, price_range=values["price_range"], category=values["category"], efficacy=values["efficacy"],
+        )
+        return outcome, gates
+
+    decision, gates = decide(pool)
+    if decision.exhausted and mode == "chanmama" and pull is None and not reuse_cache:
+        plan_c = cm.resolve_plan_c(inp, conn, rank=rank_ctx["product_rank"], period=rank_ctx["period"],
+                                   allow_live=not replay_no_spend)
+        if plan_c.products:
+            c_pool = combined_pool(plan_c)
+            c_decision, c_gates = decide(c_pool, "C")
+            if not c_decision.exhausted:
+                decision, pool, gates = c_decision, c_pool, c_gates
+                source.source, source.from_cache = plan_c.source, plan_c.from_cache
+                source.note += "｜" + plan_c.note
+    if decision.exhausted:
+        raise qualification.NoQualifiedProduct(decision.notice + " " + decision.suggestion)
+    return source, decision, pool, gates, conditions, stage
+
+
 async def execute_run(
     run_id: int,
     user_id: int,
     inp: RunInput,
     chat_fn=None,
     resume_from: int | None = None,
+    *, confirmed: dict | None = None,
 ) -> dict:
     """执行一轮全链路。返回结果 dict（同时写库）。
 
@@ -408,6 +496,9 @@ async def execute_run(
     repairs: list[str] = []
     ledger_on = False
     profile_scope = None
+    pending_checkpoint = None
+    two_stage = inp.selection_mode == confirmation.TWO_STAGE
+    screening_ms = confirmed["screening_duration_ms"] if confirmed else 0
     mode = inp.data_source_mode or "sample"
     async def _without_db(awaitable):
         nonlocal conn
@@ -432,7 +523,7 @@ async def execute_run(
         return res
 
     try:
-        scope = use_profile(get_setting(conn, "industry_profile", "beauty"))
+        scope = use_profile(confirmed["profile"] if confirmed else get_setting(conn, "industry_profile", "beauty"))
         scope.__enter__()
         profile_scope = scope
         profile = get_profile()
@@ -441,17 +532,18 @@ async def execute_run(
                         "target_categories": profile.default_category}
             inp = inp.model_copy(update={key: value for key, value in defaults.items()
                 if key not in inp.model_fields_set})
-        chain = get_model_chain(conn)
-        cfg = chain[0]
-        mode = get_setting(conn, "data_source_mode", "sample") or inp.data_source_mode
-        reuse_cache = (str(getattr(inp, "reuse_cache", "") or "") == "1")
+        if not two_stage or confirmed:
+            chain = get_model_chain(conn)
+            cfg = chain[0]
+        mode = confirmed["mode"] if confirmed else (get_setting(conn, "data_source_mode", "sample") or inp.data_source_mode)
+        reuse_cache = confirmed is not None or (str(getattr(inp, "reuse_cache", "") or "") == "1")
         pull = load_pull_snapshot(conn, resume_from) if resume_from else None
         if resume_from and pull is None:
             # 源轮次没有已取数快照：退回正常取数，但要在结果里说清楚，
             # 避免用户以为“重试一定不扣分”。
             resume_from = None
         replay_no_spend = mode == "replay" or reuse_cache or pull is not None
-        if mode == "chanmama":
+        if mode == "chanmama" and not confirmed:
             from app.chanmama import client as cm_ledger
 
             cm_ledger.ledger_begin(conn, run_id, snapshot=not replay_no_spend)
@@ -463,138 +555,53 @@ async def execute_run(
         )
 
         # 榜单关键词锁定：商品榜与视频榜独立解析，周期共用
-        rank_ctx = resolve_ranking_context(inp)
-        if getattr(inp, "query_scope", "selection") == "trend":
+        rank_ctx = dict(confirmed["rank_context"]) if confirmed else resolve_ranking_context(inp)
+        if not confirmed and getattr(inp, "query_scope", "selection") == "trend":
             rank_ctx["product_rank"] = "sales"
             rank_ctx["notice"] += "｜大盘趋势速览：商品销量榜口径，不强行包装拍摄主推。"
-        if mode == "chanmama" and rank_ctx.get("product_rank") == "video":
+        if not confirmed and mode == "chanmama" and rank_ctx.get("product_rank") == "video":
             from app.chanmama.permissions import OFFICIAL_VIDEO_PRODUCT_RANK, capabilities
             if OFFICIAL_VIDEO_PRODUCT_RANK in capabilities(conn):
                 rank_ctx["notice"] += "｜当前 Key 已开通官方视频商品榜，按官方周期接口取数。"
             else:
                 rank_ctx["notice"] += "｜当前 Key 未开通官方视频商品榜，已自动降级为自定义搜索（口径不同，以本说明为准）。"
-        if pull is not None:
-            candidates = parse_product_candidates(
-                json.dumps(pull["products"], ensure_ascii=False), inp.reference_brand
-            )
-            chanmama_result = cm.ChanmamaResult(
-                products=candidates,
-                source="chanmama_resume",
-                from_cache=True,
-                fetched_at=time.time(),
-                note=(
-                    f"断点续跑：复用第 {resume_from} 轮已取数快照（{pull['created_at']}），"
-                    "从大模型步骤继续；本轮未调用蝉妈妈、0 积分"
-                ),
-            )
+        if confirmed:
+            candidates = [Product(**row["product"]) for row in confirmed["candidates"]]
+            primary_index = next(i for i, row in enumerate(confirmed["candidates"])
+                                 if row["candidate_id"] == confirmed["confirmed_candidate_id"])
+            decision_data = confirmed["decision"]
+            decision = SimpleNamespace(plan=decision_data["plan"], notice=decision_data["notice"])
+            ranked = [(p, biz_rules.four_gates(p)) for p in candidates]
+            gates_map = {p.full_name: gate for p, gate in ranked}
+            effective_conditions = confirmed["effective_conditions"]
+            stage = confirmed["stage"]
+            chanmama_result = cm.ChanmamaResult(products=candidates, **confirmed["data_source"])
         else:
-            chanmama_result = cm.resolve_candidates(
-                mode, inp, conn,
-                rank=rank_ctx["product_rank"], period=rank_ctx["period"],
-                reuse_cache=reuse_cache,
+            chanmama_result, decision, pool, gates_map, effective_conditions, stage = _screen_candidates(
+                conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache, replay_no_spend,
             )
-        # Plan A/B 共用同一批首轮取数：flex_products 是同次 50 条原始报文里
-        # 守住硬底线但未达 Plan A 门槛的品，用它降级绝不二次调用接口。
-        from app.workflow import selection_plan as plan_select
-
-        pool = list(chanmama_result.products)
-        seen_keys = {p.promotion_id or p.full_name for p in pool}
-        for p in (getattr(chanmama_result, "flex_products", None) or []):
-            key = p.promotion_id or p.full_name
-            if key in seen_keys:
-                continue
-            pool.append(p)
-            seen_keys.add(key)
-        if not pool:
-            raise CandidateError("没有可用候选商品")
-
-        try:
-            min_sales = float(get_setting(conn, "chanmama_min_sales_amount", "25000"))
-        except (TypeError, ValueError):
-            min_sales = qualification.DEFAULT_MIN_SALES
-        try:
-            min_commission = float(get_setting(conn, "chanmama_min_commission", "15"))
-        except (TypeError, ValueError):
-            min_commission = qualification.DEFAULT_MIN_COMMISSION
-        from app.workflow.inputs import resolve_selection_conditions
-        explicit_fields = (
-            ("price_range", "filter_price_range"),
-            ("category", "category"),
-            ("efficacy", "filter_efficacy"),
-            ("min_commission", "filter_min_commission"),
-            ("min_sales", "filter_min_sales"),
-            ("scenario", "selection_scenario"),
-        )
-        explicitly_set = getattr(inp, "model_fields_set", set())
-        price_is_default = str(getattr(inp, "price_is_default", "") or "").strip() == "1"
-        explicit_conditions = {
-            slot: getattr(inp, field_name, "")
-            for slot, field_name in explicit_fields
-            if field_name in explicitly_set
-            and not (slot == "price_range" and price_is_default)
-            and getattr(inp, field_name, "") not in (None, "")
-        }
-        condition_system_defaults = {
-            "min_sales": min_sales,
-            "min_commission": min_commission,
-        }
-        effective_conditions = resolve_selection_conditions(explicit_conditions, system_defaults=condition_system_defaults)
-        price_range = effective_conditions["price_range"]["value"]
-        condition_category = effective_conditions["category"]["value"]
-        condition_efficacy = effective_conditions["efficacy"]["value"]
-        min_sales = effective_conditions["min_sales"]["value"] if effective_conditions["min_sales"]["value"] is not None else min_sales
-        min_commission = effective_conditions["min_commission"]["value"] if effective_conditions["min_commission"]["value"] is not None else min_commission
+            candidates = decision.products
+            ranked = [(p, gates_map.get(p.full_name) or biz_rules.four_gates(p)) for p in candidates]
+            decision_data = decision.as_dict()
         inp.effective_selection_conditions = effective_conditions
-        stage = str(getattr(inp, "audience_stage", "newbie") or "newbie")
-        if stage not in qualification.STAGE_LABELS:
-            stage = "newbie"
-
-        def _rank_pool(products: list):
-            rows = biz_rules.rank_candidates(products)
-            return rows, {p.full_name: g for p, g in rows}
-
-        ranked, gates_map = _rank_pool(pool)
-        decision = plan_select.select_plan(pool, gates_map, min_sales, min_commission, stage, price_range=price_range, category=condition_category, efficacy=condition_efficacy)
-        if decision.exhausted and mode == "chanmama" and pull is None and not reuse_cache:
-            # Plan C：精准子类目连 B 都归零时，才回退一级大类重拉一页（最多 +1）。
-            plan_c = cm.resolve_plan_c(
-                inp, conn, rank=rank_ctx["product_rank"], period=rank_ctx["period"],
-                allow_live=not replay_no_spend,
+        if two_stage and not confirmed:
+            if mode == "chanmama" and pull is None:
+                save_pull_snapshot(conn, run_id, mode, pool, None)
+            gate_mode = get_setting(conn, "admission_gate_mode", "strict") or "strict"
+            pending_checkpoint = confirmation.checkpoint_for(
+                candidates, decision_data, effective_conditions, stage=stage, mode=mode,
+                profile=profile.name, gate_mode=gate_mode, rank_context=rank_ctx,
+                data_source={key: getattr(chanmama_result, key) for key in ("source", "note", "from_cache", "fetched_at")},
             )
-            if plan_c.products:
-                c_pool = list(plan_c.products)
-                c_keys = {p.promotion_id or p.full_name for p in c_pool}
-                for p in (getattr(plan_c, "flex_products", None) or []):
-                    key = p.promotion_id or p.full_name
-                    if key not in c_keys:
-                        c_pool.append(p)
-                        c_keys.add(key)
-                c_ranked, c_gates = _rank_pool(c_pool)
-                c_decision = plan_select.select_plan(
-                    c_pool, c_gates, min_sales, min_commission, stage, prefix="C",
-                    price_range=price_range, category=condition_category, efficacy=condition_efficacy,
-                )
-                if not c_decision.exhausted:
-                    decision, pool, ranked, gates_map = c_decision, c_pool, c_ranked, c_gates
-                    chanmama_result.source = plan_c.source
-                    chanmama_result.from_cache = plan_c.from_cache
-                    chanmama_result.note += "｜" + plan_c.note
-        if decision.exhausted:
-            raise qualification.NoQualifiedProduct(
-                decision.notice + " " + decision.suggestion
-            )
-        candidates = decision.products
-        rejected = decision.rejected
-        ranked = [(p, gates_map.get(p.full_name) or biz_rules.four_gates(p)) for p in candidates]
+            return {"run_id": run_id, "status": confirmation.AWAITING}
         patterns = load_patterns(conn)
         if get_profile().name != "beauty":
             from app.workflow.redlines import seed_patterns
 
             existing = {p["pattern"] for p in patterns}
             patterns.extend(p for p in seed_patterns() if p["pattern"] not in existing)
-        # 商品取数一旦成功就先落快照：哪怕紧接着大模型选品就失败，
-        # 也能「一键重试」零积分续跑，不用再拉一次商品榜。
-        if mode == "chanmama" and pull is None:
+        # 旧链路保留已取数快照供通用重试使用。
+        if not confirmed and mode == "chanmama" and pull is None:
             save_pull_snapshot(conn, run_id, mode, pool, None)
 
         if getattr(inp, "query_scope", "selection") == "trend":
@@ -645,9 +652,16 @@ async def execute_run(
 
         # 候选只保留达标品；备选也不得由模型从淘汰池硬凑。
         # 1 自动选品（结构化绑定：价格按候选表覆盖）
-        sel, _, _ = await _step(
-            "auto_select", step_select.auto_select(inp, candidates, cfg, failover_chat)
-        )
+        if confirmed:
+            primary = candidates[primary_index]
+            backups = [p for p, gate in ranked if p is not primary and p.full_name != primary.full_name
+                       and all(gate[key]["status"] != "❌" for key in ("compliance", "sell", "deliver"))]
+            sel = step_select.Selection(primary=primary, backups=backups[:2])
+            _record_step(conn, run_id, "manual_selection", "success", 0, 0)
+        else:
+            sel, _, _ = await _step(
+                "auto_select", step_select.auto_select(inp, candidates, cfg, failover_chat)
+            )
         # 完整序列化（含蝉妈妈结构化字段），看板与历史回看都只读这一份真值。
         outputs["selection"] = {
             "primary": product_public(sel.primary),
@@ -660,10 +674,11 @@ async def execute_run(
             "audience_stage": qualification.STAGE_LABELS.get(stage, stage),
         }
         # 主推兜底：模型若选了合规/能卖 ❌ 的品，按四关排序强制换回可用品并留痕
-        primary_gate = gates_map.get(sel.primary.full_name) or biz_rules.four_gates(sel.primary)
+        primary_gate = biz_rules.four_gates(sel.primary) if confirmed else (
+            gates_map.get(sel.primary.full_name) or biz_rules.four_gates(sel.primary))
         original_name = sel.original_name
         failed_gates = []
-        if primary_gate["compliance"]["status"] == "❌" or primary_gate["sell"]["status"] == "❌":
+        if not confirmed and (primary_gate["compliance"]["status"] == "❌" or primary_gate["sell"]["status"] == "❌"):
             replacement = next(
                 (p for p in candidates if biz_rules.four_gates(p)["compliance"]["status"] != "❌"
                  and biz_rules.four_gates(p)["sell"]["status"] != "❌"),
@@ -708,7 +723,7 @@ async def execute_run(
         # 复用缓存 / 断点续跑时只读缓存，绝不偷偷发真实请求
         allow_live = not (reuse_cache or pull is not None)
         basic_map: dict = {}
-        if mode == "chanmama" and backfill_on:
+        if not confirmed and mode == "chanmama" and backfill_on:
             for index, p in enumerate([sel.primary, *sel.backups]):
                 if not p.promotion_id:
                     continue
@@ -757,8 +772,9 @@ async def execute_run(
             ]
             gates_map = {p.full_name: g for p, g in ranked}
             primary_gate = gates_map.get(sel.primary.full_name) or primary_gate
-        admission = evaluate_admission(sel.primary, mode, gate_mode,
-                                     basic_info_verified=basic_verified)
+        admission = confirmed["admission"] if confirmed else evaluate_admission(
+            sel.primary, mode, gate_mode, basic_info_verified=basic_verified,
+        )
         if admission["blocked"]:
             raise AdmissionBlocked(block_message(admission, sel.primary.full_name))
         admission_facts = format_admission_facts(admission)
@@ -778,14 +794,14 @@ async def execute_run(
                     mode, sel.primary, conn, reuse_cache=reuse_cache,
                     keyword=cm_videos.video_search_keyword(inp),
                     rank=rank_ctx["video_rank"], period=rank_ctx["period"],
-                    min_fetched_at=chanmama_result.fetched_at,
+                    min_fetched_at=0.0 if confirmed else chanmama_result.fetched_at,
                 )
             else:
                 video_result = cm_videos.resolve_video_benchmarks(
                     mode, conn=conn,
                     keyword=cm_videos.video_search_keyword(inp),
                     rank=rank_ctx["video_rank"], period=rank_ctx["period"],
-                    reuse_cache=reuse_cache, min_fetched_at=chanmama_result.fetched_at,
+                    reuse_cache=reuse_cache, min_fetched_at=0.0 if confirmed else chanmama_result.fetched_at,
                 )
         _record_step(conn, run_id, "video_benchmark",
                      "success",  # 无匹配样本是可正常降级的业务结果
@@ -793,7 +809,7 @@ async def execute_run(
                      "" if video_result.source != "unavailable" else video_result.note)
         # 快照保存原始外链；展示用内嵌图只在看板阶段构造。
         # 取数成功即固化快照：后续大模型/校验失败，一键重试可零积分续跑。
-        if mode == "chanmama" and pull is None and not str(chanmama_result.source).startswith("sample"):
+        if not confirmed and mode == "chanmama" and pull is None and not str(chanmama_result.source).startswith("sample"):
             save_pull_snapshot(conn, run_id, mode, candidates, video_result, basic_map)
 
         extras = {
@@ -819,12 +835,16 @@ async def execute_run(
             "query_scope": inp.query_scope,
             "audience_stage": qualification.STAGE_LABELS.get(stage, stage),
             "selection_status": "qualified",
-            "selection_decision": decision.as_dict(),
+            "selection_decision": decision_data,
             "effective_conditions": effective_conditions,
-            "rejected_count": len(rejected),
+            "rejected_count": decision_data["rejected_count"],
         }
-        outputs["selection"]["plan"] = decision.plan
-        outputs["selection"]["plan_notice"] = decision.notice
+        outputs["selection"]["plan"] = decision_data["plan"]
+        outputs["selection"]["plan_notice"] = decision_data["notice"]
+        if confirmed:
+            outputs["selection"].update(effective_conditions=effective_conditions,
+                                        confirmed_candidate_id=confirmed["confirmed_candidate_id"])
+            extras["rank_notice"] += "｜" + confirmation.board_condition_notice(effective_conditions)
         outputs["selection"]["admission"] = {
             "status": admission["status"],
             "summary": admission["summary"],
@@ -1103,14 +1123,14 @@ async def execute_run(
                               ))
         issues.extend(f"三版脚本：{x}" for x in overlap)
         issues.extend(f"三版脚本：{x}" for x in (extras.get("variant_issues") or []))
-        duration_ms = int((time.perf_counter() - started) * 1000)
+        duration_ms = screening_ms + int((time.perf_counter() - started) * 1000)
         credits = _credit_summary(conn, run_id)
         result = {
             "selection": outputs["selection"],
             "outputs": {k: v for k, v in outputs.items() if not k.startswith("_")},
             "final_deliverable": outputs["final_deliverable"],
             "repairs": repairs,
-            "selection_decision": decision.as_dict(),
+            "selection_decision": decision_data,
             "extras": extras,
             "issues": issues,
             "data_source": {
@@ -1132,24 +1152,28 @@ async def execute_run(
             "total_tokens": total_tokens,
             "duration_ms": duration_ms,
         }
-        # 步骤 ④ 的看板渲染
-        try:
-            from app.board.render import render_board
+        # 两阶段只渲染已通过终检的交付；旧模式保留历史行为。
+        if not confirmed or not issues:
+            try:
+                from app.board.render import render_board
 
-            # 只在展示副本里内嵌图片；缓存复用不追拉任何外链。
-            display_sel = replace(sel, primary=replace(sel.primary), backups=[replace(p) for p in sel.backups])
-            display_videos = [dict(v) for v in video_result.videos]
-            if allow_live:
-                for product in [display_sel.primary, *display_sel.backups]:
-                    _maybe_embed_image(conn, product)
-                _apply_video_covers(conn, display_videos)
-            board = render_board({**result, "extras": {**extras, "video_benchmarks": display_videos}}, display_sel)
-            result["dashboard_html"] = board["dashboard_html"]
-            result["guide_tip"] = board["guide_tip"] + "｜选品决策：" + decision.notice
-        except Exception as exc:
-            # 看板渲染失败不能静默吞掉：结果里明确暴露，前端可提示
-            result["board_error"] = f"看板渲染失败：{exc}"
-            issues.append(result["board_error"])
+                # 只在展示副本里内嵌图片；缓存复用不追拉任何外链。
+                display_sel = replace(sel, primary=replace(sel.primary), backups=[replace(p) for p in sel.backups])
+                display_videos = [dict(v) for v in video_result.videos]
+                actual_meta = sel.primary.field_meta.get("actual_price") or {}
+                if confirmed and actual_meta.get("status") == "verified_external" and type(actual_meta.get("value")) in (int, float):
+                    display_sel.primary.price = actual_meta["value"]
+                    display_sel.primary.price_status = "已人工核实"
+                if allow_live:
+                    for product in [display_sel.primary, *display_sel.backups]:
+                        _maybe_embed_image(conn, product)
+                    _apply_video_covers(conn, display_videos)
+                board = render_board({**result, "extras": {**extras, "video_benchmarks": display_videos}}, display_sel)
+                result["dashboard_html"] = board["dashboard_html"]
+                result["guide_tip"] = board["guide_tip"] + "｜选品决策：" + decision_data["notice"]
+            except Exception as exc:
+                result["board_error"] = f"看板渲染失败：{exc}"
+                issues.append(result["board_error"])
 
         if issues:
             _update_run(conn, run_id, status="validation_failed",
@@ -1172,7 +1196,7 @@ async def execute_run(
         if _os.environ.get("WB_DEBUG_TRACE"):
             import traceback
             traceback.print_exc()
-        duration_ms = int((time.perf_counter() - started) * 1000)
+        duration_ms = screening_ms + int((time.perf_counter() - started) * 1000)
         credits = _credit_summary(conn, run_id)
         _update_run(conn, run_id, status="failed",
                     duration_ms=duration_ms, total_tokens=total_tokens,
@@ -1184,11 +1208,14 @@ async def execute_run(
                             "resumed_from": resume_from},
         }
     finally:
-        try:
-            conn.execute("UPDATE run_pulls SET raw_json = ? WHERE run_id = ?",
-                         (json.dumps(observability.end_capture(), ensure_ascii=False), run_id))
-            conn.commit()
-        except Exception:
+        if not confirmed:
+            try:
+                conn.execute("UPDATE run_pulls SET raw_json = ? WHERE run_id = ?",
+                             (json.dumps(observability.end_capture(), ensure_ascii=False), run_id))
+                conn.commit()
+            except Exception:
+                observability.end_capture()
+        else:
             observability.end_capture()
         if ledger_on:
             try:
@@ -1200,6 +1227,11 @@ async def execute_run(
         conn.close()
         if profile_scope is not None:
             profile_scope.__exit__(None, None, None)
+        if pending_checkpoint is not None:
+            # No outstanding phase-one work may write after the checkpoint is visible.
+            with closing(connect()) as pause_conn:
+                confirmation.publish_pause(pause_conn, run_id, pending_checkpoint,
+                                           int((time.perf_counter() - started) * 1000))
 
 
 def start_run(user_id: int, inp: RunInput, chat_fn=None,
@@ -1207,21 +1239,67 @@ def start_run(user_id: int, inp: RunInput, chat_fn=None,
     """建运行记录并以后台线程执行（自带事件循环，不占主服务循环）。
     resume_from：断点续跑源轮次 id；本轮会复用其 run_pulls，不再取数。
     返回 run_id。"""
+    inputs = inp.model_dump()
+    if inp.selection_mode == confirmation.TWO_STAGE:
+        inputs.pop("selection_api_key", None)
     conn = connect()
     try:
         cur = conn.execute(
             "INSERT INTO runs (user_id, status, inputs_json) VALUES (?, 'running', ?)",
-            (user_id, json.dumps(inp.model_dump(), ensure_ascii=False)),
+            (user_id, json.dumps(inputs, ensure_ascii=False)),
         )
         run_id = cur.lastrowid
         conn.commit()
     finally:
         conn.close()
 
+    _start_worker(run_id, user_id, inp, chat_fn, resume_from=resume_from)
+    return run_id
+
+
+def start_confirmed_run(run_id, user_id, inputs, checkpoint):
+    try:
+        _start_worker(run_id, user_id, RunInput(**inputs), confirmed=checkpoint)
+    except Exception:
+        _fail_worker_start(run_id)
+        raise
+
+
+def _fail_worker_start(run_id):
+    with closing(connect()) as conn, conn:
+        conn.execute("UPDATE runs SET status='failed', error=? WHERE id=? AND status='running'",
+                     ("运行任务未能启动或意外退出", run_id))
+
+
+def _start_worker(run_id, user_id, inp, chat_fn=None, *, resume_from=None, confirmed=None):
+    managed = inp.selection_mode == confirmation.TWO_STAGE
+
+    def forget_thread():
+        with _TASKS_LOCK:
+            if TASKS.get(run_id) is thread:
+                TASKS.pop(run_id)
+
     def _runner():
-        asyncio.run(execute_run(run_id, user_id, inp, chat_fn, resume_from=resume_from))
+        try:
+            if confirmed is None:
+                asyncio.run(execute_run(run_id, user_id, inp, chat_fn, resume_from=resume_from))
+            else:
+                asyncio.run(execute_run(run_id, user_id, inp, chat_fn, confirmed=confirmed))
+        except Exception:
+            if not managed:
+                raise
+            _fail_worker_start(run_id)
+        finally:
+            if managed:
+                forget_thread()
 
     thread = threading.Thread(target=_runner, daemon=True, name=f"run-{run_id}")
-    TASKS[run_id] = thread
-    thread.start()
-    return run_id
+    with _TASKS_LOCK:
+        TASKS[run_id] = thread
+    try:
+        thread.start()
+    except Exception:
+        forget_thread()
+        if managed and confirmed is None:
+            _fail_worker_start(run_id)
+        raise

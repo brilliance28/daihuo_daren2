@@ -17,9 +17,10 @@ from app import deps
 from app.chanmama import client as cm
 from app.db.base import connect
 from app.llm.client import FailoverError
+from app.workflow import confirmation
 from app.workflow.inputs import RunInput
 from app.workflow.parse_request import parse_request
-from app.workflow.run import load_pull_snapshot, start_run
+from app.workflow.run import load_pull_snapshot, start_confirmed_run, start_run
 
 router = APIRouter()
 
@@ -55,6 +56,8 @@ def create_run(
     body: RunInput,
     user: dict = Depends(deps.require_password_changed),
 ):
+    if body.selection_mode == confirmation.TWO_STAGE and body.query_scope != "selection":
+        raise deps.api_error(422, "INVALID_SELECTION_SCOPE", "两阶段模式仅支持选品任务")
     _guard_low_credit(body)
     run_id = start_run(user["id"], body)
     return {"run_id": run_id, "status": "running", "resumed": False}
@@ -69,6 +72,30 @@ def _owned_run(conn, run_id: int, user: dict):
     return row
 
 
+class ConfirmSelectionIn(BaseModel):
+    candidate_id: str = Field(min_length=1, max_length=128)
+    verified_fields: dict[str, object] = Field(default_factory=dict)
+
+
+@router.post("/runs/{run_id}/confirm-selection", status_code=202)
+def confirm_selection(
+    run_id: int,
+    body: ConfirmSelectionIn,
+    user: dict = Depends(deps.require_password_changed),
+):
+    try:
+        inputs, checkpoint = confirmation.claim_confirmation(
+            run_id, user["id"], body.candidate_id, body.verified_fields,
+        )
+    except confirmation.ConfirmationError as exc:
+        raise deps.api_error(exc.status, exc.code, str(exc)) from exc
+    try:
+        start_confirmed_run(run_id, user["id"], inputs, checkpoint)
+    except Exception as exc:
+        raise deps.api_error(503, "RUN_DISPATCH_FAILED", "生成任务未能启动") from exc
+    return {"run_id": run_id, "status": "running", "resumed": True}
+
+
 @router.post("/runs/{run_id}/retry")
 def retry_run(
     run_id: int,
@@ -79,11 +106,13 @@ def retry_run(
     conn = connect()
     try:
         row = _owned_run(conn, run_id, user)
-        pull = load_pull_snapshot(conn, run_id)
         try:
             inputs = json.loads(row["inputs_json"] or "{}")
         except Exception:
             inputs = {}
+        if inputs.get("selection_mode") == confirmation.TWO_STAGE:
+            raise deps.api_error(409, "TWO_STAGE_RETRY_DISABLED", "两阶段任务不能使用通用重试")
+        pull = load_pull_snapshot(conn, run_id)
         allowed = set(RunInput.model_fields)
         inp = RunInput(**{k: v for k, v in inputs.items() if k in allowed})
     finally:

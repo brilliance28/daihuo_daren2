@@ -9,6 +9,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from app import deps
+from app.workflow.confirmation import AWAITING, TWO_STAGE
 
 router = APIRouter()
 
@@ -82,6 +83,7 @@ def get_run(
         except Exception:
             pull_info = {"products": 0, "videos": 0, "created_at": pull["created_at"]}
     d = dict(row)
+    d.pop("selection_checkpoint_json", None)
     d["inputs"] = json.loads(d.pop("inputs_json") or "{}")
     d["result"] = json.loads(d.pop("result_json") or "{}")
     d["steps"] = []
@@ -92,7 +94,10 @@ def get_run(
     from app.workflow.run import RUN_PROGRESS_STEPS
 
     terminal = {s["step"] for s in steps if s["status"] in {"success", "done", "failed"}}
+    is_two_stage = d["inputs"].get("selection_mode") == TWO_STAGE
     planned = () if d["inputs"].get("query_scope") == "trend" else RUN_PROGRESS_STEPS
+    if is_two_stage:
+        planned = tuple("manual_selection" if step == "auto_select" else step for step in planned)
     # 视频基准允许降级：失败的可选步骤仍已结束，其状态在步骤表中保留。
     d["progress"] = {
         "completed": len(terminal.intersection(planned)),
@@ -101,7 +106,7 @@ def get_run(
         "tokens": sum(s["tokens"] or 0 for s in steps),
     }
     # 前端据此把「一键重试」标成「复用已取数、0 积分」或「会重新取数」
-    d["can_resume"] = bool(pull_info and pull_info["products"])
+    d["can_resume"] = not is_two_stage and bool(pull_info and pull_info["products"])
     d["pull"] = pull_info
     return d
 
@@ -111,6 +116,10 @@ def visible_run(conn, run_id: int, user: dict):
     if not row or (user["role"] != "admin" and row["user_id"] != user["id"]):
         raise deps.api_error(404, "RUN_NOT_FOUND", "记录不存在")
     return row
+
+
+def _is_two_stage(row):
+    return bool(row["selection_checkpoint_json"]) or json.loads(row["inputs_json"] or "{}").get("selection_mode") == TWO_STAGE
 
 
 @router.get("/runs/{run_id}/result")
@@ -128,11 +137,20 @@ def get_result(
         "no_qualified_product": ("NO_QUALIFIED_PRODUCT", "没有符合条件的商品"),
     }
     error = dict(zip(("code", "message"), errors[status])) if status in errors else None
-    result = ({key: data[key] for key in (
-        "dashboard_html", "guide_tip", "final_deliverable", "query_scope", "suggestions"
-    ) if key in data} if data else None)
+    is_two_stage = _is_two_stage(row)
+    fields = ("dashboard_html", "guide_tip", "final_deliverable", "query_scope", "suggestions")
+    if is_two_stage and status == AWAITING:
+        fields = ("query_scope", "selection")
+    elif is_two_stage and status == "success":
+        fields += ("selection",)
+    elif is_two_stage:
+        fields = ("query_scope", "suggestions")
+    result = {key: data[key] for key in fields if key in data} if data else None
+    if is_two_stage and not result:
+        result = None
     return {"run_id": run_id, "status": status, "duration_ms": row["duration_ms"],
-            "board_available": bool(data.get("dashboard_html")), "result": result, "error": error}
+            "board_available": bool(data.get("dashboard_html")) and (not is_two_stage or status == "success"),
+            "result": result, "error": error}
 
 
 @router.post("/runs/{run_id}/snapshot")
@@ -163,6 +181,8 @@ def download_board(
     from fastapi.responses import HTMLResponse
 
     row = visible_run(conn, run_id, user)
+    if _is_two_stage(row) and row["status"] != "success":
+        raise deps.api_error(404, "BOARD_NOT_AVAILABLE", "本次运行还没有通过终检的看板")
     result = json.loads(row["result_json"] or "{}")
     html = result.get("dashboard_html", "")
     if not html:

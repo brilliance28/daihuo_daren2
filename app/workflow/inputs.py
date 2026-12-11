@@ -10,6 +10,7 @@
 """
 import json
 import re
+from typing import Literal
 
 # 明确区分可配置的达人会议基线与系统既有默认值。
 # selection_logic_v2.md 未给数值的槽位必须保持 None。
@@ -154,6 +155,7 @@ class RunInput(BaseModel):
     product_rank: str = ""
     # v2.1 双口径：selection=达人选品排产（默认），trend=大盘趋势速览
     query_scope: str = "selection"
+    selection_mode: Literal["single_stage", "two_stage"] = "single_stage"
     # 达人阶段只在达标候选内部调节排序：newbie/waist/head
     audience_stage: str = "newbie"
     video_rank: str = ""
@@ -170,6 +172,7 @@ class RunInput(BaseModel):
         """Coze Start 变量全集（含 YAML 里的别名映射）。"""
         d = self.model_dump()
         d.pop("effective_selection_conditions", None)
+        d.pop("selection_mode", None)
         d["brand_name"] = self.brand
         d["product_catalog"] = self.buyin_candidates
         return d
