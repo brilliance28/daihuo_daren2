@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>美妆带货智能体工作台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261211v4">
+  <link rel="stylesheet" href="/static/styles.css?v=20261212v5">
 </head>
 <body>
   <header>
@@ -444,11 +444,12 @@
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
               <span>合规核对</span>
             </button>
-            <button type="button" class="btn small reserved-btn" data-reserved="jianying_export" title="即将开放·待 4A 剪映导出接口上线">
+            <!-- 4A 剪映工程 ZIP 导出入口暂未上线，先用 hidden 隐藏节点，待 4A 接口就绪后移除 hidden 恢复 -->
+            <button type="button" class="btn small reserved-btn" data-reserved="jianying_export" title="即将开放·待 4A 剪映导出接口上线" hidden>
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
               <span>剪映工程 ZIP 导出</span>
             </button>
-            <button type="button" class="btn small reserved-btn" data-reserved="retro_fill" title="即将开放·当前可在看板内导出复盘表 CSV">
+            <button type="button" class="btn ghost small" data-reserved="retro_fill" title="切换至运营审核版并平滑定位到运营复盘表">
               <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               <span>复盘回填</span>
             </button>
@@ -456,7 +457,7 @@
           <div id="closedLoopNotice"></div>
 
           <div id="boardPane">
-            <iframe class="board" id="boardFrame" sandbox="allow-scripts"></iframe>
+            <iframe class="board" id="boardFrame" sandbox="allow-scripts allow-same-origin allow-downloads allow-modals"></iframe>
           </div>
 
           <div id="deliverableCard" style="display:none;margin-top:16px">
@@ -482,6 +483,6 @@
     <div class="drawer-body" id="historyList">加载中…</div>
   </aside>
 
-  <script src="/static/app.js?v=20261211v4"></script>
+  <script src="/static/app.js?v=20261212v5"></script>
 </body>
 </html>

@@ -31,6 +31,11 @@
   const verifiedDrafts = Object.create(null);
   // 阶段 2 正在提交锁定，防重放
   let confirmSubmitting = false;
+  // 阶段 3 当前运行中步骤计时追踪（展示友好耗时提示，不虚构进度百分比）
+  let activeStepTrack = { runId: null, stepKey: "", startedAt: 0 };
+  // 阶段 4 复盘回填高亮恢复句柄
+  let retroHighlightTimer = null;
+  let retroHighlightRestore = null;
 
   // 阶段 1 六个核心动态槽位状态（首次进入默认未指定，绝不伪造会议基线或占位值）
   const CORE_SLOTS = [
@@ -75,10 +80,104 @@
     merchant_score: "商家服务分",
     logistics_score: "物流体验分",
     public_commission_rate: "常规公开佣金率",
-    public_commission_amount: "公开佣金金额",
+    public_commission_amount: "公开佣金金额（元/件）",
     activity_commission_rate: "活动高佣比例",
     high_commission_days_remaining: "高佣剩余天数",
+    commission_rate: "采用佣金率",
+    sales_growth: "近 7 日销量增幅",
+    sales_amount_7d: "近 7 日销售额",
+    sales_volume_7d: "近 7 日销量",
+    author_count_7d: "近 7 日关联达人数",
+    good_rate: "商品好评率",
+    daily_price: "日常参考价",
+    rank: "榜单排名",
+    single_product_audience: "单品受众画像",
+    price: "参考价格",
+    video_count_7d: "近 7 日关联视频数",
+    live_count_7d: "近 7 日关联直播数",
+    author_channel_sales_7d: "近 7 日达人渠道销售额",
+    shop_name: "店铺名称",
+    brand: "品牌名称",
+    category: "商品类目",
+    category_path: "类目路径",
+    channel: "主要出单渠道",
+    open_commission: "商品公开佣金（元）",
+    cmm_commission: "蝉选佣金比例",
+    chanxuan_commission_rate: "蝉选佣金率",
+    confirmed_commission_rate: "已核实佣金率",
+    activity_commission_source: "活动高佣来源",
+    commission_gap_percentage_points: "双佣金落差（百分点）",
+    special_cert_no: "特妆注册证号",
+    efficacy_report_status: "功效评价报告",
+    service_guarantees: "服务保障",
+    main_efficacy: "主要功效",
+    target_audience: "目标人群",
+    sales_trend: "销量趋势",
+    price_status: "价格核对状态",
+    data_source: "数据来源",
+    stat_window: "统计周期",
   };
+
+  // 阶段 3 步骤英文键 → 通俗中文展示名（纯前端展示层映射，不修改后端原值）
+  const STEP_LABELS = {
+    manual_selection: "人工定品锁定",
+    auto_select: "候选商品初筛与选品",
+    video_benchmark: "爆款视频样本对标",
+    analyze: "选品卖点与机会分析",
+    breakdown: "爆款视频结构拆解",
+    rewrite_script: "58 秒口播脚本重写",
+    risk_screen: "违禁词规则初筛",
+    compliance: "合规润色与红线复筛",
+    templates: "A/B/C 三套剪辑方案生成",
+    shooting: "逐镜拍摄执行清单生成",
+    aggregate: "全案汇总与看板装配",
+    selection: "候选商品初筛",
+    screen: "候选商品筛选",
+    variants: "一品三版脚本生成",
+    validate: "合规终检与规则校验",
+    board: "全案执行看板渲染",
+  };
+
+  const PLANNED_STEPS_SINGLE = [
+    "auto_select",
+    "video_benchmark",
+    "analyze",
+    "breakdown",
+    "rewrite_script",
+    "risk_screen",
+    "compliance",
+    "templates",
+    "shooting",
+    "aggregate",
+  ];
+
+  const PLANNED_STEPS_TWO_STAGE = [
+    "manual_selection",
+    "video_benchmark",
+    "analyze",
+    "breakdown",
+    "rewrite_script",
+    "risk_screen",
+    "compliance",
+    "templates",
+    "shooting",
+    "aggregate",
+  ];
+
+  function getFieldLabel(key) {
+    if (Object.prototype.hasOwnProperty.call(FIELD_LABELS, key)) {
+      return FIELD_LABELS[key];
+    }
+    return String(key || "");
+  }
+
+  function formatStepName(step) {
+    const key = String(step || "").trim();
+    if (Object.prototype.hasOwnProperty.call(STEP_LABELS, key)) {
+      return STEP_LABELS[key];
+    }
+    return key || "处理中";
+  }
 
   function esc(s) {
     return String(s ?? "")
@@ -829,6 +928,10 @@
       case "chanmama_api": return "蝉妈妈接口";
       case "detail_page": return "详情页核实";
       case "manual_verify": return "人工核实";
+      case "mixed": return "接口与人工核实";
+      case "jx_cos_ratio": return "蝉选搜索高佣";
+      case "activity_cos_ratio_trans": return "商品详情高佣";
+      case "sample": return "测试样例";
       case "none":
       case "":
       case null:
@@ -844,7 +947,7 @@
       case "returned":
         return `<span class="meta-badge returned">${iconSvg("check")} 接口已返回</span>`;
       case "not_returned":
-        return `<span class="meta-badge not_returned">${iconSvg("warn")} 接口未返回</span>`;
+        return `<span class="meta-badge not_returned">${iconSvg("info")} 接口未返回</span>`;
       case "verified_external":
         return `<span class="meta-badge verified_external">${iconSvg("shield")} 人工已核实</span>`;
       default:
@@ -852,16 +955,48 @@
     }
   }
 
-  function formatMetaValue(meta) {
-    if (!meta || typeof meta !== "object") return "—";
-    if (meta.status === "not_returned" || meta.status === "unverified") return "—";
+  function formatMetaValue(meta, key) {
+    if (!meta || typeof meta !== "object") return "未返回";
+    if (meta.status === "not_returned") return "未返回";
+    if (meta.status === "unverified") return "待核实";
     const v = meta.value;
-    if (v === null || v === undefined || v === "") return "—";
-    if (v === 0 || v === "0") return "0";
+    if (v === null || v === undefined || v === "") return "未返回";
+    if (v === 0 || v === "0") {
+      if (key === "good_rate") return "0%";
+      if (key === "actual_price" || key === "daily_price" || key === "price") return "¥0";
+      return "0";
+    }
+    if (key === "good_rate") {
+      const s = String(v).trim();
+      return s.endsWith("%") ? s : s + "%";
+    }
+    if (key === "actual_price" || key === "daily_price" || key === "price") {
+      const num = Number(v);
+      return Number.isFinite(num) ? `¥${num.toFixed(2).replace(/\.00$/, "")}` : String(v);
+    }
     if (typeof v === "object") {
       try { return JSON.stringify(v); } catch (_e) { return String(v); }
     }
     return String(v);
+  }
+
+  function hasNonEmptyValue(v) {
+    return v !== null && v !== undefined && String(v).trim() !== "";
+  }
+
+  function formatCountMetric(val, unit = "") {
+    if (!hasNonEmptyValue(val)) return "";
+    const num = Number(val);
+    if (Number.isFinite(num)) {
+      return num.toLocaleString("zh-CN") + unit;
+    }
+    const text = String(val).trim();
+    return unit && !text.endsWith(unit) ? text + unit : text;
+  }
+
+  function countDraftEntries(draft) {
+    if (!draft || typeof draft !== "object") return 0;
+    return VERIFIED_WHITELIST.reduce((acc, f) => acc + (hasNonEmptyValue(draft[f]) ? 1 : 0), 0);
   }
 
   function getDraftMap(runId, candidateId) {
@@ -921,31 +1056,57 @@
   function renderCandidateCard(runId, c, idx) {
     const cid = String(c.candidate_id || ("cand-" + idx));
     const draft = getDraftMap(runId, cid);
-    const title = c.title || c.product_name || c.name || `候选商品 #${idx + 1}`;
+    const title = c.title || c.full_name || c.product_name || c.name || `候选商品 #${idx + 1}`;
     const brand = c.brand || c.brand_name || "";
-    const sales7 = c.sales_7d ?? c.recent_7d_sales ?? c.sales_amount ?? c.sales_volume;
+    const shopName = c.shop_name || c.shop || "";
     const validLink = isValidHttpUrl(c.detail_url);
 
-    // 双佣金与落差
-    const pubRate = formatRateDisplay(c.public_commission_rate);
+    // 1) 佣金率口径与双佣金落差
+    const rawPublicRate = hasNonEmptyValue(c.public_commission_rate) ? c.public_commission_rate : null;
+    const fallbackRate = hasNonEmptyValue(c.confirmed_commission_rate)
+      ? c.confirmed_commission_rate
+      : (hasNonEmptyValue(c.commission_rate) ? c.commission_rate : null);
+    const pubRate = formatRateDisplay(rawPublicRate !== null ? rawPublicRate : fallbackRate);
+    const pubCaliberNote = rawPublicRate !== null
+      ? "常规公开佣金率（准入口径）"
+      : (fallbackRate !== null ? "已采用佣金率（以实际结算为准）" : "佣金率接口未返回");
     const pubAmt = formatYuanAmount(c.public_commission_amount, " 元/件");
     const actRate = formatRateDisplay(c.activity_commission_rate);
     const actSrc = c.activity_commission_source ? formatFieldSource(c.activity_commission_source) : (
-      (c.is_chanxuan_high_commission || String(c.jx_status) === "2") ? "蝉选高佣" : "—"
+      (c.is_chanxuan_high_commission || String(c.jx_status) === "2") ? "蝉选高佣" : ""
     );
-    const gapVal = (c.commission_gap_percentage_points !== null && c.commission_gap_percentage_points !== undefined && c.commission_gap_percentage_points !== "")
+    const hasGap = c.commission_gap_percentage_points !== null
+      && c.commission_gap_percentage_points !== undefined
+      && c.commission_gap_percentage_points !== "";
+    const gapVal = hasGap
       ? `${Number(c.commission_gap_percentage_points).toFixed(1).replace(/\.0$/, "")} 个百分点`
-      : "—";
+      : "";
 
     const riskLevel = (c.commission_gap_risk_level || "").toLowerCase();
     const riskMap = {
-      high: { cls: "high", ic: "err", text: "高落差风险" },
-      medium: { cls: "medium", ic: "warn", text: "中落差提示" },
-      low: { cls: "low", ic: "check", text: "低落差正常" },
+      high: { cls: "high", ic: "warn", text: "高落差风险" },
+      medium: { cls: "medium", ic: "info", text: "中落差提示" },
+      low: { cls: "low", ic: "check", text: "落差正常" },
     };
     const riskInfo = riskMap[riskLevel] || null;
 
-    // 判定高佣有效期是否未知
+    // 2) 近 7 日销量与销售额
+    const salesVolRaw = hasNonEmptyValue(c.sales_volume_7d)
+      ? c.sales_volume_7d
+      : (hasNonEmptyValue(c.sales_7d) ? c.sales_7d : (hasNonEmptyValue(c.recent_7d_sales) ? c.recent_7d_sales : null));
+    const salesAmtRaw = hasNonEmptyValue(c.sales_amount_7d)
+      ? c.sales_amount_7d
+      : (hasNonEmptyValue(c.sales_amount) ? c.sales_amount : null);
+    const salesVolText = salesVolRaw !== null ? formatCountMetric(salesVolRaw) : "";
+    const salesAmtText = salesAmtRaw !== null ? formatCountMetric(salesAmtRaw) : "";
+
+    // 3) 关联达人数
+    const authorCountRaw = hasNonEmptyValue(c.author_count_7d) ? c.author_count_7d : null;
+    const authorCountText = authorCountRaw !== null ? formatCountMetric(authorCountRaw, " 位") : "";
+    const videoCountRaw = hasNonEmptyValue(c.video_count_7d) ? c.video_count_7d : null;
+    const videoCountText = videoCountRaw !== null ? `关联视频 ${formatCountMetric(videoCountRaw)} 条` : "";
+
+    // 4) field_meta 与合规提示摘要
     const fieldMeta = (c.field_meta && typeof c.field_meta === "object") ? c.field_meta : {};
     const expMeta = fieldMeta.high_commission_expiry;
     const hasKnownExpiry = Boolean(
@@ -954,12 +1115,62 @@
     );
     const showExpiryDropAlert = riskLevel === "high" && !hasKnownExpiry;
 
-    // field_meta 重点字段展示
+    const filingMeta = fieldMeta.filing_no;
+    const hasFiling = Boolean(
+      (filingMeta && (filingMeta.status === "returned" || filingMeta.status === "verified_external") && hasNonEmptyValue(filingMeta.value))
+      || (!filingMeta && hasNonEmptyValue(c.filing_no))
+    );
+    const filingValue = filingMeta && hasNonEmptyValue(filingMeta.value) ? String(filingMeta.value) : String(c.filing_no || "");
+
+    const priceMeta = fieldMeta.actual_price;
+    const hasActualPrice = Boolean(
+      priceMeta && (priceMeta.status === "returned" || priceMeta.status === "verified_external") && hasNonEmptyValue(priceMeta.value)
+    );
+    const actualPriceText = hasActualPrice ? formatMetaValue(priceMeta, "actual_price") : "";
+
+    // 组合克制中性的合规提示列表
+    const complianceHints = [];
+    complianceHints.push(
+      hasFiling
+        ? `<span class="comp-pill is-ok">${iconSvg("shield")} 备案号已返回：${esc(filingValue)}</span>`
+        : `<span class="comp-pill is-neutral">${iconSvg("info")} 备案/资质待核实</span>`
+    );
+    complianceHints.push(
+      hasActualPrice
+        ? `<span class="comp-pill is-ok">${iconSvg("check")} 到手价：${esc(actualPriceText)}</span>`
+        : `<span class="comp-pill is-neutral">${iconSvg("info")} 到手价未返回（以详情页为准）</span>`
+    );
+    if (riskInfo) {
+      complianceHints.push(
+        `<span class="risk-badge ${riskInfo.cls}">${iconSvg(riskInfo.ic)} ${esc(riskInfo.text)}${gapVal ? `（${esc(gapVal)}）` : ""}</span>`
+      );
+    }
+
+    const complianceNotes = [];
+    if (showExpiryDropAlert) {
+      complianceNotes.push("存在活动到期后佣金回落风险（高佣有效期未返回，请核实有效期或按常规公开佣金评估）。");
+    } else if (c.commission_gap_risk_notice) {
+      complianceNotes.push(String(c.commission_gap_risk_notice));
+    }
+
+    // 5) 全量字段明细（默认折叠在 <details> 内）
     const priorityKeys = [
       "actual_price",
+      "daily_price",
+      "price",
+      "commission_rate",
+      "sales_volume_7d",
+      "sales_amount_7d",
+      "sales_growth",
+      "author_count_7d",
+      "good_rate",
       "total_stock",
       "high_commission_expiry",
+      "high_commission_days_remaining",
       "filing_no",
+      "coupon_activity",
+      "rank",
+      "single_product_audience",
       "shop_score",
       "product_score",
       "merchant_score",
@@ -968,31 +1179,38 @@
     const metaKeys = Array.from(new Set([...priorityKeys.filter((k) => k in fieldMeta), ...Object.keys(fieldMeta)]));
 
     const fieldMetaHtml = metaKeys.length
-      ? `<div class="field-meta-grid">${metaKeys.map((k) => {
-          const m = fieldMeta[k] || { value: null, status: "unverified", source: "none" };
-          const label = FIELD_LABELS[k] || k;
-          const valText = formatMetaValue(m);
-          const srcText = formatFieldSource(m.source);
-          return `<div class="meta-row">
-            <div class="meta-row-top">
-              <span class="meta-key">${esc(label)}</span>
-              ${renderFieldStatusBadge(m.status)}
-            </div>
-            <div class="meta-val-line">
-              <strong class="num">${esc(valText)}</strong>
-              <span class="meta-src">${esc(srcText)}</span>
-            </div>
-          </div>`;
-        }).join("")}</div>`
+      ? `<div class="cand-detail-section">
+          <div class="cand-detail-heading">
+            <span>全量字段明细（${metaKeys.length} 项）</span>
+            <span class="subtle">接口未返回项保持空态，不做推定</span>
+          </div>
+          <div class="field-meta-grid">${metaKeys.map((k) => {
+            const m = fieldMeta[k] || { value: null, status: "unverified", source: "none" };
+            const label = getFieldLabel(k);
+            const valText = formatMetaValue(m, k);
+            const isMissingVal = m.status === "not_returned" || m.status === "unverified" || valText === "未返回" || valText === "待核实";
+            const srcText = formatFieldSource(m.source);
+            return `<div class="meta-row ${isMissingVal ? "is-missing" : ""}">
+              <div class="meta-row-top">
+                <span class="meta-key">${esc(label)}</span>
+                ${renderFieldStatusBadge(m.status)}
+              </div>
+              <div class="meta-val-line">
+                <strong class="num ${isMissingVal ? "is-muted-val" : ""}">${esc(valText)}</strong>
+                <span class="meta-src">${esc(srcText)}</span>
+              </div>
+            </div>`;
+          }).join("")}</div>
+        </div>`
       : "";
 
-    // 5 项人工核对清单与录入表单
+    // 6) 5 项人工核对清单与补录表单（默认折叠在 <details> 内并始终保留在 DOM 中）
     const checklistRows = buildChecklistEntries(c).map(({ entry, inputs, layout }) => {
       const itemLinkValid = isValidHttpUrl(entry.detail_url);
       const itemVal = (entry.status === "not_returned" || entry.status === "unverified")
-        ? "—"
+        ? "未返回"
         : (entry.value === null || entry.value === undefined || entry.value === ""
-          ? "—"
+          ? "未返回"
           : (entry.value === 0 || entry.value === "0" ? "0" : String(entry.value)));
       const itemSrc = formatFieldSource(entry.source);
 
@@ -1018,66 +1236,91 @@
       </div>`;
     }).join("");
 
+    const filledDraftCount = countDraftEntries(draft);
+
     return `<article class="cand-card" data-cand-card="${esc(cid)}">
       <div class="cand-head">
-        <div style="min-width:0;flex:1">
+        <div class="cand-head-main">
           <h3 class="cand-title">${esc(title)}</h3>
           <div class="cand-meta-tags">
-            <span class="tag-chip num">ID: ${esc(cid)}</span>
             ${brand ? `<span class="tag-chip">品牌：${esc(brand)}</span>` : ""}
+            ${shopName ? `<span class="tag-chip">店铺：${esc(shopName)}</span>` : ""}
             ${c.category ? `<span class="tag-chip">${esc(c.category)}</span>` : ""}
-            ${sales7 !== null && sales7 !== undefined && sales7 !== "" ? `<span class="tag-chip num">近7日销售：${esc(sales7)}</span>` : ""}
+            <span class="tag-chip is-subtle num">候选编号：${esc(cid.slice(0, 8))}</span>
           </div>
         </div>
-        <div>
-          ${validLink
-            ? `<a class="btn ghost small" href="${esc(c.detail_url)}" target="_blank" rel="noopener noreferrer">${iconSvg("link")}<span>查看商品详情</span></a>`
-            : `<span class="no-link-pill" aria-disabled="true">${iconSvg("nolink")}<span>无可用直链</span></span>`}
+        <div class="cand-head-action">
+          <button type="button" class="btn confirm-select-btn" data-confirm-cid="${esc(cid)}">
+            ${iconSvg("lock")}<span>选定为主推</span>
+          </button>
         </div>
-      </div>
-
-      <!-- 双佣金与落差风险 -->
-      <div class="comm-panel">
-        <div class="comm-grid">
-          <div class="comm-item">
-            <div class="comm-label">常规公开佣金（准入口径）</div>
-            <div class="comm-val">${esc(pubRate)}</div>
-            <div class="comm-sub num">公开佣金金额：${esc(pubAmt)}</div>
-          </div>
-          <div class="comm-item">
-            <div class="comm-label">活动高佣（辅助参考）</div>
-            <div class="comm-val">${esc(actRate)}</div>
-            <div class="comm-sub">来源：${esc(actSrc)}</div>
-          </div>
-          <div class="comm-item">
-            <div class="comm-label">双佣金落差</div>
-            <div class="comm-val">${esc(gapVal)}</div>
-            <div class="comm-sub">${riskInfo ? `<span class="risk-badge ${riskInfo.cls}">${iconSvg(riskInfo.ic)} ${esc(riskInfo.text)}</span>` : "暂无风险分级"}</div>
-          </div>
-        </div>
-        ${c.commission_gap_risk_notice ? `<div class="subtle" style="margin-top:8px">${esc(c.commission_gap_risk_notice)}</div>` : ""}
-        ${showExpiryDropAlert ? renderNoticeHtml("err", "<b>活动到期后佣金回落风险</b>：当前双佣金落差为高风险，且活动高佣有效期未知，请在下方核实有效期或按常规公开佣金评估收益。") : ""}
-        <div class="subtle" style="margin-top:6px">说明：常规公开佣金率用于准入门槛判定；活动高佣仅作风险提示与辅助信息。</div>
-      </div>
-
-      ${fieldMetaHtml}
-
-      <div class="checklist-box">
-        <div class="checklist-title">
-          <span>5 项人工核对清单（仅提交您实际核实填写的项）</span>
-          <span class="subtle">缺数项保持留空，不做推断</span>
-        </div>
-        ${checklistRows}
       </div>
 
       <div class="cand-inline-err" data-cand-err="${esc(cid)}"></div>
 
-      <div class="cand-footer">
-        <span class="subtle">锁定后将直接基于本商品与您核实的字段进入全案生成</span>
-        <button type="button" class="btn confirm-select-btn" data-confirm-cid="${esc(cid)}">
-          ${iconSvg("lock")}<span>锁定为主推</span>
-        </button>
+      <!-- 核心信息 4-6 项精简视图 -->
+      <div class="cand-core-grid">
+        <div class="core-metric-card">
+          <div class="core-metric-label">佣金率口径</div>
+          <div class="core-metric-val num">${esc(pubRate)}</div>
+          <div class="core-metric-sub">${esc(pubCaliberNote)}${pubAmt !== "—" ? ` · 公开金额 ${esc(pubAmt)}` : ""}</div>
+          ${actRate !== "—" ? `<div class="core-metric-sub num">活动高佣 ${esc(actRate)}${actSrc ? `（${esc(actSrc)}）` : ""}</div>` : ""}
+        </div>
+
+        <div class="core-metric-card">
+          <div class="core-metric-label">近 7 日销量与销售额</div>
+          <div class="core-metric-val num ${!salesAmtText && !salesVolText ? "is-muted-val" : ""}">${esc(salesAmtText || salesVolText || "接口未返回")}</div>
+          <div class="core-metric-sub num">${
+            salesAmtText && salesVolText
+              ? `销量 ${esc(salesVolText)} · 销售额 ${esc(salesAmtText)}`
+              : salesAmtText
+                ? "近 7 日销售额（销量未返回）"
+                : salesVolText
+                  ? "近 7 日销量（销售额未返回）"
+                  : "近 7 日销售数据暂未返回"
+          }</div>
+        </div>
+
+        <div class="core-metric-card">
+          <div class="core-metric-label">关联达人数</div>
+          <div class="core-metric-val num ${!authorCountText ? "is-muted-val" : ""}">${esc(authorCountText || "接口未返回")}</div>
+          <div class="core-metric-sub num">${esc(videoCountText || "近 7 日带货达人统计")}</div>
+        </div>
+
+        <div class="core-metric-card is-link-card">
+          <div class="core-metric-label">商品详情页直链</div>
+          <div class="core-link-slot">
+            ${validLink
+              ? `<a class="btn ghost small cand-detail-link" href="${esc(c.detail_url)}" target="_blank" rel="noopener noreferrer">${iconSvg("link")}<span>查看商品详情页</span></a>`
+              : `<span class="no-link-pill" aria-disabled="true">${iconSvg("nolink")}<span>无可用直链</span></span>`}
+          </div>
+          <div class="core-metric-sub">${validLink ? "核对到手价、库存与备案资质" : "接口未提供真实链接，禁止拼接"}</div>
+        </div>
       </div>
+
+      <!-- 克制合规提示条 -->
+      <div class="cand-compliance-bar">
+        <div class="cand-compliance-pills">${complianceHints.join("")}</div>
+        ${complianceNotes.length ? `<div class="cand-compliance-note ${showExpiryDropAlert ? "is-risk" : ""}">${iconSvg(showExpiryDropAlert ? "warn" : "info")}<span>${esc(complianceNotes.join(" "))}</span></div>` : ""}
+      </div>
+
+      <!-- 全量字段明细与 5 项人工核对补录（默认折叠，保留在 DOM 中） -->
+      <details class="cand-details" data-cand-details="${esc(cid)}">
+        <summary class="cand-details-summary">
+          <span class="cand-details-title">展开全量字段明细与 5 项人工核对补录</span>
+          <span class="cand-details-count" data-cand-draft-count="${esc(cid)}">全量字段 ${metaKeys.length} 项 · 人工核对 5 项${filledDraftCount ? ` · 已补录 ${filledDraftCount} 项` : ""}</span>
+        </summary>
+        <div class="cand-details-body">
+          ${fieldMetaHtml}
+          <div class="checklist-box">
+            <div class="checklist-title">
+              <span>5 项人工核对补录（仅提交您实际核实填写的项）</span>
+              <span class="subtle">未填写项保持留空，不做推断；折叠或展开均可直接点顶部「选定为主推」提交</span>
+            </div>
+            ${checklistRows}
+          </div>
+        </div>
+      </details>
     </article>`;
   }
 
@@ -1132,10 +1375,16 @@
         const draft = getDraftMap(run.id, cid);
         draft[field] = inp.value;
         clearFieldError(cid, field);
+        const countEl = gridEl.querySelector(`[data-cand-draft-count="${cssEsc(cid)}"]`);
+        if (countEl) {
+          const filled = countDraftEntries(draft);
+          const baseText = countEl.textContent.replace(/\s*·\s*已补录\s*\d+\s*项$/, "");
+          countEl.textContent = filled ? `${baseText} · 已补录 ${filled} 项` : baseText;
+        }
       });
     });
 
-    // 绑定「锁定为主推」按钮
+    // 绑定「选定为主推」按钮
     gridEl.querySelectorAll("[data-confirm-cid]").forEach((btn) => {
       btn.onclick = () => handleConfirmSelection(run.id, btn.dataset.confirmCid);
     });
@@ -1151,7 +1400,11 @@
   function setFieldError(cid, field, msg) {
     const wrap = document.querySelector(`[data-vf-wrap="${cssEsc(cid + "::" + field)}"]`);
     const errEl = document.querySelector(`[data-vf-err="${cssEsc(cid + "::" + field)}"]`);
-    if (wrap) wrap.classList.add("has-error");
+    if (wrap) {
+      wrap.classList.add("has-error");
+      const det = wrap.closest("details");
+      if (det && !det.open) det.open = true;
+    }
     if (errEl) errEl.textContent = msg;
   }
 
@@ -1174,7 +1427,12 @@
     const errors = [];
 
     for (const field of VERIFIED_WHITELIST) {
-      const raw = draft[field] !== undefined ? String(draft[field]).trim() : "";
+      const domInp = document.querySelector(`[data-vf-cid="${cssEsc(cid)}"][data-vf-field="${cssEsc(field)}"]`);
+      const sourceVal = domInp ? domInp.value : draft[field];
+      if (domInp && sourceVal !== undefined) {
+        draft[field] = sourceVal;
+      }
+      const raw = sourceVal !== undefined && sourceVal !== null ? String(sourceVal).trim() : "";
       if (!raw) continue;
 
       if (field === "actual_price") {
@@ -1326,7 +1584,7 @@
       confirmSubmitting = false;
       document.querySelectorAll(".confirm-select-btn").forEach((b) => {
         b.disabled = false;
-        b.innerHTML = `${iconSvg("lock")}<span>锁定为主推</span>`;
+        b.innerHTML = `${iconSvg("lock")}<span>选定为主推</span>`;
       });
     }
   }
@@ -1347,6 +1605,7 @@
 
   function formatStepStatus(status) {
     const map = {
+      success: "已完成",
       done: "已完成",
       running: "进行中",
       pending: "等待中",
@@ -1355,6 +1614,62 @@
       queued: "排队中",
     };
     return Object.prototype.hasOwnProperty.call(map, status) ? map[status] : status;
+  }
+
+  function formatDurationFriendly(ms) {
+    if (ms === null || ms === undefined || ms === "") return "—";
+    const num = Number(ms);
+    if (!Number.isFinite(num) || num < 0) return "—";
+    if (num < 1000) return `${Math.round(num)} 毫秒`;
+    const sec = num / 1000;
+    if (sec < 60) return `${sec.toFixed(1)} 秒`;
+    const mins = Math.floor(sec / 60);
+    const rem = Math.round(sec % 60);
+    return rem ? `${mins} 分 ${rem} 秒` : `${mins} 分钟`;
+  }
+
+  function resolveActiveStepInfo(run) {
+    if (!run || run.status !== "running") {
+      activeStepTrack = { runId: null, stepKey: "", startedAt: 0 };
+      return null;
+    }
+    const steps = Array.isArray(run.steps) ? run.steps : [];
+    const explicitRunning = steps.find((s) => s && s.status === "running");
+    let stepKey = "";
+    let explicitMs = null;
+
+    if (explicitRunning && explicitRunning.step) {
+      stepKey = String(explicitRunning.step);
+      if (explicitRunning.duration_ms != null && Number(explicitRunning.duration_ms) > 0) {
+        explicitMs = Number(explicitRunning.duration_ms);
+      }
+    } else if (isAdmin) {
+      const qScope = (run.inputs && run.inputs.query_scope) || (run.result && run.result.query_scope) || "selection";
+      if (qScope !== "trend") {
+        const planned = run.is_two_stage ? PLANNED_STEPS_TWO_STAGE : PLANNED_STEPS_SINGLE;
+        const finished = new Set(
+          steps.filter((s) => s && (s.status === "success" || s.status === "done" || s.status === "failed")).map((s) => s.step)
+        );
+        stepKey = planned.find((k) => !finished.has(k)) || "";
+      }
+    } else {
+      const sel = (run.result && run.result.selection) ? run.result.selection : {};
+      stepKey = run.is_two_stage
+        ? (sel.confirmed_candidate_id ? "rewrite_script" : "auto_select")
+        : "auto_select";
+    }
+
+    const trackKey = stepKey || "__running__";
+    if (activeStepTrack.runId !== run.id || activeStepTrack.stepKey !== trackKey) {
+      activeStepTrack = { runId: run.id, stepKey: trackKey, startedAt: Date.now() };
+    }
+    const liveElapsedMs = explicitMs !== null ? explicitMs : Math.max(0, Date.now() - activeStepTrack.startedAt);
+    return {
+      stepKey,
+      hasExplicitRow: Boolean(explicitRunning),
+      label: stepKey ? formatStepName(stepKey) : "智能编排处理中",
+      elapsedMs: liveElapsedMs,
+    };
   }
 
   function renderStage3(run) {
@@ -1422,21 +1737,32 @@
       }
     }
 
-    // 员工业务阶段说明（仅展示真实阶段与已耗时，不虚构百分比）
+    const activeStepInfo = resolveActiveStepInfo(run);
+
+    // 业务阶段说明 / 运行中呼吸提示条（仅展示真实阶段与已耗时，不虚构百分比）
     const staffBox = $("staffStageBox");
     if (staffBox) {
-      if (!isAdmin && isRunning) {
+      if (isRunning) {
         const sel = res.selection || {};
-        const phaseDesc = run.is_two_stage
-          ? (sel.confirmed_candidate_id
-              ? "已锁定主推商品，正在基于核实信息生成口播脚本、执行方案与合规终检。"
-              : "正在执行第一阶段程序初筛，完成后将自动进入「人工定品」核对页面。")
-          : "正在拉取候选数据、生成全案文案并执行合规终检，请稍候。";
-        const elapsed = run.duration_ms != null ? `${(run.duration_ms / 1000).toFixed(1)} 秒` : "计时中";
+        const phaseDesc = isAdmin
+          ? `当前步骤：${activeStepInfo ? activeStepInfo.label : "全案智能生成中"}`
+          : (run.is_two_stage
+              ? (sel.confirmed_candidate_id
+                  ? "已锁定主推商品，正在基于核实信息生成口播脚本、拍摄执行单与合规终检。"
+                  : "正在执行第一阶段程序初筛，完成后将自动进入「人工定品」核对页面。")
+              : "正在拉取候选数据、生成全案文案并执行合规终检，请稍候。");
+        const stepWaitSec = activeStepInfo ? Math.max(1, Math.round(activeStepInfo.elapsedMs / 1000)) : 0;
+        const accDurationMs = statusProgress.duration_ms > 0 ? statusProgress.duration_ms : (run.duration_ms > 0 ? run.duration_ms : 0);
+        const elapsedText = accDurationMs > 0
+          ? `当前步骤已等待 ${stepWaitSec} 秒 · 累计 ${formatDurationFriendly(accDurationMs)}`
+          : (stepWaitSec ? `当前步骤已等待 ${stepWaitSec} 秒 · 预计需 15–45 秒` : "处理中 · 预计需 15–45 秒");
         staffBox.style.display = "block";
-        staffBox.innerHTML = `<div class="row" style="justify-content:space-between">
-          <span>${iconSvg("info")} ${esc(phaseDesc)}</span>
-          <span class="subtle num">已耗时：${esc(elapsed)}</span>
+        staffBox.innerHTML = `<div class="running-step-banner">
+          <div class="running-step-main">
+            <span class="rose-pulse-dot" aria-hidden="true"></span>
+            <span class="running-step-text">${esc(phaseDesc)}</span>
+          </div>
+          <span class="running-step-eta num">${esc(elapsedText)}</span>
         </div>`;
       } else {
         staffBox.style.display = "none";
@@ -1512,32 +1838,63 @@
       }
     }
 
-    // 管理员展示真实 steps[] 与模型顺延观测信息
+    // 管理员展示真实 steps[] 与模型顺延观测信息（展示层全映射中文，不改后端原值）
     const stepsEl = $("runSteps");
     if (stepsEl) {
-      if (isAdmin && Array.isArray(run.steps) && run.steps.length) {
+      const rawSteps = Array.isArray(run.steps) ? run.steps : [];
+      const shouldAppendActiveRow = Boolean(
+        isAdmin && isRunning && activeStepInfo && activeStepInfo.stepKey && !activeStepInfo.hasExplicitRow
+      );
+      if (isAdmin && (rawSteps.length || shouldAppendActiveRow)) {
+        const rowsHtml = rawSteps.map((s) => {
+          const calls = Array.isArray(s.model_calls) ? s.model_calls : [];
+          const callSummary = calls.length
+            ? calls.map((mc) => `${mc.actual_model || "—"}${mc.failover_used ? `（顺延 ${mc.failover_count || 0} 次）` : ""}`).join("；")
+            : "—";
+          const isStepDone = s.status === "done" || s.status === "success";
+          const isStepRunning = s.status === "running";
+          const stepChipClass = isStepDone
+            ? "is-done"
+            : isStepRunning
+              ? "is-running"
+              : s.status === "failed"
+                ? "is-failed"
+                : "is-pending";
+          const durDisplay = isStepRunning
+            ? (s.duration_ms > 0 ? `已耗时 ${formatDurationFriendly(s.duration_ms)}` : `处理中 · 已等待 ${Math.max(1, Math.round((activeStepInfo ? activeStepInfo.elapsedMs : 0) / 1000))} 秒`)
+            : formatDurationFriendly(s.duration_ms ?? 0);
+          return `<tr class="${isStepRunning ? "step-row-running" : ""}">
+            <td>
+              <div class="step-name-cell">
+                ${isStepRunning ? '<span class="rose-pulse-dot" aria-hidden="true"></span>' : ""}
+                <span>${esc(formatStepName(s.step))}</span>
+              </div>
+            </td>
+            <td><span class="step-chip ${stepChipClass}">${isStepRunning ? '<span class="rose-pulse-dot is-mini" aria-hidden="true"></span>' : ""}${esc(formatStepStatus(s.status))}</span></td>
+            <td class="num">${esc(durDisplay)}</td>
+            <td class="num">${esc(s.tokens || 0)}</td>
+            <td>${esc(callSummary)}</td>
+          </tr>`;
+        }).join("");
+
+        const activeRowHtml = shouldAppendActiveRow
+          ? `<tr class="step-row-running">
+              <td>
+                <div class="step-name-cell">
+                  <span class="rose-pulse-dot" aria-hidden="true"></span>
+                  <span>${esc(activeStepInfo.label)}</span>
+                </div>
+              </td>
+              <td><span class="step-chip is-running"><span class="rose-pulse-dot is-mini" aria-hidden="true"></span>进行中</span></td>
+              <td class="num">已等待 ${Math.max(1, Math.round(activeStepInfo.elapsedMs / 1000))} 秒 · 请稍候</td>
+              <td class="num">—</td>
+              <td class="subtle">正在执行中…</td>
+            </tr>`
+          : "";
+
         stepsEl.innerHTML = `<table>
           <thead><tr><th>步骤</th><th>状态</th><th>耗时</th><th>Token</th><th>模型观测</th></tr></thead>
-          <tbody>${run.steps.map((s) => {
-            const calls = Array.isArray(s.model_calls) ? s.model_calls : [];
-            const callSummary = calls.length
-              ? calls.map((mc) => `${mc.actual_model || "—"}${mc.failover_used ? `（顺延 ${mc.failover_count || 0} 次）` : ""}`).join("；")
-              : "—";
-            const stepChipClass = s.status === "done"
-              ? "is-done"
-              : s.status === "running"
-                ? "is-running"
-                : s.status === "failed"
-                  ? "is-failed"
-                  : "is-pending";
-            return `<tr>
-              <td>${esc(s.step)}</td>
-              <td><span class="step-chip ${stepChipClass}">${esc(formatStepStatus(s.status))}</span></td>
-              <td class="num">${esc(s.duration_ms ?? 0)}ms</td>
-              <td class="num">${esc(s.tokens || 0)}</td>
-              <td>${esc(callSummary)}</td>
-            </tr>`;
-          }).join("")}</tbody>
+          <tbody>${rowsHtml}${activeRowHtml}</tbody>
         </table>`;
       } else {
         stepsEl.innerHTML = "";
@@ -1628,6 +1985,124 @@
     if (txt) txt.textContent = "全屏沉浸";
   }
 
+  function jumpToBoardRetroFill() {
+    const notice = $("closedLoopNotice");
+    const boardFrame = $("boardFrame");
+
+    // 若当前停留在「完整交付文案」子视图，先切回执行看板以便可见滚动
+    setStage4SubView("board");
+
+    if (!boardFrame || !boardFrame.srcdoc) {
+      if (notice) {
+        notice.innerHTML = renderNoticeHtml(
+          "info",
+          "<b>看板尚未就绪</b>：请等待下方执行看板加载完成后，再点击「复盘回填」跳转至运营复盘表。"
+        );
+      }
+      return;
+    }
+
+    let doc = null;
+    try {
+      doc = boardFrame.contentDocument;
+    } catch (_e) {
+      doc = null;
+    }
+
+    if (!doc || !doc.body || doc.readyState === "loading") {
+      if (notice) {
+        notice.innerHTML = renderNoticeHtml(
+          "info",
+          "<b>看板仍在渲染中</b>：请稍候片刻待看板加载完成后再点击「复盘回填」。"
+        );
+      }
+      return;
+    }
+
+    const opsBtn = doc.querySelector('[data-view-btn="ops"]');
+    const hasReviewAnchor = Boolean(doc.querySelector("#reviewCard") || doc.querySelector("#s10"));
+    if (!opsBtn && !hasReviewAnchor) {
+      if (notice) {
+        notice.innerHTML = renderNoticeHtml(
+          "info",
+          "<b>当前看板暂不含运营复盘表</b>：大盘趋势速览仅输出商品销量榜，无复盘回填区块。"
+        );
+      }
+      return;
+    }
+
+    // 先触发同源看板切换至「运营审核版」
+    if (opsBtn) {
+      opsBtn.click();
+    }
+    if (doc.body.getAttribute("data-view") !== "ops") {
+      doc.body.setAttribute("data-view", "ops");
+    }
+
+    const raf = (boardFrame.contentWindow && typeof boardFrame.contentWindow.requestAnimationFrame === "function")
+      ? boardFrame.contentWindow.requestAnimationFrame.bind(boardFrame.contentWindow)
+      : window.requestAnimationFrame.bind(window);
+
+    raf(() => {
+      const target = doc.querySelector("#reviewCard") || doc.querySelector("#s10");
+      if (!target) {
+        if (notice) {
+          notice.innerHTML = renderNoticeHtml(
+            "info",
+            "<b>未定位到复盘回填区</b>：当前看板未渲染运营复盘表，请稍候重试。"
+          );
+        }
+        return;
+      }
+
+      const reduced = Boolean(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      try {
+        target.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
+      } catch (_e) {
+        target.scrollIntoView();
+      }
+
+      // 清理上一次残留高亮并短暂施加柔雾玫瑰紫高亮环，结束后完整恢复原内联样式
+      if (retroHighlightTimer) {
+        clearTimeout(retroHighlightTimer);
+        retroHighlightTimer = null;
+      }
+      if (typeof retroHighlightRestore === "function") {
+        retroHighlightRestore();
+        retroHighlightRestore = null;
+      }
+
+      const prevTransition = target.style.transition;
+      const prevBoxShadow = target.style.boxShadow;
+      const prevBorderColor = target.style.borderColor;
+      if (!reduced) {
+        target.style.transition = "box-shadow 260ms ease, border-color 260ms ease";
+      }
+      target.style.borderColor = "#C23B6D";
+      target.style.boxShadow = "0 0 0 4px rgba(194, 59, 109, 0.22), 0 12px 32px -8px rgba(124, 68, 184, 0.28)";
+
+      retroHighlightRestore = () => {
+        target.style.boxShadow = prevBoxShadow;
+        target.style.borderColor = prevBorderColor;
+        target.style.transition = prevTransition;
+      };
+      retroHighlightTimer = setTimeout(() => {
+        if (typeof retroHighlightRestore === "function") {
+          retroHighlightRestore();
+          retroHighlightRestore = null;
+        }
+        retroHighlightTimer = null;
+      }, 1800);
+
+      if (notice) {
+        notice.innerHTML = renderNoticeHtml(
+          "ok",
+          "已切换至「运营审核版」并定位到下方运营复盘表，可直接填写复盘数据并导出 CSV。"
+        );
+      }
+    });
+  }
+
   function handleReservedAction(action) {
     const notice = $("closedLoopNotice");
     if (!notice) return;
@@ -1656,10 +2131,7 @@
         "<b>剪映工程 ZIP 导出（即将开放）</b>：待后端 4A 剪映工程包接口上线后启用一键导出，当前不生成伪造文件。"
       );
     } else if (action === "retro_fill") {
-      notice.innerHTML = renderNoticeHtml(
-        "info",
-        "<b>复盘回填（即将开放）</b>：投放数据直连回填能力建设中；当前可直接在下方看板中导出复盘表 CSV。"
-      );
+      jumpToBoardRetroFill();
     }
   }
 

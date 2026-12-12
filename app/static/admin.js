@@ -44,15 +44,15 @@ function resetLlmForm() {
 }
 async function loadLlm() {
   llmRows = await api("/api/admin/llm-configs");
-  $("llmList").innerHTML = `<table><thead><tr><th>名称</th><th>供应商</th><th>Model</th><th>Key</th><th>状态</th><th>操作</th></tr></thead><tbody>${
-    llmRows.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(r.provider)}</td><td>${esc(r.model)}</td><td>${esc(r.api_key_masked || "未配置")}</td><td>${r.is_active ? "激活" : "—"}</td><td>${
+  $("llmList").innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>名称</th><th>供应商</th><th>Model</th><th>Key</th><th>状态</th><th class="col-actions">操作</th></tr></thead><tbody>${
+    llmRows.map((r) => `<tr><td>${esc(r.label)}</td><td>${esc(r.provider)}</td><td>${esc(r.model)}</td><td>${esc(r.api_key_masked || "未配置")}</td><td>${r.is_active ? "激活" : "—"}</td><td class="col-actions">${
       r.provider === "chanmama"
         ? "<span class='muted'>接口 Key，不参与模型调用</span>"
-        : `<button class="btn ghost small" onclick="activateLlm(${r.id})">激活</button>
-      <button class="btn ghost small" onclick="testLlm(${r.id})">连接测试</button>
-      <button class="btn ghost small" onclick="editLlm(${r.id})">编辑</button>
-      <button class="btn ghost small" onclick="deleteLlm(${r.id})">删除</button>`}</td></tr>`).join("")
-  }</tbody></table>`;
+        : `<div class="table-actions"><button type="button" class="btn ghost small table-action-btn" onclick="activateLlm(${r.id})">激活</button>
+      <button type="button" class="btn ghost small table-action-btn" onclick="testLlm(${r.id})">连接测试</button>
+      <button type="button" class="btn ghost small table-action-btn" onclick="editLlm(${r.id})">编辑</button>
+      <button type="button" class="btn ghost small table-action-btn" onclick="deleteLlm(${r.id})">删除</button></div>`}</td></tr>`).join("")
+  }</tbody></table></div>`;
 }
 function editLlm(id) {
   const r = llmRows.find((x) => x.id === id);
@@ -110,9 +110,9 @@ $("llmAddBtn").onclick = async () => {
 
 async function loadWords() {
   const rows = await api("/api/admin/banned-words");
-  $("wordsList").innerHTML = `<table><thead><tr><th>词条</th><th>分类</th><th>替换建议</th><th>操作</th></tr></thead><tbody>${
-    rows.map((r) => `<tr><td>${esc(r.word)}</td><td>${esc(r.category || "")}</td><td>${esc(r.replacement || "")}</td><td><button class="btn ghost small" onclick="delWord(${r.id})">删除</button></td></tr>`).join("")
-  }</tbody></table><p class="muted">共 ${rows.length} 条</p>`;
+  $("wordsList").innerHTML = `<div class="admin-table-wrap"><table class="admin-table words-table"><thead><tr><th>词条</th><th>分类</th><th>替换建议</th><th class="col-actions">操作</th></tr></thead><tbody>${
+    rows.map((r) => `<tr><td>${esc(r.word)}</td><td>${esc(r.category || "")}</td><td>${esc(r.replacement || "")}</td><td class="col-actions"><div class="table-actions"><button type="button" class="btn ghost small table-action-btn" onclick="delWord(${r.id})">删除</button></div></td></tr>`).join("")
+  }</tbody></table></div><p class="muted">共 ${rows.length} 条</p>`;
 }
 async function delWord(id) { try { await api("/api/admin/banned-words/" + id, { method: "DELETE" }); loadWords(); } catch (e) { alert(e.message); } }
 $("wordAddBtn").onclick = async () => {
@@ -256,11 +256,11 @@ $("refreshChanmamaBtn").onclick = async () => {
 
 async function loadUsers() {
   const rows = await api("/api/admin/users");
-  $("usersList").innerHTML = `<table><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>操作</th></tr></thead><tbody>${
-    rows.map((r) => `<tr><td>${esc(r.username)}</td><td>${esc(r.role)}</td><td>${r.is_active ? "启用" : "停用"}</td><td>
-      <button class="btn ghost small" onclick="toggleUser(${r.id}, ${r.is_active ? 0 : 1})">${r.is_active ? "停用" : "启用"}</button>
-      <button class="btn ghost small" onclick="resetUser(${r.id})">重置密码</button></td></tr>`).join("")
-  }</tbody></table>`;
+  $("usersList").innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th class="col-actions">操作</th></tr></thead><tbody>${
+    rows.map((r) => `<tr><td>${esc(r.username)}</td><td>${esc(r.role)}</td><td>${r.is_active ? "启用" : "停用"}</td><td class="col-actions"><div class="table-actions">
+      <button type="button" class="btn ghost small table-action-btn" onclick="toggleUser(${r.id}, ${r.is_active ? 0 : 1})">${r.is_active ? "停用" : "启用"}</button>
+      <button type="button" class="btn ghost small table-action-btn" onclick="resetUser(${r.id})">重置密码</button></div></td></tr>`).join("")
+  }</tbody></table></div>`;
 }
 async function toggleUser(id, active) { try { await api("/api/admin/users/" + id, { method: "PATCH", body: JSON.stringify({ is_active: !!active }) }); loadUsers(); } catch (e) { alert(e.message); } }
 async function resetUser(id) {
