@@ -112,7 +112,8 @@ def main(directory):
                 timeouts.clear()
                 result = api.post("/api/parse-request", headers=sh, json={"text": "查面膜"})
                 assert result.status_code == 200 and result.json()["source"] == "llm", result.text
-                assert result.json()["params"]["selection_criteria"] == "来自备用模型"
+                assert result.json()["params"]["selection_criteria"] == "查面膜"
+                assert result.json()["params"]["sub_keywords"] == ["面膜"]
                 assert calls == ["primary", "backup"], calls
                 # 参数提取整链 30 秒上限：主模型与备用模型都要受限，才谈得上快速顺延
                 assert timeouts == [30.0, 30.0], timeouts

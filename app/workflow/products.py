@@ -31,6 +31,8 @@ class Product:
     sales_growth: str = ""
     selling_points: list = field(default_factory=list)
     category: str = ""
+    category_id: str = ""
+    category_path: str = ""
     sales_trend: str = ""
     target_audience: str = ""
     selection_reason: str = ""
@@ -287,7 +289,7 @@ def _norm_title(name: str) -> str:
 
 
 _EXTRA_FIELDS = (
-    "price_status", "promotion_id", "product_id", "shop_name", "shop_score", "good_rate",
+    "price_status", "category_id", "category_path", "promotion_id", "product_id", "shop_name", "shop_score", "good_rate",
     "service_guarantees", "sales_amount_7d", "sales_volume_7d", "author_count_7d",
     "video_count_7d", "live_count_7d", "author_channel_sales_7d", "channel",
     "open_commission", "open_commission_unit", "cmm_commission",

@@ -62,7 +62,20 @@ EFFICACY_WORDS = [
 from app.chanmama.taxonomy import (  # noqa: E402
     default_price as _default_price,
     detect_precise as _detect_precise,
+    beauty_prompt, legacy_category, parse_beauty, validate_beauty, FULL,
 )
+
+_BEAUTY_FIELDS = ("category_l1", "category_l2", "category_l3_list", "sub_keywords", "category_confidence")
+
+
+def _set_beauty(params, parsed):
+    branches = parsed["category_l2"]
+    category = legacy_category(branches[0]) if len(branches) == 1 else FULL
+    words = parsed["sub_keywords"]
+    params.update(parsed, category=category, target_categories=category,
+                  category_explicit="1" if branches else "",
+                  sub_category=words[0] if len(words) == len(parsed["category_l3_list"]) == 1 else "")
+    return category, words, bool(branches)
 
 # 价位口头语 → 价格区间。达人不会算数字，只会说“平价”“学生党”。
 PRICE_HINTS = [
@@ -112,18 +125,15 @@ def extract_by_rules(text: str) -> dict:
     """本地规则提取：零模型调用，永远可用。"""
     p = _empty()
     t = text or ""
-    cat, subs = detect_category(t)
-    p["category"] = cat
-    p["target_categories"] = cat
-    # 细分品类词（长词优先）：既用于品类接口精确检索，也写进选品条件
-    _pm = _detect_precise(t)
-    p["sub_category"] = _pm.word if _pm else (subs[0] if subs else "")
-    # 明确说“彩妆/护肤/美妆护肤”或点了二级品类词，才算指定类目；
-    # 只说“最近什么好卖”→ 不指定，查全美妆。
-    explicit = bool(subs) or bool(p["sub_category"]) or any(
-        w in t for w in get_profile().explicit_terms
-    )
-    p["category_explicit"] = "1" if explicit else ""
+    if get_profile().name == "beauty":
+        cat, subs, explicit = _set_beauty(p, parse_beauty(t))
+    else:
+        cat, subs = detect_category(t)
+        p["category"] = p["target_categories"] = cat
+        match = _detect_precise(t)
+        p["sub_category"] = match.word if match else (subs[0] if subs else "")
+        explicit = bool(subs or p["sub_category"]) or any(w in t for w in get_profile().explicit_terms)
+        p["category_explicit"] = "1" if explicit else ""
     for b in BRANDS:
         if b in t or b.lower() in t.lower():
             p["reference_brand"] = b
@@ -197,7 +207,9 @@ def extract_by_rules(text: str) -> dict:
         parts.append(f"适合{age}")
     if p["filter_sales_period"]:
         parts.append(p["filter_sales_period"].replace("销量高增长", "销量高"))
-    p["selection_criteria"] = "，".join(parts) if parts else t.strip()[:120]
+    # 旧表单可能只转交文本槽位；完整保留原始需求以重建推断与并集。
+    p["selection_criteria"] = t.strip()[:500] if get_profile().name == "beauty" else (
+        "，".join(parts) if parts else t.strip()[:120])
     # 没提价格且已明确类目 → 把该类目的默认档明填进价格框，并标记“默认值”。
     # 标记的作用：用户随后改类目（如从护肤切彩妆）时，后端会按新类目重算，
     # 不会把 59-299 错用到 39-199 的彩妆上。
@@ -214,14 +226,13 @@ def extract_by_rules(text: str) -> dict:
 _EXTRACT_SYSTEM = (
     "你是美妆带货工作台的参数提取助手。只输出一个 JSON 对象，"
     "不要 markdown 代码块、不要解释。字段（缺失填空字符串）："
-    "category（只能填 美妆护肤 或 彩妆香氛：口红/唇釉/粉底/气垫/眼影/腮红/"
-    "香水等归 彩妆香氛，面膜/精华/水乳/面霜/洁面/防晒等归 美妆护肤；"
-    "用户没提任何品类时填空字符串，不要默认填美妆护肤）、"
-    "selection_criteria、"
-    "reference_brand、target_categories（同样只能填 美妆护肤 或 彩妆香氛，"
-    "禁止填“美妆榜单”“爆款榜单”等需求措辞）、filter_sales_period、"
-    "sub_category（用户提到的细分品类词，原样填：口红/唇釉/唇泥/面霜/"
-    "防晒/眼影/粉底液等；没提细分品类就填空字符串）、"
+    "category_l1 只填美妆护肤；category_l2 为标准二级名称数组；"
+    "category_l3_list 为 0–3 个标准三级名称的数组；sub_keywords 为原文明确点名的单品词数组，"
+    "推断痛点/人群不填细分词；category_confidence 为 0 到 1 的数值。"
+    "护唇、素颜霜、隔离、美容仪有多解，返回类目并集，不强猜单一小类。"
+    "宽泛好卖、高佣需求只填一级，二级三级和细分词用空数组。"
+    "保留旧 category、target_categories、sub_category 兼容槽位。"
+    "标准类目树：" + beauty_prompt() + "。selection_criteria 保留原始需求的类目与语境。"
     "filter_price_range（如 100-200元）、filter_efficacy、"
     "benchmark_1、benchmark_2、benchmark_3、finished_video、"
     "product_rank、video_rank、rank_period。"
@@ -234,9 +245,7 @@ _EXTRACT_SYSTEM = (
     "rank_period 只能填 day（日榜）、week（周榜）、month（月榜），没提到填空字符串。"
     "不要把“美妆榜单”“查看榜单”等需求措辞填进类目字段。"
     "价格、年龄、功效、销量周期只从用户原文提取，一律不要编造。"
-    "用户说得模糊（例如“最近什么口红好卖”“不知道带什么”）是正常情况："
-    "此时只填 category 和 selection_criteria（把用户原话凝练成一句品类描述），"
-    "其余字段全部留空，交给榜单数据去回答“什么好卖”。"
+    "不要把泛化榜单措辞填入类目；缺少价格等独立条件时不要编造。"
     "“平价/学生党”不是数字，写进 selection_criteria，不要换算成区间。"
 )
 
@@ -298,7 +307,7 @@ async def _parse_request(text, chain, chat_fn, user_id):
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError("提取结果不是 JSON 对象")
-        if len(chain) > 1 and not any(str(data.get(f) or "").strip() for f in FIELDS):
+        if len(chain) > 1 and not any(str(data.get(f) or "").strip() for f in (*FIELDS, *_BEAUTY_FIELDS)):
             raise ValueError("模型未提取到参数")
         merged = {f: str(data.get(f) or "").strip() for f in FIELDS}
         # 模型没填的字段用规则结果补
@@ -312,13 +321,15 @@ async def _parse_request(text, chain, chat_fn, user_id):
         # 类目是接口检索词，不是需求措辞：无论模型怎么填都收敛到白名单
         from app.workflow.inputs import normalize_category, normalize_target_categories
 
-        merged["category"] = normalize_category(merged["category"])
-        merged["target_categories"] = normalize_target_categories(
-            merged["target_categories"] or merged["category"]
-        )
-        # 细分品类：模型没填就用规则结果（零成本），供取数侧精确检索
-        if not merged.get("sub_category"):
-            merged["sub_category"] = rules.get("sub_category", "")
+        if profile.name == "beauty":
+            _set_beauty(merged, validate_beauty(data, text))
+            if rules["category_l3_list"] and not parse_beauty(merged["selection_criteria"])["category_l3_list"]:
+                merged["selection_criteria"] = rules["selection_criteria"]
+        else:
+            merged["category"] = normalize_category(merged["category"])
+            merged["target_categories"] = normalize_target_categories(merged["target_categories"] or merged["category"])
+            if not merged.get("sub_category"):
+                merged["sub_category"] = rules.get("sub_category", "")
         if not merged.get("filter_price_range") and merged.get("category_explicit") == "1":
             merged["filter_price_range"] = _default_price(merged["category"])
             merged["price_is_default"] = "1"

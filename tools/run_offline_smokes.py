@@ -9,6 +9,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 CHILD = r'''
 import runpy,sys,tempfile
+sys.dont_write_bytecode = True
 from pathlib import Path
 sys.path.insert(0, str(Path(sys.argv[1]).resolve().parents[1]))
 def audit(event,args):

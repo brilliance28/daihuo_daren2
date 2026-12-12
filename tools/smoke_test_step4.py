@@ -131,7 +131,7 @@ def main() -> int:
           rq["selection_criteria"])
     check("规则提取类目", rq["category"] == "美妆护肤", rq["category"])
     check("规则提取彩妆类目", extract_by_rules("做一期彩妆香氛内容")["category"] == "彩妆香氛")
-    check("规则提取空输入不崩", extract_by_rules("")["category"] == "美妆护肤")
+    check("规则提取空输入不崩", extract_by_rules("")["category"] == "美妆全类")
 
     # ---------- 渲染器 ----------
     board = render_board(_result(), _sel())

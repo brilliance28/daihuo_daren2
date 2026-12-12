@@ -82,11 +82,12 @@ try:
     check("说明含“不计积分”", "不计积分" in r.note, r.note[:80])
     check("精确命中标注“条件与本次一致”", "条件与本次一致" in r.note, r.note[:80])
 
-    # 2) 条件不同：退到最近一条缓存，但必须声明不一致
-    conn2 = make_db([("other_key_abc", product_payload(5), now - 300)])
+    # 2) 条件不同：跨批、跨 TTL 聚合，并声明不一致。
+    older = [{"title": "旧批气垫", "promotion_id": "old"}, *product_payload(1)]
+    conn2 = make_db([("older_key", older, now - 8000), ("other_key_abc", product_payload(5), now - 4000)])
     r2 = cm.resolve_candidates("replay", inp_hit, conn2, rank="sales", period="week")
-    check("无精确命中仍可用（回退最近缓存）", len(r2.products) == 5, str(len(r2.products)))
-    check("回退时明确标注“不完全一致”", "不完全一致" in r2.note, r2.note[:80])
+    check("跨批包含旧商品并去重", len(r2.products) == 6 and any(p.title == "旧批气垫" for p in r2.products))
+    check("明确标注两批和条件不一致", "2 批" in r2.note and "不完全一致" in r2.note, r2.note[:80])
     check("回退时仍标注非实时", "非实时" in r2.note)
 
     # 3) 完全没缓存：必须报错，不许拿样例冒充

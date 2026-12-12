@@ -88,6 +88,11 @@ _CATEGORY_NOISE = [
 def normalize_category(raw: object) -> str:
     """任意类目措辞收敛到当前行业白名单。"""
     profile = get_profile()
+    if profile.name == "beauty":
+        from app.chanmama.taxonomy import FULL, legacy_category, legacy_scope
+        scope = legacy_scope(raw)
+        if str(raw or "").strip() == FULL or legacy_category(scope) in profile.subcategories:
+            return legacy_category(scope)
     s = re.sub(r"\s+", "", str(raw or ""))
     for word in _CATEGORY_NOISE:
         s = s.replace(word, "")
@@ -114,7 +119,12 @@ TEST_CANDIDATES_JSON = (SEEDS_DIR / "test_products.json").read_text(encoding="ut
 
 
 class RunInput(BaseModel):
-    category: str = "美妆护肤"
+    category: str = "美妆全类"
+    category_l1: str = ""
+    category_l2: list[str] | str = Field(default_factory=list)
+    category_l3_list: list[str] = Field(default_factory=list)
+    sub_keywords: list[str] = Field(default_factory=list)
+    category_confidence: float | None = None
     selection_criteria: str = "近期榜单热销，按销量与佣金优先"
     brand: str = ""
     product_name: str = ""

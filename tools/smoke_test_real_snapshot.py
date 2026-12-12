@@ -153,11 +153,7 @@ def main() -> int:
     check("看板含三版与违规词审查", "一品三版脚本" in board and "违规词多位置审查" in board)
     check("终稿无虚构到手价数字", "到手价：129元" not in result.get("final_deliverable", ""))
 
-    out_dir = ROOT / "outputs"
-    out_dir.mkdir(exist_ok=True)
-    board_path = out_dir / "美妆带货全案执行看板_真实快照样例.html"
-    board_path.write_text(board, encoding="utf-8")
-    print(f"样例看板已保存：{board_path}")
+    # The rendered HTML is asserted in memory; do not write workspace artifacts.
 
     print(f"\n通过 {passed} 项，失败 {failed} 项（临时库：{TMP}）")
     return 1 if failed else 0

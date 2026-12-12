@@ -241,14 +241,12 @@ inp_vague = RunInput(category="美妆护肤", target_categories="美妆护肤, �
                      filter_price_range="", price_is_default="")
 rv = cm.resolve_candidates("chanmama", inp_vague, conn, rank="", period="",
                            client=make_client())
-check("模糊需求护肤+彩妆各查一次", len(CALLS["product"]) == 2,
-      str(len(CALLS["product"])))
-check("模糊需求两类别默认都是视频销售额倒序",
+check("模糊需求只查一次美妆一级", [q.get("multi_category_id") for q in CALLS["product"]] == ["8"],
+      str(CALLS["product"]))
+check("模糊需求默认视频销售额倒序",
       all(x.get("sort") == "duration_aweme_amount" for x in CALLS["product"]),
       str([x.get("sort") for x in CALLS["product"]]))
-prices = sorted(str(x.get("price")) for x in CALLS["product"])
-check("模糊需求价格按类目分档", prices == ["39-199", "59-299"], str(prices))
-check("模糊需求说明写明两类合并", "未指定类目" in rv.note, rv.note[:100])
+check("全类未明确价格不套护肤或彩妆档", "price" not in CALLS["product"][0], str(CALLS["product"]))
 check("模糊需求候选含护肤与彩妆",
       any("口红" in p.title for p in rv.products)
       and any("面霜" in p.title for p in rv.products),
@@ -261,7 +259,7 @@ inp_line = RunInput(category="彩妆香氛", target_categories="彩妆香氛",
                     filter_price_range="", price_is_default="")
 rl = cm.resolve_candidates("chanmama", inp_line, conn, rank="", period="",
                            client=make_client())
-check("细分未命中时回退大类检索", any(x.get("multi_category_id") == "cat_makeup"
+check("细分未命中时回退已核实彩妆分支", any(x.get("multi_category_id") == "20574"
                                      for x in CALLS["product"]), str(CALLS["product"]))
 check("回退后仍按标题过滤掉面霜",
       bool(rl.products) and all("面霜" not in p.title and "精华" not in p.title

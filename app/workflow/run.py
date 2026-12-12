@@ -394,18 +394,28 @@ def _credit_summary(conn: sqlite3.Connection, run_id: int) -> dict:
 def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache, replay_no_spend):
     from app.chanmama import client as cm
     from app.workflow import selection_plan as plan_select
+    from app.chanmama import taxonomy
     from app.workflow.inputs import resolve_selection_conditions
 
-    if pull is not None:
-        candidates = parse_product_candidates(json.dumps(pull["products"], ensure_ascii=False), inp.reference_brand)
-        source = cm.ChanmamaResult(
-            products=candidates, source="chanmama_resume", from_cache=True, fetched_at=time.time(),
-            note=(f"断点续跑：复用第 {resume_from} 轮已取数快照（{pull['created_at']}），"
-                  "从大模型步骤继续；本轮未调用蝉妈妈、0 积分"),
-        )
-    else:
-        source = cm.resolve_candidates(mode, inp, conn, rank=rank_ctx["product_rank"],
-                                       period=rank_ctx["period"], reuse_cache=reuse_cache)
+    try:
+        if pull is not None:
+            candidates = parse_product_candidates(json.dumps(pull["products"], ensure_ascii=False), inp.reference_brand)
+            source = cm.ChanmamaResult(
+                products=candidates, source="chanmama_resume", from_cache=True, fetched_at=time.time(),
+                note=(f"断点续跑：复用第 {resume_from} 轮已取数快照（{pull['created_at']}），"
+                      "从大模型步骤继续；本轮未调用蝉妈妈、0 积分"),
+            )
+        else:
+            source = cm.resolve_candidates(mode, inp, conn, rank=rank_ctx["product_rank"],
+                                           period=rank_ctx["period"], reuse_cache=reuse_cache)
+    except cm.CandidateFilterError as exc:
+        dist = exc.detail.get("rejected") or exc.detail.get("rejection_distribution") or {}
+        raise qualification.NoQualifiedProduct(str(exc), detail={
+            "rejection_distribution": dist, "manual_compliance_review": [],
+            "suggestions": ["按淘汰明细核对佣金率、销售额、视频出单或细分词；不放宽合规要求。"],
+        }) from exc
+    except cm.LocalPoolEmptyError as exc:
+        raise qualification.NoQualifiedProduct(str(exc), detail=plan_select.select_plan([]).as_dict()) from exc
 
     def combined_pool(result):
         products = list(result.products)
@@ -418,10 +428,7 @@ def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache
         return products
 
     pool = combined_pool(source)
-    if not pool and inp.selection_mode != confirmation.TWO_STAGE:
-        raise CandidateError("没有可用候选商品")
-    if not pool and (mode != "chanmama" or pull is not None or reuse_cache):
-        raise qualification.NoQualifiedProduct("没有可用候选商品，请调整筛选条件")
+    category_scope = taxonomy.selection_for(inp) if get_profile().name == "beauty" else None
 
     def numeric_setting(key, default):
         try:
@@ -453,7 +460,8 @@ def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache
             products, gates,
             values["min_sales"] if values["min_sales"] is not None else defaults["min_sales"],
             values["min_commission"] if values["min_commission"] is not None else defaults["min_commission"],
-            stage, prefix=prefix, price_range=values["price_range"], category=values["category"], efficacy=values["efficacy"],
+            stage, prefix=prefix, price_range=values["price_range"], category=values["category"],
+            efficacy=values["efficacy"], category_scope=category_scope,
         )
         return outcome, gates
 
@@ -469,7 +477,7 @@ def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache
                 source.source, source.from_cache = plan_c.source, plan_c.from_cache
                 source.note += "｜" + plan_c.note
     if decision.exhausted:
-        raise qualification.NoQualifiedProduct(decision.notice + " " + decision.suggestion)
+        raise qualification.NoQualifiedProduct(decision.notice + " " + decision.suggestion, detail=decision.as_dict())
     return source, decision, pool, gates, conditions, stage
 
 
@@ -559,7 +567,7 @@ async def execute_run(
         if not confirmed and getattr(inp, "query_scope", "selection") == "trend":
             rank_ctx["product_rank"] = "sales"
             rank_ctx["notice"] += "｜大盘趋势速览：商品销量榜口径，不强行包装拍摄主推。"
-        if not confirmed and mode == "chanmama" and rank_ctx.get("product_rank") == "video":
+        if not confirmed and not replay_no_spend and mode == "chanmama" and rank_ctx.get("product_rank") == "video":
             from app.chanmama.permissions import OFFICIAL_VIDEO_PRODUCT_RANK, capabilities
             if OFFICIAL_VIDEO_PRODUCT_RANK in capabilities(conn):
                 rank_ctx["notice"] += "｜当前 Key 已开通官方视频商品榜，按官方周期接口取数。"
@@ -1187,8 +1195,8 @@ async def execute_run(
         return {**result, "status": "success", "run_id": run_id}
     except Exception as exc:
         if isinstance(exc, qualification.NoQualifiedProduct):
-            no_result = {"status": "no_qualified_product", "error": str(exc),
-                         "suggestions": ["放宽价格带或类目", "人工确认后调整销售额/佣金门槛"]}
+            no_result = {"rejection_distribution": {}, "manual_compliance_review": [], "suggestions": [],
+                         **exc.detail, "status": "no_qualified_product", "error": str(exc)}
             _update_run(conn, run_id, status="no_qualified_product", error=str(exc),
                         result_json=json.dumps(no_result, ensure_ascii=False))
             return {**no_result, "run_id": run_id, "total_tokens": total_tokens}

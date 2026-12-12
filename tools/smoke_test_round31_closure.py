@@ -171,8 +171,9 @@ floor_pool = [mk("九点五", 9.5), mk("低销", 15, "8000~9000"),
 floor_decision = selection_plan.select_plan(floor_pool, gates, min_sales=25000, min_commission=15)
 check("低佣/低销/无视频在 B/C 中仍被淘汰",
       floor_decision.exhausted and not floor_decision.products
-      and "宁缺毋滥" in floor_decision.notice
-      and "放宽价格带" in floor_decision.suggestion,
+      and floor_decision.as_dict()["rejection_distribution"] == {
+          "commission_below_minimum": 1, "sales_below_minimum": 1, "video_no_orders": 1}
+      and len(floor_decision.as_dict()["suggestions"]) == 3,
       str(floor_decision.as_dict()))
 
 # ---------------------------------------------------------------- ④ Plan C
@@ -210,7 +211,7 @@ check("Plan C 重拉后按 A→B 重筛",
       c_decision.notice)
 exhausted_c = selection_plan.select_plan([], prefix="C")
 check("Plan C 触底给明确放宽建议",
-      exhausted_c.exhausted and "放宽价格带" in exhausted_c.suggestion)
+      exhausted_c.exhausted and "无可用快照" in exhausted_c.suggestion)
 
 # Plan C 真实客户端参数：佣金查参降到 10-，排序仍为 duration_aweme_amount。
 c_params = {"precise": "", "category": "美妆护肤", "price_range": "39-159元",

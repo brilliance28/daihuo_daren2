@@ -347,7 +347,7 @@ sel = Selection(
     data_source=sel_d["data_source"],
 )
 board = render_board(res, sel)["dashboard_html"]
-open(os.path.join(ROOT, "data", "board_smoke.html"), "w", encoding="utf-8").write(board)
+# The rendered HTML is asserted in memory; do not write workspace artifacts.
 
 plain = re.sub(r"<style.*?</style>|<script.*?</script>", "", board, flags=re.S)
 plain = re.sub(r"<[^>]+>", "", plain)

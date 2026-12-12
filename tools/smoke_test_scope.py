@@ -67,7 +67,7 @@ def main() -> int:
     # ---------- 类目明确性：规则提取 ----------
     p = extract_by_rules("最近什么好卖")
     check("模糊需求不指定类目", p["category_explicit"] == "", p["category_explicit"])
-    check("模糊需求仍默认美妆类", p["category"] == "美妆护肤", p["category"])
+    check("模糊需求仍默认美妆类", p["category"] == "美妆全类", p["category"])
 
     p = extract_by_rules("最近彩妆什么好卖")
     check("说彩妆=指定类目", p["category_explicit"] == "1", p["category_explicit"])
@@ -88,17 +88,12 @@ def main() -> int:
     check("面膜归护肤且指定", p["category"] == "美妆护肤" and p["category_explicit"] == "1",
           f'{p["category"]}/{p["category_explicit"]}')
 
-    # ---------- 双类目合并 ----------
+    # ---------- 一级全类单池 ----------
     f = FakeClient()
-    r = resolve_candidates("chanmama", inp(""), client=f)
-    check("未指定→两类都调", f.calls == ["美妆护肤", "彩妆香氛"], str(f.calls))
-    check("合并有上限（16 条）", len(r.products) == 16, str(len(r.products)))
-    check("交替合并保证两类露出",
-          [x.title.split("-")[0] for x in r.products[:4]] ==
-          ["美妆护肤", "彩妆香氛", "美妆护肤", "彩妆香氛"],
-          str([x.title for x in r.products[:4]]))
-    check("合并 note 说明类目范围", "未指定类目" in r.note and "彩妆" in r.note, r.note[:60])
-    check("合并去重无重复 promotion_id",
+    r = resolve_candidates("chanmama", inp("", "美妆全类"), client=f)
+    check("未指定→只查一次一级全类", f.calls == ["美妆全类"], str(f.calls))
+    check("保留一级商品池候选", len(r.products) == 12, str(len(r.products)))
+    check("候选无重复 promotion_id",
           len({x.promotion_id for x in r.products}) == len(r.products))
 
     f = FakeClient()
@@ -106,16 +101,10 @@ def main() -> int:
     check("指定彩妆→只调一次", f.calls == ["彩妆香氛"], str(f.calls))
     check("指定类目不合并", len(r.products) == 12, str(len(r.products)))
 
-    # 单类目失败：另一类照常返回
-    f = FakeClient(fail={"彩妆香氛"})
-    r = resolve_candidates("chanmama", inp(""), client=f)
-    check("单类目失败仍返回另一类", len(r.products) == 12 and r.products[0].title.startswith("美妆护肤"),
-          str(len(r.products)))
-
-    # 全部失败：抛原始异常类型（上层据此区分“没配 Key”）
-    f = FakeClient(fail={"美妆护肤", "彩妆香氛"})
+    # 一级取数失败：保留原始异常类型。
+    f = FakeClient(fail={"美妆全类"})
     try:
-        resolve_candidates("chanmama", inp(""), client=f)
+        resolve_candidates("chanmama", inp("", "美妆全类"), client=f)
         check("全失败抛原始异常", False, "未抛错")
     except cm.NotConfiguredError:
         check("全失败抛原始异常", True)

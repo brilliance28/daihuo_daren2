@@ -14,7 +14,11 @@ Plan C：B 也归零才扩大类重拉一页（由客户端执行，最多 +1 �
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass, field
+
+from app.chanmama import taxonomy
+from app.industry_profiles import get_profile
 
 from app.workflow import qualification, rules
 from app.workflow.products import Product
@@ -71,6 +75,8 @@ def hard_floor_ok(product: Product, gate: dict | None = None) -> bool:
         and lower is not None and lower >= HARD_MIN_SALES
         and has_video_orders(product)
         and gate.get("compliance", {}).get("status") != "❌"
+        and (get_profile().name != "beauty" or not (
+            taxonomy.product_taxonomy(product)[2] or taxonomy.strict_categories(product)))
     )
 
 
@@ -127,6 +133,29 @@ def _closest_b2(rows: list[tuple[Product, float]], target: float) -> list[Produc
     ]
 
 
+_SUGGESTIONS = {
+    "category_mismatch": "减少细分词限制，或扩大到上一级类目再筛选。",
+    "commission_missing": "人工核对公开佣金率；不能以佣金金额或明确标记的活动高佣代替。",
+    "commission_below_minimum": "人工确认后下调需求佣金门槛，但不得跌破 10% 硬底线。",
+    "sales_missing": "补充可核实的同周期销售额记录，不用断档数据推算。",
+    "sales_below_minimum": "确认后降低需求销售额，仍须保持周销售额 1 万元硬底线。",
+    "video_no_orders": "换看有短视频出单记录的商品。",
+    "price_out_of_range": "调整目标到手价区间，未返回到手价的商品仍需在详情页核对。",
+    "efficacy_mismatch": "减少非必要功效条件。",
+    "compliance_blocked": "剔除禁入商品，不放宽合规条件。",
+    "compliance_manual_review": "先人工核验资质及备案；核验前不推广。",
+}
+
+
+def _diagnostics(details, manual_review, pool_size):
+    counts = Counter(code for row in details for code in row["codes"])
+    suggestions = [text for code, text in _SUGGESTIONS.items() if counts[code]]
+    if not pool_size:
+        suggestions.append("本地商品池无可用快照；可使用测试样例，或人工确认后另行取数。")
+    return {"rejection_distribution": dict(counts), "suggestions": suggestions,
+            "manual_compliance_review": manual_review}
+
+
 def select_plan(
     pool: list[Product],
     gates: dict[str, dict] | None = None,
@@ -137,92 +166,62 @@ def select_plan(
     price_range: dict | None = None,
     category: str | None = None,
     efficacy: str | None = None,
+    category_scope: taxonomy.BeautySelection | None = None,
 ) -> PlanDecision:
-    """在同一批候选上依次跑 A → B1 → B2，返回首个非空决策。"""
+    """筛选类别、价格与合规一次；仅可按现有 A/B 规则放宽销售额或佣金。"""
+    pool = pool or []
     gates = gates or {}
-    rejected: list[dict] = []
-    usable: list[Product] = []
-    for p in pool or []:
+    selected = {"A": [], "B1": [], "B2": []}
+    rejected, manual_review = [], []
+    beauty = get_profile().name == "beauty"
+    for p in pool:
         gate = gates.get(p.full_name) or rules.four_gates(p)
-        if gate.get("compliance", {}).get("status") == "❌":
-            rejected.append(_reject(p, "合规❌：不得占推荐位"))
-        elif not has_video_orders(p):
-            rejected.append(_reject(p, "视频无出单（周视频销售额为 0）"))
-        else:
-            usable.append(p)
-
-    # Plan A：佣金与销售额都严卡需求门槛。
-    a_rows, a_rejected = qualification.partition(usable, gates, min_sales, min_commission, price_range=price_range, category=category, efficacy=efficacy)
-    a_rows = qualification.sort_for_stage(a_rows, stage)
-    if a_rows:
-        return PlanDecision(
-            plan="A" if not prefix else "C_A",
-            notice=(
-                f"Plan A 精准严选命中：{min_commission:g}% 佣金、"
-                f"{min_sales:g} 元周销售额与视频出单全部达标。"
-            ),
-            products=[row[0] for row in a_rows],
-            rejected=rejected + [{"title": p.full_name, "reason": "；".join(why)} for p, _, why in a_rejected],
-            min_sales=min_sales, min_commission=min_commission, pool_size=len(pool or []),
-            hard_floor={"commission": HARD_MIN_COMMISSION, "sales": HARD_MIN_SALES, "video_orders": ">0"},
-        )
-    rejected += [{"title": p.full_name, "reason": "；".join(why)} for p, _, why in a_rejected]
-
-    # Plan B1：0 积分复用首轮池，销售额放宽到 1 万，佣金仍严卡需求。
-    b1_rows, b1_rejected = qualification.partition(usable, gates, HARD_MIN_SALES, min_commission, price_range=price_range, category=category, efficacy=efficacy)
-    b1_rows = qualification.sort_for_stage(b1_rows, stage)
-    if b1_rows:
-        return PlanDecision(
-            plan="B1" if not prefix else "C_B1",
-            notice=(
-                f"未找到完全满足 {min_commission:g}% 佣金且 {min_sales:g} 元周销售额的商品，"
-                f"已启动 Plan B1（不重新取数、0 积分）：佣金仍严卡 ≥{min_commission:g}%，"
-                f"仅将周销售额放宽至 ≥{HARD_MIN_SALES:g} 元。"
-            ),
-            products=[row[0] for row in b1_rows],
-            rejected=rejected + [{"title": p.full_name, "reason": "；".join(why)} for p, _, why in b1_rejected],
-            min_sales=HARD_MIN_SALES, min_commission=min_commission, pool_size=len(pool or []),
-            hard_floor={"commission": HARD_MIN_COMMISSION, "sales": HARD_MIN_SALES, "video_orders": ">0"},
-        )
-    rejected += [{"title": p.full_name, "reason": "；".join(why)} for p, _, why in b1_rejected]
-
-    # Plan B2：硬底线内选低于需求佣金、但最接近需求值的前 3。
-    b2_rows: list[tuple[Product, float]] = []
-    for p in usable:
-        gate = gates.get(p.full_name) or rules.four_gates(p)
-        rate = commission_rate(p)
-        if rate is None or rate < HARD_MIN_COMMISSION or rate >= min_commission:
+        why = qualification.rejection_details(p, min_sales, min_commission, gate,
+                                               price_range, category, efficacy, category_scope)
+        if not has_video_orders(p):
+            why["video_no_orders"] = "视频无出单（周视频销售额为 0）"
+        strict = taxonomy.strict_categories(p) if beauty else []
+        if strict and not taxonomy.product_taxonomy(p)[2] and "category_mismatch" not in why:
+            why.setdefault("compliance_manual_review", qualification.COMPLIANCE_STRICT_NOTICE)
+            manual_review.append({"title": p.full_name, "product_id": p.product_id or p.promotion_id,
+                                  "categories": strict, "compliance_strict": True,
+                                  "notice": qualification.COMPLIANCE_STRICT_NOTICE})
+        if not why:
+            selected["A"].append((p, gate, []))
             continue
-        reasons = qualification.rejection_reasons(p, HARD_MIN_SALES, HARD_MIN_COMMISSION, gate, price_range=price_range, category=category, efficacy=efficacy)
-        if not reasons:
-            b2_rows.append((p, rate))
-    closest = _closest_b2(b2_rows, min_commission)
-    if closest:
-        best = commission_rate(closest[0])
-        return PlanDecision(
-            plan="B2" if not prefix else "C_B2",
-            notice=(
-                f"未找到完全满足 {min_commission:g}% 佣金的商品，"
-                f"已启动 Plan B2（不重新取数、0 积分）："
-                f"在佣金 ≥{HARD_MIN_COMMISSION:g}%、周销售额 ≥{HARD_MIN_SALES:g} 元、视频有出单的硬底线内，"
-                f"匹配最接近需求的 {best:g}% 高佣款（按佣金接近度 + 视频销售额排序，最多 3 款）。"
-            ),
-            products=closest,
-            rejected=rejected,
-            min_sales=HARD_MIN_SALES, min_commission=HARD_MIN_COMMISSION,
-            pool_size=len(pool or []),
-            hard_floor={"commission": HARD_MIN_COMMISSION, "sales": HARD_MIN_SALES, "video_orders": ">0"},
-            extra={"requested_commission": min_commission, "closest_commission": best},
-        )
-    return PlanDecision(
-        plan="EXHAUSTED",
-        notice=(
-            f"Plan A/B 均无达标商品：已守住佣金 ≥{HARD_MIN_COMMISSION:g}%、"
-            f"周销售额 ≥{HARD_MIN_SALES:g} 元、视频有出单的硬底线，"
-            "宁缺毋滥，不推荐滞销/低佣品。"
-        ),
-        rejected=rejected, min_sales=HARD_MIN_SALES, min_commission=HARD_MIN_COMMISSION,
-        pool_size=len(pool or []), exhausted=True,
-        hard_floor={"commission": HARD_MIN_COMMISSION, "sales": HARD_MIN_SALES, "video_orders": ">0"},
-        suggestion="建议放宽价格带或类目后重新取数；也可由人工确认后调整销售额/佣金门槛。",
-    )
+        rejected.append({"title": p.full_name, "reason": "；".join(why.values()), "codes": list(why)})
+        if not why.keys() <= {"sales_below_minimum", "commission_below_minimum"}:
+            continue
+        lower, rate = sales_lower(p), commission_rate(p)
+        if lower is None or rate is None or lower < HARD_MIN_SALES or rate < HARD_MIN_COMMISSION:
+            continue
+        if rate >= min_commission:
+            selected["B1"].append((p, gate, []))
+        else:
+            selected["B2"].append((p, rate))
+
+    hard_floor = {"commission": HARD_MIN_COMMISSION, "sales": HARD_MIN_SALES, "video_orders": ">0"}
+    shared = dict(rejected=rejected, pool_size=len(pool), hard_floor=hard_floor,
+                  extra=_diagnostics(rejected, manual_review, len(pool)))
+    for plan in ("A", "B1", "B2"):
+        rows = selected[plan]
+        if not rows:
+            continue
+        if plan == "B2":
+            products = _closest_b2(rows, min_commission)
+            best = commission_rate(products[0])
+            shared["extra"].update(requested_commission=min_commission, closest_commission=best)
+            notice = (f"未找到完全满足 {min_commission:g}% 佣金的商品，已启动 Plan B2（同池、0 积分）："
+                      f"保持 {HARD_MIN_COMMISSION:g}% 硬底线，最接近需求为 {best:g}%。")
+        else:
+            products = [row[0] for row in qualification.sort_for_stage(rows, stage)]
+            notice = (f"Plan A 精准严选命中：{min_commission:g}% 佣金、{min_sales:g} 元周销售额达标。"
+                      if plan == "A" else f"已启动 Plan B1（同池、0 积分）：佣金仍 ≥{min_commission:g}%，"
+                      f"周销售额放宽至 ≥{HARD_MIN_SALES:g} 元。")
+        return PlanDecision(plan=f"{prefix}_{plan}" if prefix else plan, notice=notice, products=products,
+                            min_sales=min_sales if plan == "A" else HARD_MIN_SALES,
+                            min_commission=HARD_MIN_COMMISSION if plan == "B2" else min_commission, **shared)
+    return PlanDecision(plan="EXHAUSTED", exhausted=True,
+                        notice="Plan A/B 均无达标商品：未放宽合规和销售额、佣金硬底线。",
+                        min_sales=HARD_MIN_SALES, min_commission=HARD_MIN_COMMISSION,
+                        suggestion=" ".join(shared["extra"]["suggestions"]), **shared)

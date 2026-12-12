@@ -85,7 +85,7 @@ check("15.0佣金格式化为15-且价格整数去.0",
 check("自定义搜索类型与历史成功快照一致",
       isinstance(calls[-1][1]["day_type"], int) and calls[-1][1]["day_type"] == 7
       and isinstance(calls[-1][1]["multi_category_id"], str)
-      and calls[-1][1]["multi_category_id"] == "cat3"
+      and calls[-1][1]["multi_category_id"] == "176"
       and calls[-1][1]["sort"] == "duration_aweme_amount"
       and "most_volume" not in calls[-1][1]
       and isinstance(calls[-1][1]["page"], int),
@@ -445,8 +445,8 @@ conn.execute("INSERT INTO settings(key,value) VALUES(?,'{\"id\":\"30655\",\"at\"
 conn.commit()
 mask_client = cm.ChanmamaClient(conn)
 mask_client._post = lambda *a, **k: (_ for _ in ()).throw(AssertionError("面膜不应请求无层级类目接口"))
-check("面膜毒缓存30655被拦截", mask_client._precise_category_id(conn, {}, "面膜", 1) == "8")
-check("贴片面膜跳过无层级类目接口", mask_client._precise_category_id(conn, {}, "贴片面膜", 1) == "8")
+check("面膜毒缓存30655被拦截", mask_client._precise_category_id(conn, {}, "面膜", 1) == "176")
+check("贴片面膜跳过无层级类目接口", mask_client._precise_category_id(conn, {}, "贴片面膜", 1) == "176")
 check("贴片面膜精准子类目白名单27321", tx.SAFE_SUB_CATEGORY_IDS.get("贴片面膜") == "27321")
 mask_queries = []
 def mask_post(cfg, api, query, timeout, connection=None):
@@ -545,7 +545,7 @@ def black_post(cfg, api, query, timeout, connection=None):
     black_calls.append(query)
     return {"code": 0, "data": {"data": [{"category_id": "30655", "category_name": "面膜"}]}}
 black_client._post = black_post
-check("普通细分命中黑名单回退安全彩妆ID", black_client._precise_category_id(conn, {}, "口红", 1) == "8")
+check("普通细分命中黑名单回退安全彩妆ID", black_client._precise_category_id(conn, {}, "口红", 1) == "20574")
 
 check("103与103.18为同一余额不翻倍", cm.credit_total_from_response(
     {"data": {"remaining_ai_score": 103, "remaining_ai_score_decimal": "103.18"}}) == 103.18)

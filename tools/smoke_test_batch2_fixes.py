@@ -58,7 +58,7 @@ check("临时库与种子词表一致", rows == seed_words, sorted(rows ^ seed_w
 # ---------- 2 收窄正则行为（真实词库路径） ----------
 tmp = Path(tempfile.mkdtemp(prefix="wb-b2-"))
 db = sqlite3.connect(tmp / "t.db")
-db.execute("CREATE TABLE banned_words (word TEXT, category TEXT, replacement TEXT DEFAULT '', is_active INTEGER DEFAULT 1)")
+db.execute("CREATE TABLE banned_words (id INTEGER PRIMARY KEY, word TEXT, category TEXT, replacement TEXT DEFAULT '', is_active INTEGER DEFAULT 1)")
 for e in seed:
     db.execute("INSERT INTO banned_words (word, category, replacement) VALUES (?,?,?)",
                (e["word"], e["category"], e["replacement"]))

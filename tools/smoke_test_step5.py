@@ -134,7 +134,12 @@ def main() -> int:
         z.extractall(tmp)
     pkg = tmp / "美妆带货智能体工作台"
     code = (
-        "import sys; sys.path.insert(0, sys.argv[1]); "
+        "import sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); "
+        "exec('def offline(event, args):\\n"
+        " if event in (\"socket.connect\", \"socket.getaddrinfo\", \"socket.sendto\"):\\n"
+        "  host = args[1][0] if event != \"socket.getaddrinfo\" and isinstance(args[1], tuple) else args[0]\\n"
+        "  if host not in (\"127.0.0.1\", \"::1\", \"localhost\", None): raise RuntimeError(\"OFFLINE NETWORK BLOCK\")'); "
+        "sys.addaudithook(offline); "
         "from fastapi.testclient import TestClient; from app.main import app; "
         "client=TestClient(app); health=client.get('/health'); index=client.get('/'); "
         "assert health.status_code == index.status_code == 200; "

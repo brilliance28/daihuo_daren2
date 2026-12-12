@@ -227,7 +227,7 @@ conn.execute(
 )
 conn.commit()
 parsed = asyncio.run(parse_request("查看一周美妆榜单", chat_fn=_fake_chat))
-check("提取结果类目已归一化", parsed["params"]["target_categories"] == "美妆护肤",
+check("美妆榜单提取为一级全类", parsed["params"]["target_categories"] == "美妆全类",
       str(parsed["params"]))
 check("提取仍走模型路径", parsed["source"] == "llm", parsed["note"])
 
