@@ -110,12 +110,20 @@ try:
     check("视频来源标记回放", vr.source == "chanmama_replay", vr.source)
     check("视频说明含不计积分", "不计积分" in (vr.note or ""), (vr.note or "")[:80])
 
-    # 5) 视频无缓存：退回样例并如实写进 note
-    conn5 = make_db([])
-    vr2 = vd.resolve_video_benchmarks("replay", conn=conn5, keyword="彩妆香氛",
+    # 5) 视频精确键未命中：复用历史真实视频；库内无真实记录才退回样例
+    conn5 = make_db([("vmethod_old", [{"title": "历史真实视频", "url": "https://v.douyin.com/real"}], now - 90000)])
+    vr2 = vd.resolve_video_benchmarks("replay", conn=conn5, keyword="未命中关键词",
                                      rank="commerce", period="week")
-    check("视频无缓存退回样例", vr2.source != "chanmama_replay", vr2.source)
-    check("退回样例时说明原因", "没有匹配的视频缓存" in (vr2.note or ""), (vr2.note or "")[:80])
+    check("视频未命中复用历史真实缓存", vr2.source == "chanmama_replay" and len(vr2.videos) == 1)
+    check("历史缓存保留抖音链接", vr2.videos[0].get("url") == "https://v.douyin.com/real")
+    check("历史复用说明透明", "未命中精确视频缓存" in vr2.note and "0 积分" in vr2.note)
+    from app.chanmama.client import read_product_pool
+    check("视频商品缓存严格隔离", read_product_pool(conn5)["payload"] == [])
+    conn6 = make_db([])
+    vr3 = vd.resolve_video_benchmarks("replay", conn=conn6, keyword="无缓存",
+                                     rank="commerce", period="week")
+    check("视频库无缓存退回样例", vr3.source == "sample", vr3.source)
+    check("退回样例时说明原因", "没有真实视频缓存" in (vr3.note or ""), vr3.note)
 finally:
     cm.httpx.get, cm.httpx.post = _orig_get, _orig_post
 

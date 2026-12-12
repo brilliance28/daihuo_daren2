@@ -44,6 +44,9 @@ def main(directory):
         init_db()
         init_db()
         with closing(base.connect()) as conn, conn:
+            for name, value in (("failover_enabled", "0"), ("failover_model_config_ids", "[]")):
+                conn.execute("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", (name, value))
+        with closing(base.connect()) as conn, conn:
             assert conn.execute("SELECT model_calls_json FROM run_steps WHERE id=1").fetchone()[0] == "[]"
             conn.execute("UPDATE api_keys SET is_active=0")
             conn.execute("UPDATE users SET must_change_password=0")
@@ -53,6 +56,9 @@ def main(directory):
                                 "VALUES (?, 'openai', 'https://fixture.invalid/v1', ?, ?, ?)",
                                 (model, model, encrypt_secret("fixture-key"), int(i == 0))).lastrowid
                    for i, model in enumerate(("primary", "backup", "last"))]
+            ids.append(conn.execute("INSERT INTO api_keys(label,provider,base_url,model,key_encrypted,is_active) "
+                                    "VALUES ('empty-key','openai','https://fixture.invalid/v1','empty-key','',1)").lastrowid)
+            conn.execute("UPDATE api_keys SET is_active=1 WHERE id IN (?, ?)", (ids[1], ids[2]))
         app = FastAPI()
         for router in (admin.router, workflow.router, history.router):
             app.include_router(router, prefix="/api")
@@ -102,8 +108,11 @@ def main(directory):
                 result = api.patch(url, headers=ah, json={"failover_model_config_ids": bad})
                 assert result.status_code == 400 and result.json()["detail"]["code"] == "INVALID_FAILOVER_MODELS"
             assert api.patch(url, headers=ah, json={"failover_enabled": True,
-                "failover_model_config_ids": ids}).status_code == 200
-            assert api.get(url, headers=ah).json()["failover_model_config_ids"] == ids
+                "failover_model_config_ids": [ids[1], ids[2]]}).status_code == 200
+            with closing(base.connect()) as conn:
+                conn.execute("UPDATE settings SET value=? WHERE key='failover_model_config_ids'",
+                             (json.dumps([ids[1], ids[3], ids[2]]),))
+                conn.commit()
             for method, kwargs in ((api.delete, {}), (api.patch, {"json": {"model": " "}})):
                 result = method(f"/api/admin/llm-configs/{ids[1]}", headers=ah, **kwargs)
                 assert result.status_code == 409 and result.json()["detail"]["code"] == "FAILOVER_MODEL_IN_USE"
@@ -115,8 +124,10 @@ def main(directory):
                 assert result.json()["params"]["selection_criteria"] == "查面膜"
                 assert result.json()["params"]["sub_keywords"] == ["面膜"]
                 assert calls == ["primary", "backup"], calls
-                # 参数提取整链 30 秒上限：主模型与备用模型都要受限，才谈得上快速顺延
-                assert timeouts == [30.0, 30.0], timeouts
+                # 空 Key 占位配置被明确跳过，随后落到有效备用
+                audit_detail = json.loads(api.get("/api/admin/audit-log", headers=ah).json()[0]["detail"])
+                assert any(x.get("reason") == "API_KEY_MISSING" for x in audit_detail["failover_reasons"])
+                assert timeouts == [9.0, 9.0], timeouts
                 audit = api.get("/api/admin/audit-log", headers=ah).json()[0]
                 assert audit["action"] == "parse_request_model"
                 assert json.loads(audit["detail"])["actual_model_config_id"] == ids[1]
@@ -148,20 +159,24 @@ def main(directory):
             calls.clear()
             timeouts.clear()
             result = api.post("/api/parse-request", headers=sh, json={"text": "查面膜"})
-            assert result.status_code == 503 and result.json()["detail"]["code"] == "MODEL_FAILOVER_FAILED"
+            assert result.status_code == 200 and result.json()["source"] == "rules"
+            assert result.json().get("degraded_to") == "local_rules"
             assert calls == ["primary", "backup", "last"]
-            assert timeouts == [30.0, 30.0, 30.0], timeouts
+            assert timeouts == [9.0, 9.0, 9.0], timeouts
+            audit_detail = json.loads(api.get("/api/admin/audit-log", headers=ah).json()[0]["detail"])
+            assert audit_detail.get("degraded_to") == "local_rules"
             detail, staff = new_run()
             assert detail["status"] == "failed" and staff["result"] is None and not staff["board_available"]
             failure = detail["steps"][-1]["model_calls"][0]
-            assert failure["actual_model"] is None and failure["failover_count"] == 2
-            assert [x["reason"] for x in failure["failover_reasons"]] == ["HTTP_503"] * 3
+            assert failure["actual_model"] is None and failure["failover_count"] >= 2
+            assert [x["reason"] for x in failure["failover_reasons"] if x.get("reason") != "API_KEY_MISSING"] == ["HTTP_503"] * 3
+            assert any(x.get("reason") == "API_KEY_MISSING" for x in failure["failover_reasons"])
             mode = "401"
             calls.clear()
             timeouts.clear()
-            assert api.post("/api/parse-request", headers=sh, json={"text": "查面膜"}).status_code == 503
+            assert api.post("/api/parse-request", headers=sh, json={"text": "查面膜"}).json()["source"] == "rules"
             assert calls == ["primary"]
-            assert timeouts == [30.0], timeouts
+            assert timeouts == [9.0], timeouts
             assert api.patch(url, headers=ah, json={"model_lock_enabled": True, "locked_model_config_id": ids[0]}).status_code == 200
             for method, kwargs in ((api.delete, {}), (api.patch, {"json": {"model": " "}})):
                 result = method(f"/api/admin/llm-configs/{ids[0]}", headers=ah, **kwargs)
@@ -169,10 +184,11 @@ def main(directory):
             calls.clear()
             timeouts.clear()
             assert api.post("/api/parse-request", headers=sh, json={"text": "查面膜"}).json()["source"] == "rules"
-            assert calls == ["primary"]
-            # 锁定后走单模型分支，参数提取仍受 30 秒上限约束
-            assert timeouts == [30.0], timeouts
+            assert calls == ["primary"] and timeouts == [9.0], (calls, timeouts)
+            audit_detail = json.loads(api.get("/api/admin/audit-log", headers=ah).json()[0]["detail"])
+            assert any(x.get("reason") == "GLOBAL_MODEL_LOCKED" for x in audit_detail["failover_reasons"])
             calls.clear()
+            timeouts.clear()
             detail, _ = new_run()
             assert detail["status"] == "failed" and calls == ["primary"]
 

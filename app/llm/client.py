@@ -109,7 +109,8 @@ def failure_reason(exc):
 
 
 def call_metadata(effective, attempts):
-    count = len(attempts) if effective else max(0, len(attempts) - 1)
+    count = (sum(1 for x in attempts if x.get("reason") != "GLOBAL_MODEL_LOCKED")
+             if effective else max(0, len(attempts) - 1))
     return {"actual_model": effective.model if effective else None,
             "actual_model_config_id": effective.config_id if effective else None,
             "actual_provider": effective.provider if effective else None,
@@ -135,10 +136,16 @@ async def chat_with_failover(configs, messages: list[dict], *, chat_fn=None,
     fn = chat_fn or chat
     if len(configs) == 1:
         cfg = configs[0]
-        if timeout_cap_s is None:
-            return await fn(cfg, messages, **kwargs), cfg, []
-        capped = replace(cfg, timeout_s=_bounded_timeout(cfg, timeout_cap_s))
-        return await fn(capped, messages, **kwargs), cfg, []
+        bounded = replace(cfg, timeout_s=_bounded_timeout(cfg, timeout_cap_s),
+                          max_retries=0 if timeout_cap_s is not None else cfg.max_retries)
+        try:
+            result = await asyncio.wait_for(fn(bounded, messages, **kwargs), timeout=bounded.timeout_s)
+            if not result.text.strip():
+                raise LLMError("模型返回空内容")
+            return result, cfg, []
+        except Exception as exc:
+            reason = failure_reason(exc) or "MODEL_REQUEST_FAILED"
+            raise FailoverError([{"model_config_id": cfg.config_id, "reason": reason}]) from exc
     attempts = []
     for candidate in configs:
         timeout = _bounded_timeout(candidate, timeout_cap_s)

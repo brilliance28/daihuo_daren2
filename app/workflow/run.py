@@ -122,17 +122,34 @@ def get_model_chain(conn):
         primary = get_active_llm_config(conn)
         enabled, ids = get_failover_settings(conn)
         backups = []
-        if enabled and not get_model_lock(conn)[0] and primary.provider != "mock":
+        skip_reasons = []
+        locked, _ = get_model_lock(conn)
+        if enabled and not locked and primary.provider != "mock":
             for config_id in ids:
                 if config_id == primary.config_id:
                     continue
-                row = get_lockable_model(conn, config_id)
-                if row and row["provider"] != "mock":
-                    try:
-                        backups.append(_llm_config_from_row(row))
-                    except llm_client.LLMError:
-                        continue
-        return (primary, *backups)
+                row = conn.execute(
+                    "SELECT * FROM api_keys WHERE id = ? AND provider <> 'chanmama'",
+                    (config_id,),
+                ).fetchone()
+                if not row:
+                    skip_reasons.append({"model_config_id": config_id, "reason": "MODEL_DISABLED_OR_MISSING"})
+                    continue
+                if not row["is_active"]:
+                    skip_reasons.append({"model_config_id": config_id, "reason": "MODEL_DISABLED"})
+                    continue
+                if row["provider"] != "mock" and not row["key_encrypted"]:
+                    skip_reasons.append({"model_config_id": config_id, "reason": "API_KEY_MISSING"})
+                    continue
+                try:
+                    backups.append(_llm_config_from_row(row))
+                except llm_client.LLMError:
+                    skip_reasons.append({"model_config_id": config_id, "reason": "API_KEY_INVALID"})
+        elif enabled and locked:
+            skip_reasons.append({"model_config_id": None, "reason": "GLOBAL_MODEL_LOCKED"})
+        chain = (primary, *backups)
+        chain[0].failover_setup_reasons = skip_reasons
+        return chain
     finally:
         conn.rollback()
 
@@ -525,6 +542,7 @@ async def execute_run(
                 "model_config_id": active_cfg.config_id,
                 "reason": llm_client.failure_reason(exc) or "MODEL_REQUEST_FAILED",
             }]
+            attempts = [*getattr(chain[0], "failover_setup_reasons", ()), *attempts]
             actual_models.append(llm_client.call_metadata(None, attempts))
             raise
         actual_models.append(llm_client.call_metadata(effective, attempts))

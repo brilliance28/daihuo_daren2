@@ -90,7 +90,7 @@ _ORDER_HINTS = ["好卖", "热销", "爆款", "卖得好", "销量高", "什么�
 
 # 参数提取是短响应场景：整条模型链（主模型与全部备用）统一 30 秒单次上限，
 # 故障时快速顺延或失败，不让用户干等；长文本生成步骤不走这个上限。
-EXTRACT_TIMEOUT_CAP_S = 30.0
+EXTRACT_TIMEOUT_CAP_S = 9.0
 
 
 def detect_category(text: str) -> tuple[str, list[str]]:
@@ -269,7 +269,7 @@ async def parse_request(text: str, chat_fn=None, *, user_id=None) -> dict:
         return await _parse_request(text, chain, chat_fn, user_id)
 
 
-def _audit_model_call(user_id, effective, attempts):
+def _audit_model_call(user_id, effective, attempts, degraded_to=None):
     if user_id is None:
         return
     from contextlib import closing
@@ -277,8 +277,11 @@ def _audit_model_call(user_id, effective, attempts):
 
     try:
         with closing(connect()) as conn, conn:
+            detail = llm_client.call_metadata(effective, attempts)
+            if degraded_to:
+                detail["degraded_to"] = degraded_to
             conn.execute("INSERT INTO audit_log (user_id, action, detail) VALUES (?, ?, ?)",
-                         (user_id, "parse_request_model", json.dumps(llm_client.call_metadata(effective, attempts), ensure_ascii=False)))
+                         (user_id, "parse_request_model", json.dumps(detail, ensure_ascii=False)))
     except sqlite3.Error:
         logging.getLogger(__name__).exception("无法写入参数提取模型审计")
 
@@ -301,6 +304,9 @@ async def _parse_request(text, chain, chat_fn, user_id):
         res, effective, attempts = await llm_client.chat_with_failover(
             chain, messages, chat_fn=chat_fn, max_tokens=800,
             timeout_cap_s=EXTRACT_TIMEOUT_CAP_S)
+        if effective is not None:
+            for reason in getattr(chain[0], "failover_setup_reasons", ()):
+                attempts.insert(0, dict(reason))
         raw = res.text.strip()
         if raw.startswith("```"):
             raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S)
@@ -350,18 +356,32 @@ async def _parse_request(text, chain, chat_fn, user_id):
         if filled == 0:
             raise ValueError("提取结果全空")
         _audit_model_call(user_id, effective, attempts)
-        return {"params": merged, "source": "llm",
+        return {"params": merged, "source": "llm", "degraded_to": None,
                 "note": "已用当前模型提取参数，请核对后点“生成内容”。"}
     except llm_client.FailoverError as exc:
-        _audit_model_call(user_id, None, exc.attempts)
-        raise
+        attempts = [*getattr(chain[0], "failover_setup_reasons", ()), *exc.attempts] if chain else exc.attempts
+        rules_meta = llm_client.call_metadata(None, attempts)
+        rules_meta["degraded_to"] = "local_rules"
+        _audit_model_call(user_id, None, attempts, degraded_to="local_rules")
+        reason_types = [item.get("reason", "") for item in exc.attempts]
+        cause = exc.__cause__
+        while cause is not None:
+            reason_types.append(type(cause).__name__)
+            cause = cause.__cause__
+        reason_label = next((name for name in ("TimeoutError", "ReadTimeout", "ConnectError", "TIMEOUT", "CONNECTION_ERROR")
+                             if name in reason_types), "FailoverError")
+        return {"params": rules, "source": "rules", "degraded_to": "local_rules",
+                "note": f"云端模型不可用（{reason_label}），已降级至本地规则提取；请核对结构化参数。"}
     except Exception as exc:  # Keep the class for support, not the provider's error text.
         if len(chain) > 1 and effective is not None:
             failed = [*attempts, {"model_config_id": effective.config_id, "reason": "INVALID_MODEL_RESPONSE"}]
-            _audit_model_call(user_id, None, failed)
-            raise llm_client.FailoverError(failed) from exc
+            _audit_model_call(user_id, None, failed, degraded_to="local_rules")
+            return {"params": rules, "source": "rules", "degraded_to": "local_rules",
+                    "note": f"云端模型返回无效结果（{type(exc).__name__}），已降级至本地规则提取。"}
         if chain:
-            _audit_model_call(user_id, None, [{"model_config_id": chain[0].config_id,
-                "reason": llm_client.failure_reason(exc) or "MODEL_REQUEST_FAILED"}])
-        return {"params": rules, "source": "rules",
+            failed = [{"model_config_id": chain[0].config_id,
+                       "reason": llm_client.failure_reason(exc) or "MODEL_REQUEST_FAILED"}]
+            failed = [*getattr(chain[0], "failover_setup_reasons", ()), *failed]
+            _audit_model_call(user_id, None, failed, degraded_to="local_rules")
+        return {"params": rules, "source": "rules", "degraded_to": "local_rules",
                 "note": f"模型暂不可用（{type(exc).__name__}），已改用本地规则提取，请核对。"}

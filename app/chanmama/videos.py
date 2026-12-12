@@ -624,6 +624,21 @@ def resolve_video_benchmarks(mode: str, products: list | None = None,
         conn = conn or _connect()
         try:
             cached = _read_matching_video_cache(conn, [_cache_key(kw, rank, period)], min_fetched_at)
+            if not cached:
+                rows = conn.execute(
+                    "SELECT payload_json, fetched_at, expires_at FROM chanmama_cache "
+                    "WHERE cache_key LIKE 'vmethod_%' ORDER BY fetched_at DESC, cache_key"
+                ).fetchall()
+                for row in rows:
+                    try:
+                        videos = filter_beauty_videos(json.loads(row["payload_json"]))
+                    except (ValueError, TypeError):
+                        continue
+                    if not videos:
+                        continue
+                    cached = {"payload": videos, "fetched_at": float(row["fetched_at"]),
+                              "expires_at": float(row["expires_at"]), "exact": False}
+                    break
         finally:
             if own:
                 conn.close()
@@ -631,8 +646,14 @@ def resolve_video_benchmarks(mode: str, products: list | None = None,
             if use_reuse:
                 return _no_video_cache()
             res = sample_videos()
-            res.note = "回放模式：本地没有匹配的视频缓存，已退回测试样例。｜" + (res.note or "")
+            res.note = "回放模式：本地没有真实视频缓存，已退回离线测试样例。｜" + (res.note or "")
             return res
+        if not cached.get("exact") and not use_reuse:
+            cached_note = "回放模式：未命中精确视频缓存，已复用本地历史真实视频缓存（仅供参考手法与链接，0 积分）"
+            result = _cached_video_result(cached, use_reuse=False, label=rank_opts["label"])
+            result.note = cached_note
+            result.evidence = format_evidence(result.videos, cached_note, result.stat_window)
+            return result
         return _cached_video_result(cached, use_reuse=use_reuse, label=rank_opts["label"])
     if mode != "chanmama":
         return sample_videos()
