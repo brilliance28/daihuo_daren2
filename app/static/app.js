@@ -1,465 +1,2345 @@
-// 美妆带货智能体工作台 — 前端逻辑（无外部依赖）。
-const $ = (id) => document.getElementById(id);
-const TOKEN_KEY = "wb_token";
-let token = localStorage.getItem(TOKEN_KEY) || "";
-let currentRunId = null;
-let currentRun = null;
-let isAdmin = false;
-let pollTimer = null;
-let lastBody = null;
-// 价格框里的值是不是系统按类目默认档填的：是则后端按类目重算，
-// 用户手改后立即置 false，避免把“默认档”当成用户明确要求。
-let priceIsDefault = false;
-// 解析出的细分品类词（口红/面膜/防晒…），随表单回传，便于取数侧精确检索
-let subCategory = "";
+// 美妆带货智能体工作台 — 新版四阶段渐进式前端逻辑（零框架、零外链）
+(() => {
+  "use strict";
 
-async function api(path, opts = {}) {
-  const res = await fetch(path, {
-    ...opts,
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: "Bearer " + token } : {}),
-      ...(opts.headers || {}),
-    },
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const err = new Error(data.detail || ("请求失败 " + res.status));
-    err.status = res.status;
-    throw err;
+  // =========================================================================
+  // 1. 常量、状态与基础工具
+  // =========================================================================
+  const $ = (id) => document.getElementById(id);
+  const TOKEN_KEY = "wb_token";
+  const STAFF_RUNS_PREFIX = "wb_staff_runs_";
+
+  let token = localStorage.getItem(TOKEN_KEY) || "";
+  let currentUser = null;
+  let isAdmin = false;
+  let currentStage = 1;
+  let currentRunId = null;
+  let currentRun = null;
+  let pollTimer = null;
+  let lastBody = null;
+  let lastBodyRunId = null;
+  let lastLoadedBoardRunId = null;
+  let isBoardFullscreen = false;
+
+  // 价格框里的值是不是系统按类目默认档填的：用户手改后立即置 false
+  let priceIsDefault = false;
+  // 解析出的细分品类词（口红/面膜/防晒…），随表单回传
+  let subCategory = "";
+  // 记录各 run_id 的模式（用于员工态隐藏两阶段重试按钮）
+  const runModeCache = Object.create(null);
+  // 阶段 2 人工核对表单草稿：verifiedDrafts[runId][candidateId][field]
+  const verifiedDrafts = Object.create(null);
+  // 阶段 2 正在提交锁定，防重放
+  let confirmSubmitting = false;
+
+  // 阶段 1 六个核心动态槽位状态（首次进入默认未指定，绝不伪造会议基线或占位值）
+  const CORE_SLOTS = [
+    { key: "price_range", inputId: "filter_price_range", label: "价格区间", type: "text", placeholder: "例：39-199元" },
+    { key: "category", inputId: "category", label: "目标类目", type: "select", options: ["美妆全类", "美妆护肤", "彩妆香氛"] },
+    { key: "efficacy", inputId: "filter_efficacy", label: "功效与人群", type: "text", placeholder: "例：修护、25-35岁" },
+    { key: "min_commission", inputId: "filter_min_commission", label: "最低公开佣金率（%）", type: "number", placeholder: "例：20" },
+    { key: "min_sales", inputId: "filter_min_sales", label: "近 7 日销售额门槛（元）", type: "number", placeholder: "例：50000" },
+    { key: "scenario", inputId: "selection_scenario", label: "带货场景", type: "text", placeholder: "例：换季敏肌、通勤早八" },
+  ];
+
+  const slotState = {
+    price_range: { value: null, source: "unspecified" },
+    category: { value: null, source: "unspecified" },
+    efficacy: { value: null, source: "unspecified" },
+    min_commission: { value: null, source: "unspecified" },
+    min_sales: { value: null, source: "unspecified" },
+    scenario: { value: null, source: "unspecified" },
+  };
+  let editingSlotKey = null;
+
+  const VERIFIED_WHITELIST = [
+    "actual_price",
+    "coupon_activity",
+    "total_stock",
+    "high_commission_expiry",
+    "filing_no",
+    "shop_score",
+    "product_score",
+    "merchant_score",
+    "logistics_score",
+  ];
+
+  const FIELD_LABELS = {
+    actual_price: "实际到手价（元）",
+    coupon_activity: "优惠条件 / 券活动",
+    total_stock: "当前库存（件）",
+    high_commission_expiry: "活动佣金有效期",
+    filing_no: "商品备案 / 资质号",
+    shop_score: "综合体验分",
+    product_score: "商品体验分",
+    merchant_score: "商家服务分",
+    logistics_score: "物流体验分",
+    public_commission_rate: "常规公开佣金率",
+    public_commission_amount: "公开佣金金额",
+    activity_commission_rate: "活动高佣比例",
+    high_commission_days_remaining: "高佣剩余天数",
+  };
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
-  return data;
-}
 
-function esc(s) {
-  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-}
-
-function mdLite(text) {
-  // 极简 Markdown：## / ### 标题、**加粗**、换行成段
-  const lines = String(text || "").split("\n");
-  let html = "";
-  for (const ln of lines) {
-    const t = ln.trim();
-    if (!t) continue;
-    if (t.startsWith("### ")) html += "<h3>" + esc(t.slice(4)) + "</h3>";
-    else if (t.startsWith("## ")) html += "<h2>" + esc(t.slice(3)) + "</h2>";
-    else if (t.startsWith("# ")) html += "<h2>" + esc(t.slice(2)) + "</h2>";
-    else html += "<p>" + esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>") + "</p>";
+  function cssEsc(s) {
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") return CSS.escape(String(s));
+    return String(s).replace(/([^\w-])/g, "\\$1");
   }
-  return html || "<p class='muted'>（无内容）</p>";
-}
 
-function showLogin() {
-  $("loginBox").style.display = "block";
-  $("workbench").style.display = "none";
-  $("logoutBtn").style.display = "none";
-  $("adminLink").style.display = "none";
-  $("who").textContent = "";
-}
-
-async function showWorkbench(me) {
-  $("loginBox").style.display = "none";
-  $("workbench").style.display = "block";
-  $("logoutBtn").style.display = "";
-  isAdmin = me.role === "admin";
-  $("who").textContent = me.username + "（" + (me.role === "admin" ? "管理员" : "员工") + "）";
-  if (isAdmin) $("adminLink").style.display = "";
-  loadChanmamaNote();
-  loadHistory();
-}
-
-async function loadChanmamaNote() {
-  try {
-    const st = await api("/api/chanmama/status");
-    const modeText = st.mode === "sample" ? "测试样例模式"
-      : st.mode === "replay" ? "本地缓存回放（不联网、不计积分）"
-      : "蝉妈妈实时模式";
-    const head =
-      "数据源：" + modeText +
-      "；" + (st.note || "") +
-      (st.cache ? "（缓存剩余约 " + st.cache.expires_in_min + " 分钟）" : "");
-    // 实时模式下把剩余积分显式摆出来：积分不足时一点「生成内容」就必失败，
-    // 提前告知比失败后猜原因有用。
-    let creditHtml = "";
-    const threshold = Number(st.low_credit_threshold ?? 20);
-    if (st.mode === "chanmama" && st.credits && st.credits.total !== null && st.credits.total !== undefined) {
-      const total = Number(st.credits.total);
-      const low = total < 1 ? 1 : (total < threshold ? 2 : 0);
-      const ledger = st.credit_ledger
-        ? `最近一轮（#${st.credit_ledger.run_id}）实耗 ${st.credit_ledger.spent ?? "—"} 分。`
-        : "";
-      creditHtml = low === 1
-        ? `<div class="warn" style="margin-top:8px">蝉妈妈剩余积分 ${total} 分，已不足以取数。请管理员充值/升级会员，或勾选「复用本地缓存数据」继续迭代。</div>`
-        : low === 2
-          ? `<div class="warn" style="margin-top:8px">蝉妈妈剩余积分约 ${total} 分，低于安全阈值 ${threshold} 分：实时取数前会弹二次确认。${ledger}</div>`
-          : `<div class="muted" style="margin-top:6px">蝉妈妈剩余积分约 ${total} 分；${ledger || "暂无耗分记录"}</div>`;
-    } else if (st.credit_ledger) {
-      creditHtml = `<div class="muted" style="margin-top:6px">最近一轮（#${st.credit_ledger.run_id}）蝉妈妈实耗 ${st.credit_ledger.spent ?? "—"} 分。</div>`;
-    }
-    $("chanmamaNote").innerHTML = esc(head) + creditHtml;
-  } catch (e) {
-    $("chanmamaNote").textContent = "数据源状态读取失败：" + e.message;
-  }
-}
-
-async function loadHistory() {
-  try {
-    const rows = await api("/api/runs?limit=20");
-    if (!rows.length) { $("historyList").textContent = "暂无运行记录"; return; }
-    $("historyList").innerHTML = rows.map((r) => {
-      const label = { success: "成功", failed: "失败", validation_failed: "校验未通过", no_qualified_product: "未找到达标主推", running: "运行中" }[r.status] || r.status;
-      return `<div class="hist" data-id="${r.id}" style="padding:6px 4px;border-bottom:1px solid #F1F5F9">#${r.id} · ${label} · ${esc((r.created_at || "").slice(0, 16))} · ${r.total_tokens || 0} Tokens</div>`;
-    }).join("");
-    $("historyList").querySelectorAll(".hist").forEach((el) => {
-      el.onclick = () => loadRun(parseInt(el.dataset.id, 10));
+  function resetRunBtn() {
+    ["runBtn", "runBtnInner"].forEach((id) => {
+      const runBtn = $(id);
+      if (!runBtn) return;
+      runBtn.disabled = false;
+      runBtn.innerHTML = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg><span>生成内容</span>`;
     });
-  } catch (e) {
-    $("historyList").textContent = "加载失败：" + e.message;
   }
-}
 
-function renderRun(run) {
-  currentRunId = run.id;
-  currentRun = run;
-  const res = run.result || {};
-  $("statusCard").style.display = "block";
-  const label = { success: "成功", failed: "失败", validation_failed: "校验未通过", no_qualified_product: "未找到达标主推", running: "运行中" }[run.status] || run.status;
-  const statusProgress = run.progress || {};
-  const progress = run.status === "running" && statusProgress.total
-    ? ` · 已完成 ${statusProgress.completed} / ${statusProgress.total} 步` : "";
-  $("runStatus").innerHTML = `第 ${run.id} 轮 · 状态：<b>${label}</b>${progress}` +
-    (run.error ? `<div class="err">${esc(run.error)}${res.suggestions ? "<br>建议：" + res.suggestions.map(esc).join("；") : ""}</div>` : "");
-  const canRetry = run.status === "failed" || run.status === "validation_failed";
-  $("retryBtn").style.display = canRetry ? "" : "none";
-  $("retryBtn").textContent = run.can_resume
-    ? "一键重试（复用已取数，不再扣分）"
-    : "一键重试（无快照，会重新取数）";
-  $("snapshotBtn").style.display =
-    (isAdmin && run.pull && run.pull.products && run.status !== "running") ? "" : "none";
-  $("runIssues").innerHTML = (res.issues && res.issues.length)
-    ? `<div class="err"><b>校验未通过：</b><br>${res.issues.map(esc).join("<br>")}</div>` : "";
-  $("runRepairs").innerHTML = (res.repairs && res.repairs.length)
-    ? `<div class="warn"><b>价格自动修正（按候选表改回）：</b><br>${res.repairs.map(esc).join("<br>")}</div>` : "";
-  const ds = res.data_source || {};
-  const duration = run.status === "running" ? statusProgress.duration_ms : run.duration_ms;
-  const tokens = run.status === "running" ? statusProgress.tokens : run.total_tokens;
-  $("runMeta").textContent =
-    `耗时 ${duration == null ? "—" : (duration / 1000).toFixed(1) + " 秒"} · ` +
-    `Token ${tokens || 0} · 数据来源：${ds.note || "—"}`;
-  const cr = ds.credits;
-  if (cr && (cr.spent !== null && cr.spent !== undefined)) {
-    $("runCredits").innerHTML =
-      `<div class="muted" style="margin-top:6px">本轮蝉妈妈实耗 <b>${cr.spent}</b> 分` +
-      `（${cr.calls || 0} 次计费调用${cr.remaining_after !== null && cr.remaining_after !== undefined ? `，结束后余额 ${cr.remaining_after} 分` : ""}）` +
-      (ds.resumed_from ? ` · 断点续跑自第 ${ds.resumed_from} 轮` : "") + `</div>`;
-  } else if (ds.resumed_from) {
-    $("runCredits").innerHTML = `<div class="muted" style="margin-top:6px">断点续跑自第 ${ds.resumed_from} 轮，本轮未调用蝉妈妈。</div>`;
-  } else {
-    $("runCredits").innerHTML = "";
+  function setRunBtnBusy(isBusy, body) {
+    ["runBtn", "runBtnInner"].forEach((id) => {
+      const btn = $(id);
+      if (!btn) return;
+      btn.disabled = isBusy;
+      btn.textContent = isBusy
+        ? (body && body.selection_mode === "two_stage" ? "初筛中…" : "生成中…（约 2 分钟）")
+        : "生成内容";
+    });
   }
-  $("runSteps").innerHTML = (run.steps && run.steps.length)
-    ? `<table><thead><tr><th>步骤</th><th>状态</th><th>耗时</th><th>Token</th></tr></thead><tbody>${
-      run.steps.map((s) => `<tr><td>${esc(s.step)}</td><td>${esc(s.status)}</td><td>${s.duration_ms}ms</td><td>${s.tokens || 0}</td></tr>`).join("")
-    }</tbody></table>` : "";
-  if (res.dashboard_html) {
-    $("resultCard").style.display = "block";
-    $("boardFrame").srcdoc = res.dashboard_html;
-    $("guideTip").textContent = res.guide_tip || "";
-  } else {
-    $("resultCard").style.display = "none";
-  }
-  if (res.final_deliverable) {
-    $("deliverableCard").style.display = "block";
-    $("deliverable").innerHTML = mdLite(res.final_deliverable);
-  } else {
-    $("deliverableCard").style.display = "none";
-  }
-}
 
-async function loadRun(id) {
-  try {
-    const run = await api("/api/runs/" + id);
-    renderRun(run);
-  } catch (e) {
-    $("runErr").innerHTML = `<div class="err">${esc(e.message)}</div>`;
-  }
-}
-
-function pollRun(id) {
-  clearInterval(pollTimer);
-  let pending = false;
-  pollTimer = setInterval(async () => {
-    const timer = pollTimer;
-    if (pending) return;
-    pending = true;
+  function isValidHttpUrl(raw) {
+    if (typeof raw !== "string") return false;
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
     try {
-      const run = await api("/api/runs/" + id);
-      if (timer !== pollTimer) return;
-      renderRun(run);
-      if (run.status !== "running") {
-        clearInterval(timer);
-        pollTimer = null;
-        $("runBtn").disabled = false;
-        $("runBtn").textContent = "生成内容";
-        loadHistory();
-        loadChanmamaNote();
+      const parsed = new URL(trimmed);
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  // 内联线性 SVG 图标库（viewBox 0 0 24 24, stroke-width 1.6, currentColor, 禁用 emoji）
+  function iconSvg(name, cls = "ic") {
+    const paths = {
+      check: '<circle cx="12" cy="12" r="9"/><polyline points="9 12 11 14 15 10"/>',
+      warn: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+      err: '<circle cx="12" cy="12" r="9"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>',
+      info: '<circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>',
+      shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/>',
+      help: '<circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+      link: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
+      nolink: '<circle cx="12" cy="12" r="9"/><line x1="4.93" y1="4.93" x2="19.07" y2="19.07"/>',
+      edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/>',
+      lock: '<rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+      spin: '<path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/><path d="M4.93 19.07l2.83-2.83"/><path d="M16.24 7.76l2.83-2.83"/>',
+    };
+    const body = paths[name] || paths.info;
+    return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+  }
+
+  function renderNoticeHtml(type, contentHtml) {
+    const cls = type === "err" ? "err" : type === "warn" ? "warn" : type === "ok" ? "okmsg" : "infomsg";
+    const ic = type === "err" ? "err" : type === "warn" ? "warn" : type === "ok" ? "check" : "info";
+    return `<div class="${cls}">${iconSvg(ic)}<div class="msg-body">${contentHtml}</div></div>`;
+  }
+
+  function mdLite(text) {
+    const lines = String(text || "").split("\n");
+    let html = "";
+    for (const ln of lines) {
+      const t = ln.trim();
+      if (!t) continue;
+      if (t.startsWith("### ")) html += "<h3>" + esc(t.slice(4)) + "</h3>";
+      else if (t.startsWith("## ")) html += "<h2>" + esc(t.slice(3)) + "</h2>";
+      else if (t.startsWith("# ")) html += "<h2>" + esc(t.slice(2)) + "</h2>";
+      else html += "<p>" + esc(t).replace(/\*\*(.+?)\*\*/g, "<b>$1</b>") + "</p>";
+    }
+    return html || "<p class='muted'>（无内容）</p>";
+  }
+
+  // =========================================================================
+  // 2. 统一请求封装与全局鉴权回落
+  // =========================================================================
+  function stopPolling() {
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+  }
+
+  function fallbackToAuth(mode, message) {
+    stopPolling();
+    token = "";
+    currentUser = null;
+    isAdmin = false;
+    localStorage.removeItem(TOKEN_KEY);
+    showLogin({
+      showChangeBox: mode === "must_change_password",
+      noticeType: mode === "must_change_password" ? "warn" : "err",
+      noticeText: message,
+    });
+  }
+
+  async function api(path, opts = {}) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), opts.timeout || 30000);
+    try {
+      const res = await fetch(path, {
+        ...opts,
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: "Bearer " + token } : {}),
+          ...(opts.headers || {}),
+        },
+      });
+      clearTimeout(timeoutId);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        let code = "";
+        let message = "请求失败 " + res.status;
+        if (data && typeof data.detail === "object" && data.detail !== null) {
+          code = data.detail.code || "";
+          message = data.detail.message || data.detail.msg || JSON.stringify(data.detail);
+        } else if (typeof data.detail === "string" && data.detail) {
+          message = data.detail;
+        } else if (data && typeof data.message === "string" && data.message) {
+          message = data.message;
+        }
+        const err = new Error(message);
+        err.status = res.status;
+        err.code = code;
+        err.detail = data.detail;
+
+        if (!opts.skipAuthFallback) {
+          if (res.status === 401 && path !== "/api/auth/login") {
+            fallbackToAuth("expired", message || "登录状态已失效，请重新登录。");
+          } else if (res.status === 403 && code === "MUST_CHANGE_PASSWORD") {
+            fallbackToAuth("must_change_password", message || "首次登录或密码已重置，请修改初始密码后再继续。");
+          }
+        }
+        throw err;
+      }
+      return data;
+    } catch (e) {
+      clearTimeout(timeoutId);
+      if (e && e.name === "AbortError") {
+        const err = new Error("请求超时，请检查网络后重试。");
+        err.status = 0;
+        err.code = "TIMEOUT";
+        throw err;
+      }
+      throw e;
+    }
+  }
+
+  // =========================================================================
+  // 3. 登录态与四阶段导航控制
+  // =========================================================================
+  function showLogin(opts = {}) {
+    stopPolling();
+    closeHistoryDrawer();
+    exitBoardFullscreen();
+    if (document.body) document.body.classList.add("view-login");
+
+    const loginBox = $("loginBox");
+    const workbench = $("workbench");
+    const stepper = $("stageStepper");
+    const historyBtn = $("historyToggleBtn");
+    const logoutBtn = $("logoutBtn");
+    const adminLink = $("adminLink");
+    const who = $("who");
+    const changeBox = $("changeBox");
+    const oldPassRow = $("oldPassRow");
+    const loginErr = $("loginErr");
+
+    if (loginBox) loginBox.style.display = "block";
+    if (workbench) workbench.style.display = "none";
+    if (stepper) stepper.style.display = "none";
+    if (historyBtn) historyBtn.style.display = "none";
+    if (logoutBtn) logoutBtn.style.display = "none";
+    if (adminLink) adminLink.style.display = "none";
+    if (who) who.textContent = "";
+
+    if (changeBox) {
+      changeBox.style.display = opts.showChangeBox ? "block" : "none";
+    }
+    if (oldPassRow) {
+      const hasPass = Boolean($("password") && $("password").value);
+      oldPassRow.style.display = opts.showChangeBox && !hasPass ? "block" : "none";
+    }
+    if (loginErr) {
+      loginErr.innerHTML = opts.noticeText
+        ? renderNoticeHtml(opts.noticeType || "warn", esc(opts.noticeText))
+        : "";
+    }
+  }
+
+  async function showWorkbench(me) {
+    if (document.body) document.body.classList.remove("view-login");
+    currentUser = me;
+    isAdmin = me.role === "admin";
+    const loginBox = $("loginBox");
+    const workbench = $("workbench");
+    const stepper = $("stageStepper");
+    const historyBtn = $("historyToggleBtn");
+    const logoutBtn = $("logoutBtn");
+    const adminLink = $("adminLink");
+    const who = $("who");
+
+    if (loginBox) loginBox.style.display = "none";
+    if (workbench) workbench.style.display = "block";
+    if (stepper) stepper.style.display = "flex";
+    if (historyBtn) historyBtn.style.display = "";
+    if (logoutBtn) logoutBtn.style.display = "";
+    if (adminLink) adminLink.style.display = isAdmin ? "" : "none";
+    if (who) who.textContent = `${me.username}（${isAdmin ? "管理员" : "员工"}）`;
+
+    syncSelectionModeControl();
+    renderSlotCards();
+    switchStage(1);
+    loadChanmamaNote();
+    loadHistory();
+  }
+
+  function canOpenBoard(run) {
+    if (!run || run.status !== "success") return false;
+    if (run.board_available === true) return true;
+    return Boolean(isAdmin && run.result && run.result.dashboard_html);
+  }
+
+  function updateStepper() {
+    const s1 = $("stepNav1");
+    const s2 = $("stepNav2");
+    const s3 = $("stepNav3");
+    const s4 = $("stepNav4");
+    const run = currentRun;
+    const hasStage2 = Boolean(run && run.status === "awaiting_confirmation");
+    const hasStage3 = Boolean(run);
+    const hasStage4 = canOpenBoard(run);
+
+    if (s1) {
+      s1.disabled = false;
+      s1.className = "step-pill" + (currentStage === 1 ? " is-active" : (run ? " is-done" : ""));
+    }
+    if (s2) {
+      s2.disabled = !hasStage2;
+      const done2 = Boolean(run && run.is_two_stage && run.status !== "awaiting_confirmation" && run.status !== "running");
+      s2.className = "step-pill" + (currentStage === 2 ? " is-active" : (done2 ? " is-done" : ""));
+    }
+    if (s3) {
+      s3.disabled = !hasStage3;
+      const done3 = Boolean(run && run.status === "success");
+      s3.className = "step-pill" + (currentStage === 3 ? " is-active" : (done3 ? " is-done" : ""));
+    }
+    if (s4) {
+      s4.disabled = !hasStage4;
+      s4.className = "step-pill" + (currentStage === 4 ? " is-active" : "");
+    }
+  }
+
+  function switchStage(stage) {
+    const target = Number(stage);
+    if (target === 4 && !canOpenBoard(currentRun)) return;
+    if (target === 2 && (!currentRun || currentRun.status !== "awaiting_confirmation")) return;
+    if (target !== 4) exitBoardFullscreen();
+
+    currentStage = target;
+    [1, 2, 3, 4].forEach((n) => {
+      const el = $("stage" + n);
+      if (!el) return;
+      el.style.display = n === target ? "block" : "none";
+      if (n === target) {
+        el.classList.remove("stage-enter");
+        void el.offsetWidth;
+        el.classList.add("stage-enter");
+      }
+    });
+    updateStepper();
+
+    if (target === 4 && currentRun && canOpenBoard(currentRun)) {
+      ensureBoardRendered(currentRun);
+    }
+  }
+
+  // =========================================================================
+  // 4. 阶段 1｜数据源状态、动态槽位确认卡、自然语言提取与表单提交
+  // =========================================================================
+  function getSourceMeta(source) {
+    switch (source) {
+      case "user_override":
+        return { label: "用户指定", note: "用户覆盖", cls: "user_override" };
+      case "meeting_baseline":
+        return { label: "会议基线", note: "会议基线", cls: "meeting_baseline" };
+      case "system_default":
+        return { label: "系统默认", note: "系统默认（非会议决议）", cls: "system_default" };
+      default:
+        return { label: "未指定", note: "未指定", cls: "unspecified" };
+    }
+  }
+
+  function formatSlotDisplay(key, val) {
+    if (val === null || val === undefined || val === "") return "—";
+    if (key === "min_commission") {
+      const s = String(val).trim();
+      return s.endsWith("%") ? s : s + "%";
+    }
+    if (key === "min_sales") {
+      const num = Number(val);
+      if (Number.isFinite(num)) return num.toLocaleString("zh-CN") + " 元";
+      return String(val);
+    }
+    return String(val);
+  }
+
+  function syncSlotFromForm(key, forcedSource) {
+    const def = CORE_SLOTS.find((s) => s.key === key);
+    if (!def) return;
+    const input = $(def.inputId);
+    if (!input) return;
+    const raw = (input.value || "").trim();
+    if (key === "category") {
+      if (!raw || raw === "美妆全类") {
+        slotState.category = { value: null, source: forcedSource || "unspecified" };
+      } else {
+        slotState.category = { value: raw, source: forcedSource || "user_override" };
+      }
+      return;
+    }
+    if (!raw) {
+      slotState[key] = { value: null, source: "unspecified" };
+    } else {
+      slotState[key] = { value: raw, source: forcedSource || "user_override" };
+    }
+  }
+
+  function applyEffectiveConditionsToSlots(effectiveConditions) {
+    if (!effectiveConditions || typeof effectiveConditions !== "object") return;
+    CORE_SLOTS.forEach((def) => {
+      const item = effectiveConditions[def.key];
+      if (!item || typeof item !== "object") return;
+      const val = item.value === undefined ? null : item.value;
+      const src = item.source || (val === null ? "unspecified" : "system_default");
+      slotState[def.key] = { value: val, source: src };
+    });
+    renderSlotCards();
+  }
+
+  function renderSlotCards() {
+    const grid = $("slotCardsGrid");
+    if (!grid) return;
+
+    grid.innerHTML = CORE_SLOTS.map((def) => {
+      const st = slotState[def.key] || { value: null, source: "unspecified" };
+      const meta = getSourceMeta(st.source);
+      const isEditing = editingSlotKey === def.key;
+      const isEmpty = st.value === null || st.value === undefined || st.value === "";
+      const displayVal = isEmpty ? "—" : formatSlotDisplay(def.key, st.value);
+
+      let editorHtml = "";
+      if (isEditing) {
+        if (def.type === "select") {
+          const cur = $("category") ? $("category").value : "美妆全类";
+          editorHtml = `<div class="slot-editor" data-stop-card="1">
+            <select data-slot-input="${def.key}">
+              ${def.options.map((opt) => `<option value="${esc(opt)}" ${cur === opt ? "selected" : ""}>${esc(opt)}</option>`).join("")}
+            </select>
+          </div>`;
+        } else {
+          const curVal = $(def.inputId) ? $(def.inputId).value : "";
+          editorHtml = `<div class="slot-editor" data-stop-card="1">
+            <input type="${def.type}" data-slot-input="${def.key}" value="${esc(curVal)}" placeholder="${esc(def.placeholder || "")}">
+          </div>`;
+        }
+      }
+
+      return `<div class="slot-card src-${meta.cls} ${isEditing ? "is-editing" : ""}" data-slot-card="${def.key}" tabindex="0" role="button" aria-label="编辑${esc(def.label)}">
+        <div class="slot-top">
+          <span class="slot-name">${esc(def.label)}</span>
+          <span class="src-tag ${meta.cls}">${esc(meta.label)}</span>
+        </div>
+        <div class="slot-value ${isEmpty ? "is-empty" : ""}">${esc(displayVal)}</div>
+        ${editorHtml}
+        <div class="slot-foot">
+          <span>${esc(meta.note)}</span>
+          <span>${iconSvg("edit")} ${isEditing ? "编辑中" : "点击修改"}</span>
+        </div>
+      </div>`;
+    }).join("");
+
+    grid.querySelectorAll("[data-slot-card]").forEach((card) => {
+      const key = card.dataset.slotCard;
+      card.onclick = (e) => {
+        if (e.target && e.target.closest("[data-stop-card]")) return;
+        if (editingSlotKey !== key) {
+          editingSlotKey = key;
+          renderSlotCards();
+          const inp = grid.querySelector(`[data-slot-input="${key}"]`);
+          if (inp) inp.focus();
+        }
+      };
+      card.onkeydown = (e) => {
+        if ((e.key === "Enter" || e.key === " ") && editingSlotKey !== key) {
+          e.preventDefault();
+          editingSlotKey = key;
+          renderSlotCards();
+          const inp = grid.querySelector(`[data-slot-input="${key}"]`);
+          if (inp) inp.focus();
+        }
+      };
+    });
+
+    grid.querySelectorAll("[data-slot-input]").forEach((inp) => {
+      const key = inp.dataset.slotInput;
+      const def = CORE_SLOTS.find((s) => s.key === key);
+      if (!def) return;
+
+      const commit = () => {
+        const formEl = $(def.inputId);
+        if (formEl) {
+          formEl.value = inp.value;
+        }
+        if (key === "price_range") {
+          priceIsDefault = false;
+        }
+        syncSlotFromForm(key, "user_override");
+        editingSlotKey = null;
+        renderSlotCards();
+      };
+
+      if (inp.tagName === "SELECT") {
+        inp.onchange = commit;
+        inp.onblur = () => {
+          editingSlotKey = null;
+          renderSlotCards();
+        };
+      } else {
+        inp.onblur = commit;
+        inp.onkeydown = (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          } else if (e.key === "Escape") {
+            editingSlotKey = null;
+            renderSlotCards();
+          }
+        };
+      }
+    });
+  }
+
+  function syncSelectionModeControl() {
+    const scopeEl = $("query_scope");
+    const modeEl = $("selection_mode");
+    const hintText = (() => {
+      if (!scopeEl || !modeEl) return null;
+      const twoStageOpt = modeEl.querySelector('option[value="two_stage"]');
+      if (scopeEl.value === "trend") {
+        modeEl.value = "single_stage";
+        if (twoStageOpt) twoStageOpt.disabled = true;
+        return "大盘趋势速览模式自动采用单阶段流程，直接生成趋势与看板。";
+      } else {
+        if (twoStageOpt) twoStageOpt.disabled = false;
+        if (!modeEl.value) modeEl.value = "two_stage";
+        return modeEl.value === "two_stage"
+          ? "当前为两阶段模式：初筛完成后先由您人工核对并锁定主推品。"
+          : "当前为单阶段模式：系统自动选品并一次性生成全案。";
+      }
+    })();
+    ["modeHintText", "modeHintTextInner"].forEach((id) => {
+      const el = $(id);
+      if (el && hintText) el.textContent = hintText;
+    });
+  }
+
+  async function loadChanmamaNote() {
+    const noteEl = $("chanmamaNote");
+    if (!noteEl) return;
+    try {
+      const st = await api("/api/chanmama/status");
+      const modeText = st.mode === "sample"
+        ? "测试样例模式"
+        : st.mode === "replay"
+          ? "本地缓存回放（不联网、不计积分）"
+          : "蝉妈妈实时模式";
+      const head =
+        "数据源：" + modeText +
+        "；" + (st.note || "") +
+        (st.cache ? "（缓存剩余约 " + st.cache.expires_in_min + " 分钟）" : "");
+      let creditHtml = "";
+      const threshold = Number(st.low_credit_threshold ?? 20);
+      if (st.mode === "chanmama" && st.credits && st.credits.total !== null && st.credits.total !== undefined) {
+        const total = Number(st.credits.total);
+        const low = total < 1 ? 1 : (total < threshold ? 2 : 0);
+        const ledger = st.credit_ledger
+          ? `最近一轮（#${st.credit_ledger.run_id}）实耗 ${st.credit_ledger.spent ?? "—"} 分。`
+          : "";
+        creditHtml = low === 1
+          ? renderNoticeHtml("warn", `蝉妈妈剩余积分 <b class="num">${esc(total)}</b> 分，已不足以取数。请管理员充值/升级会员，或勾选「复用本地缓存数据」继续迭代。`)
+          : low === 2
+            ? renderNoticeHtml("warn", `蝉妈妈剩余积分约 <b class="num">${esc(total)}</b> 分，低于安全阈值 ${esc(threshold)} 分：实时取数前会弹二次确认。${esc(ledger)}`)
+            : `<div class="subtle num" style="margin-top:6px">蝉妈妈剩余积分约 ${esc(total)} 分；${esc(ledger || "暂无耗分记录")}</div>`;
+      } else if (st.credit_ledger) {
+        creditHtml = `<div class="subtle num" style="margin-top:6px">最近一轮（#${st.credit_ledger.run_id}）蝉妈妈实耗 ${esc(st.credit_ledger.spent ?? "—")} 分。</div>`;
+      }
+      noteEl.innerHTML = esc(head) + creditHtml;
+    } catch (e) {
+      noteEl.textContent = "数据源状态读取失败：" + e.message;
+    }
+  }
+
+  function restoreBodyToStage1(body) {
+    if (!body || typeof body !== "object") return;
+    const setVal = (id, v) => {
+      if (v == null) return;
+      const el = $(id);
+      if (!el) return;
+      el.value = v;
+    };
+    setVal("selection_criteria", body.selection_criteria);
+    setVal("reference_brand", body.reference_brand);
+    setVal("target_categories", body.target_categories || "美妆护肤, 彩妆香氛");
+    setVal("filter_sales_period", body.filter_sales_period);
+    setVal("filter_price_range", body.filter_price_range);
+    setVal("filter_efficacy", body.filter_efficacy);
+    setVal("filter_min_commission", body.filter_min_commission);
+    setVal("filter_min_sales", body.filter_min_sales);
+    setVal("selection_scenario", body.selection_scenario);
+    setVal("product_rank", body.product_rank);
+    setVal("query_scope", body.query_scope || "selection");
+    if (body.selection_mode) setVal("selection_mode", body.selection_mode);
+    setVal("audience_stage", body.audience_stage || "newbie");
+    setVal("video_rank", body.video_rank);
+    setVal("rank_period", body.rank_period);
+    setVal("benchmark_1", body.benchmark_1);
+    setVal("benchmark_2", body.benchmark_2);
+    setVal("benchmark_3", body.benchmark_3);
+    setVal("finished_video", body.finished_video);
+    const cat = body.category === "美妆护肤" && !body.category_explicit ? "美妆全类" : (body.category || "美妆全类");
+    setVal("category", cat);
+    if (body.selection_criteria && $("chatRequest") && !$("chatRequest").value.trim()) {
+      $("chatRequest").value = body.selection_criteria;
+    }
+    // 同步 6 张槽位卡
+    const slotKeys = [
+      { key: "price_range", bodyKey: "filter_price_range" },
+      {
+        key: "category",
+        bodyKey: "category",
+        transform: (v) => ((v === "美妆护肤" && !body.category_explicit) || v === "美妆全类" ? null : v),
+      },
+      { key: "efficacy", bodyKey: "filter_efficacy" },
+      { key: "min_commission", bodyKey: "filter_min_commission" },
+      { key: "min_sales", bodyKey: "filter_min_sales" },
+      { key: "scenario", bodyKey: "selection_scenario" },
+    ];
+    slotKeys.forEach(({ key, bodyKey, transform }) => {
+      const raw = body[bodyKey];
+      const v = transform ? transform(raw) : raw;
+      if (v !== undefined && v !== null && v !== "") {
+        slotState[key] = { value: v, source: "user_override" };
+      } else {
+        slotState[key] = { value: null, source: "unspecified" };
+      }
+    });
+    renderSlotCards();
+    syncSelectionModeControl();
+  }
+
+  function restoreRunToStage1(run) {
+    if (!run || typeof run !== "object") return;
+    // 1) 若后端详情携带原始输入参数，优先按表单结构还原
+    let rawInput = run.input || run.inputs || run.params || run.request || null;
+    if (typeof rawInput === "string") {
+      try { rawInput = JSON.parse(rawInput); } catch (_e) { rawInput = null; }
+    }
+    if (rawInput && typeof rawInput === "object") {
+      restoreBodyToStage1(rawInput);
+    }
+    // 2) 若结果包含 effective_conditions，同步回 6 张槽位卡与对应表单输入
+    const ec = run.result && run.result.selection && run.result.selection.effective_conditions;
+    if (ec && typeof ec === "object") {
+      CORE_SLOTS.forEach((def) => {
+        const item = ec[def.key];
+        if (!item || typeof item !== "object") return;
+        const formEl = $(def.inputId);
+        if (!formEl) return;
+        if (def.key === "category") {
+          const val = item.value;
+          formEl.value = (val && def.options && def.options.includes(val)) ? val : "美妆全类";
+        } else if (item.value !== null && item.value !== undefined) {
+          formEl.value = String(item.value);
+        } else if (!rawInput) {
+          formEl.value = "";
+        }
+      });
+      applyEffectiveConditionsToSlots(ec);
+    }
+    // 3) 还原选品模式
+    const modeEl = $("selection_mode");
+    if (modeEl && (run.selection_mode === "two_stage" || run.selection_mode === "single_stage" || run.is_two_stage)) {
+      modeEl.value = run.selection_mode || (run.is_two_stage ? "two_stage" : "single_stage");
+    }
+    syncSelectionModeControl();
+  }
+
+  function collectForm() {
+    const catSel = $("category") ? $("category").value : "美妆全类";
+    const scope = $("query_scope") ? $("query_scope").value : "selection";
+    const modeSel = $("selection_mode") ? $("selection_mode").value : "two_stage";
+    const selectionMode = scope === "selection" ? (modeSel || "two_stage") : "single_stage";
+    const priceVal = $("filter_price_range") ? $("filter_price_range").value.trim() : "";
+
+    const body = {
+      category: catSel === "美妆全类" ? "美妆护肤" : catSel,
+      category_explicit: catSel === "美妆全类" ? "" : "1",
+      selection_criteria: $("selection_criteria") ? $("selection_criteria").value.trim() : "",
+      reference_brand: $("reference_brand") ? $("reference_brand").value.trim() : "",
+      target_categories: $("target_categories") ? $("target_categories").value.trim() : "",
+      filter_sales_period: $("filter_sales_period") ? $("filter_sales_period").value.trim() : "",
+      filter_price_range: priceVal,
+      price_is_default: priceIsDefault && priceVal ? "1" : "",
+      filter_efficacy: $("filter_efficacy") ? $("filter_efficacy").value.trim() : "",
+      filter_min_commission: $("filter_min_commission") ? $("filter_min_commission").value.trim() : "",
+      filter_min_sales: $("filter_min_sales") ? $("filter_min_sales").value.trim() : "",
+      selection_scenario: $("selection_scenario") ? $("selection_scenario").value.trim() : "",
+      selection_mode: selectionMode,
+      sub_category: subCategory,
+      product_rank: $("product_rank") ? $("product_rank").value : "",
+      query_scope: scope,
+      audience_stage: $("audience_stage") ? $("audience_stage").value : "newbie",
+      video_rank: $("video_rank") ? $("video_rank").value : "",
+      rank_period: $("rank_period") ? $("rank_period").value : "",
+      benchmark_1: $("benchmark_1") ? $("benchmark_1").value.trim() : "",
+      benchmark_2: $("benchmark_2") ? $("benchmark_2").value.trim() : "",
+      benchmark_3: $("benchmark_3") ? $("benchmark_3").value.trim() : "",
+      finished_video: $("finished_video") ? $("finished_video").value.trim() : "",
+      "reuse_cache": $("reuseCache") && $("reuseCache").checked ? "1" : "",
+    };
+    return body;
+  }
+
+  // =========================================================================
+  // 5. 运行态适配（管理员 /api/runs/{id} 与 员工 /api/runs/{id}/result 统一）
+  // =========================================================================
+  function normalizeRun(raw, idFallback) {
+    const id = raw.id ?? raw.run_id ?? idFallback;
+    const result = raw.result || {};
+    const selection = result.selection || {};
+    const status = raw.status || "running";
+    const isTwoStage = raw.selection_mode === "two_stage"
+      || selection.selection_mode === "two_stage"
+      || status === "awaiting_confirmation"
+      || Boolean(selection.confirmed_candidate_id || selection.confirmation_required)
+      || runModeCache[id] === "two_stage";
+    if (isTwoStage) runModeCache[id] = "two_stage";
+
+    const boardAvailable = raw.board_available !== undefined
+      ? Boolean(raw.board_available)
+      : Boolean(status === "success" && result.dashboard_html);
+
+    return {
+      ...raw,
+      id,
+      status,
+      result,
+      is_two_stage: isTwoStage,
+      board_available: boardAvailable,
+    };
+  }
+
+  async function fetchRunByRole(id) {
+    const path = isAdmin ? ("/api/runs/" + id) : ("/api/runs/" + id + "/result");
+    const raw = await api(path);
+    return normalizeRun(raw, id);
+  }
+
+  function saveStaffRunRecord(entry) {
+    if (!currentUser || !currentUser.username) return;
+    const key = STAFF_RUNS_PREFIX + currentUser.username;
+    let list = [];
+    try {
+      list = JSON.parse(localStorage.getItem(key) || "[]");
+      if (!Array.isArray(list)) list = [];
+    } catch (_e) {
+      list = [];
+    }
+    const idx = list.findIndex((x) => String(x.id) === String(entry.id));
+    if (idx >= 0) {
+      list[idx] = { ...list[idx], ...entry };
+    } else {
+      list.unshift(entry);
+    }
+    localStorage.setItem(key, JSON.stringify(list.slice(0, 20)));
+  }
+
+  function loadStaffRunRecords() {
+    if (!currentUser || !currentUser.username) return [];
+    const key = STAFF_RUNS_PREFIX + currentUser.username;
+    try {
+      const list = JSON.parse(localStorage.getItem(key) || "[]");
+      return Array.isArray(list) ? list : [];
+    } catch (_e) {
+      return [];
+    }
+  }
+
+  // =========================================================================
+  // 6. 阶段 2｜人工定品渲染、双佣金、field_meta、5 项人工核对与确认提交
+  // =========================================================================
+  function formatRateDisplay(val) {
+    if (val === null || val === undefined || val === "") return "—";
+    if (typeof val === "string") {
+      const t = val.trim();
+      if (!t) return "—";
+      if (t.endsWith("%")) return t;
+      const num = Number(t);
+      if (!Number.isFinite(num)) return t;
+      val = num;
+    }
+    if (typeof val === "number" && Number.isFinite(val)) {
+      if (val === 0) return "0%";
+      if (val > 0 && val < 1) return Number((val * 100).toFixed(2)) + "%";
+      if (val >= 1 && val <= 100) return Number(val.toFixed(2)) + "%";
+      return "—";
+    }
+    return "—";
+  }
+
+  function formatYuanAmount(val, suffix = " 元/件") {
+    if (val === null || val === undefined || val === "") return "—";
+    const num = Number(val);
+    if (Number.isFinite(num)) {
+      return "¥" + num.toFixed(2).replace(/\.00$/, "") + suffix;
+    }
+    return String(val) + suffix;
+  }
+
+  function formatFieldSource(source) {
+    switch (source) {
+      case "chanxuan_api": return "蝉选接口";
+      case "chanmama_api": return "蝉妈妈接口";
+      case "detail_page": return "详情页核实";
+      case "manual_verify": return "人工核实";
+      case "none":
+      case "":
+      case null:
+      case undefined:
+        return "暂无来源";
+      default:
+        return String(source);
+    }
+  }
+
+  function renderFieldStatusBadge(status) {
+    switch (status) {
+      case "returned":
+        return `<span class="meta-badge returned">${iconSvg("check")} 接口已返回</span>`;
+      case "not_returned":
+        return `<span class="meta-badge not_returned">${iconSvg("warn")} 接口未返回</span>`;
+      case "verified_external":
+        return `<span class="meta-badge verified_external">${iconSvg("shield")} 人工已核实</span>`;
+      default:
+        return `<span class="meta-badge unverified">${iconSvg("help")} 待核实</span>`;
+    }
+  }
+
+  function formatMetaValue(meta) {
+    if (!meta || typeof meta !== "object") return "—";
+    if (meta.status === "not_returned" || meta.status === "unverified") return "—";
+    const v = meta.value;
+    if (v === null || v === undefined || v === "") return "—";
+    if (v === 0 || v === "0") return "0";
+    if (typeof v === "object") {
+      try { return JSON.stringify(v); } catch (_e) { return String(v); }
+    }
+    return String(v);
+  }
+
+  function getDraftMap(runId, candidateId) {
+    if (!verifiedDrafts[runId]) verifiedDrafts[runId] = Object.create(null);
+    if (!verifiedDrafts[runId][candidateId]) verifiedDrafts[runId][candidateId] = Object.create(null);
+    return verifiedDrafts[runId][candidateId];
+  }
+
+  function buildChecklistEntries(candidate) {
+    const rawList = Array.isArray(candidate.manual_checklist) && candidate.manual_checklist.length
+      ? candidate.manual_checklist
+      : [
+          { item: "实际到手价及优惠条件", value: null, status: "unverified", source: "none", detail_url: candidate.detail_url || "" },
+          { item: "当前库存", value: null, status: "unverified", source: "none", detail_url: candidate.detail_url || "" },
+          { item: "活动佣金有效期及适用性", value: null, status: "unverified", source: "none", detail_url: candidate.detail_url || "" },
+          { item: "商品备案/资质信息", value: null, status: "unverified", source: "none", detail_url: candidate.detail_url || "" },
+          { item: "商品/商家/物流体验分及拆分项", value: null, status: "unverified", source: "none", detail_url: candidate.detail_url || "" },
+        ];
+
+    return rawList.map((entry, idx) => {
+      const title = String(entry.item || "");
+      let inputs = [];
+      let layout = "";
+      if (title.includes("到手价") || title.includes("优惠") || idx === 0) {
+        inputs = [
+          { field: "actual_price", label: "实际到手价（元，最多两位小数）", type: "text", placeholder: "留空不提交，例：59.90" },
+          { field: "coupon_activity", label: "优惠条件 / 券活动", type: "text", placeholder: "留空不提交，例：满99减20" },
+        ];
+      } else if (title.includes("库存") || idx === 1) {
+        inputs = [
+          { field: "total_stock", label: "当前库存（非负整数，允许 0）", type: "text", placeholder: "留空不提交，例：1200" },
+        ];
+        layout = "single";
+      } else if (title.includes("有效期") || title.includes("活动佣金") || idx === 2) {
+        inputs = [
+          { field: "high_commission_expiry", label: "活动佣金有效期（YYYY-MM-DD）", type: "text", placeholder: "留空不提交，例：2026-12-31" },
+        ];
+        layout = "single";
+      } else if (title.includes("备案") || title.includes("资质") || idx === 3) {
+        inputs = [
+          { field: "filing_no", label: "商品备案号 / 资质编号", type: "text", placeholder: "留空不提交，例：沪G妆网备字..." },
+        ];
+        layout = "single";
+      } else {
+        inputs = [
+          { field: "shop_score", label: "综合体验分 (0-5)", type: "text", placeholder: "0-5" },
+          { field: "product_score", label: "商品体验分 (0-5)", type: "text", placeholder: "0-5" },
+          { field: "merchant_score", label: "商家服务分 (0-5)", type: "text", placeholder: "0-5" },
+          { field: "logistics_score", label: "物流体验分 (0-5)", type: "text", placeholder: "0-5" },
+        ];
+        layout = "scores";
+      }
+      return { entry, inputs, layout };
+    });
+  }
+
+  function renderCandidateCard(runId, c, idx) {
+    const cid = String(c.candidate_id || ("cand-" + idx));
+    const draft = getDraftMap(runId, cid);
+    const title = c.title || c.product_name || c.name || `候选商品 #${idx + 1}`;
+    const brand = c.brand || c.brand_name || "";
+    const sales7 = c.sales_7d ?? c.recent_7d_sales ?? c.sales_amount ?? c.sales_volume;
+    const validLink = isValidHttpUrl(c.detail_url);
+
+    // 双佣金与落差
+    const pubRate = formatRateDisplay(c.public_commission_rate);
+    const pubAmt = formatYuanAmount(c.public_commission_amount, " 元/件");
+    const actRate = formatRateDisplay(c.activity_commission_rate);
+    const actSrc = c.activity_commission_source ? formatFieldSource(c.activity_commission_source) : (
+      (c.is_chanxuan_high_commission || String(c.jx_status) === "2") ? "蝉选高佣" : "—"
+    );
+    const gapVal = (c.commission_gap_percentage_points !== null && c.commission_gap_percentage_points !== undefined && c.commission_gap_percentage_points !== "")
+      ? `${Number(c.commission_gap_percentage_points).toFixed(1).replace(/\.0$/, "")} 个百分点`
+      : "—";
+
+    const riskLevel = (c.commission_gap_risk_level || "").toLowerCase();
+    const riskMap = {
+      high: { cls: "high", ic: "err", text: "高落差风险" },
+      medium: { cls: "medium", ic: "warn", text: "中落差提示" },
+      low: { cls: "low", ic: "check", text: "低落差正常" },
+    };
+    const riskInfo = riskMap[riskLevel] || null;
+
+    // 判定高佣有效期是否未知
+    const fieldMeta = (c.field_meta && typeof c.field_meta === "object") ? c.field_meta : {};
+    const expMeta = fieldMeta.high_commission_expiry;
+    const hasKnownExpiry = Boolean(
+      (expMeta && (expMeta.status === "returned" || expMeta.status === "verified_external") && expMeta.value)
+      || (!expMeta && c.high_commission_expiry)
+    );
+    const showExpiryDropAlert = riskLevel === "high" && !hasKnownExpiry;
+
+    // field_meta 重点字段展示
+    const priorityKeys = [
+      "actual_price",
+      "total_stock",
+      "high_commission_expiry",
+      "filing_no",
+      "shop_score",
+      "product_score",
+      "merchant_score",
+      "logistics_score",
+    ];
+    const metaKeys = Array.from(new Set([...priorityKeys.filter((k) => k in fieldMeta), ...Object.keys(fieldMeta)]));
+
+    const fieldMetaHtml = metaKeys.length
+      ? `<div class="field-meta-grid">${metaKeys.map((k) => {
+          const m = fieldMeta[k] || { value: null, status: "unverified", source: "none" };
+          const label = FIELD_LABELS[k] || k;
+          const valText = formatMetaValue(m);
+          const srcText = formatFieldSource(m.source);
+          return `<div class="meta-row">
+            <div class="meta-row-top">
+              <span class="meta-key">${esc(label)}</span>
+              ${renderFieldStatusBadge(m.status)}
+            </div>
+            <div class="meta-val-line">
+              <strong class="num">${esc(valText)}</strong>
+              <span class="meta-src">${esc(srcText)}</span>
+            </div>
+          </div>`;
+        }).join("")}</div>`
+      : "";
+
+    // 5 项人工核对清单与录入表单
+    const checklistRows = buildChecklistEntries(c).map(({ entry, inputs, layout }) => {
+      const itemLinkValid = isValidHttpUrl(entry.detail_url);
+      const itemVal = (entry.status === "not_returned" || entry.status === "unverified")
+        ? "—"
+        : (entry.value === null || entry.value === undefined || entry.value === ""
+          ? "—"
+          : (entry.value === 0 || entry.value === "0" ? "0" : String(entry.value)));
+      const itemSrc = formatFieldSource(entry.source);
+
+      return `<div class="chk-item">
+        <div class="chk-head">
+          <span class="chk-name">${esc(entry.item || "")}</span>
+          <div class="row" style="gap:6px">
+            ${renderFieldStatusBadge(entry.status)}
+            ${itemLinkValid ? `<a class="subtle" href="${esc(entry.detail_url)}" target="_blank" rel="noopener noreferrer">${iconSvg("link")} 核对直链</a>` : ""}
+          </div>
+        </div>
+        <div class="chk-existing num">当前值：<b>${esc(itemVal)}</b> · 来源：${esc(itemSrc)}</div>
+        <div class="chk-inputs ${layout}">
+          ${inputs.map((inp) => {
+            const val = draft[inp.field] !== undefined ? draft[inp.field] : "";
+            return `<div class="vf-field" data-vf-wrap="${esc(cid)}::${esc(inp.field)}">
+              <label>${esc(inp.label)}</label>
+              <input type="${inp.type}" data-vf-cid="${esc(cid)}" data-vf-field="${esc(inp.field)}" value="${esc(val)}" placeholder="${esc(inp.placeholder)}">
+              <div class="field-err" data-vf-err="${esc(cid)}::${esc(inp.field)}"></div>
+            </div>`;
+          }).join("")}
+        </div>
+      </div>`;
+    }).join("");
+
+    return `<article class="cand-card" data-cand-card="${esc(cid)}">
+      <div class="cand-head">
+        <div style="min-width:0;flex:1">
+          <h3 class="cand-title">${esc(title)}</h3>
+          <div class="cand-meta-tags">
+            <span class="tag-chip num">ID: ${esc(cid)}</span>
+            ${brand ? `<span class="tag-chip">品牌：${esc(brand)}</span>` : ""}
+            ${c.category ? `<span class="tag-chip">${esc(c.category)}</span>` : ""}
+            ${sales7 !== null && sales7 !== undefined && sales7 !== "" ? `<span class="tag-chip num">近7日销售：${esc(sales7)}</span>` : ""}
+          </div>
+        </div>
+        <div>
+          ${validLink
+            ? `<a class="btn ghost small" href="${esc(c.detail_url)}" target="_blank" rel="noopener noreferrer">${iconSvg("link")}<span>查看商品详情</span></a>`
+            : `<span class="no-link-pill" aria-disabled="true">${iconSvg("nolink")}<span>无可用直链</span></span>`}
+        </div>
+      </div>
+
+      <!-- 双佣金与落差风险 -->
+      <div class="comm-panel">
+        <div class="comm-grid">
+          <div class="comm-item">
+            <div class="comm-label">常规公开佣金（准入口径）</div>
+            <div class="comm-val">${esc(pubRate)}</div>
+            <div class="comm-sub num">公开佣金金额：${esc(pubAmt)}</div>
+          </div>
+          <div class="comm-item">
+            <div class="comm-label">活动高佣（辅助参考）</div>
+            <div class="comm-val">${esc(actRate)}</div>
+            <div class="comm-sub">来源：${esc(actSrc)}</div>
+          </div>
+          <div class="comm-item">
+            <div class="comm-label">双佣金落差</div>
+            <div class="comm-val">${esc(gapVal)}</div>
+            <div class="comm-sub">${riskInfo ? `<span class="risk-badge ${riskInfo.cls}">${iconSvg(riskInfo.ic)} ${esc(riskInfo.text)}</span>` : "暂无风险分级"}</div>
+          </div>
+        </div>
+        ${c.commission_gap_risk_notice ? `<div class="subtle" style="margin-top:8px">${esc(c.commission_gap_risk_notice)}</div>` : ""}
+        ${showExpiryDropAlert ? renderNoticeHtml("err", "<b>活动到期后佣金回落风险</b>：当前双佣金落差为高风险，且活动高佣有效期未知，请在下方核实有效期或按常规公开佣金评估收益。") : ""}
+        <div class="subtle" style="margin-top:6px">说明：常规公开佣金率用于准入门槛判定；活动高佣仅作风险提示与辅助信息。</div>
+      </div>
+
+      ${fieldMetaHtml}
+
+      <div class="checklist-box">
+        <div class="checklist-title">
+          <span>5 项人工核对清单（仅提交您实际核实填写的项）</span>
+          <span class="subtle">缺数项保持留空，不做推断</span>
+        </div>
+        ${checklistRows}
+      </div>
+
+      <div class="cand-inline-err" data-cand-err="${esc(cid)}"></div>
+
+      <div class="cand-footer">
+        <span class="subtle">锁定后将直接基于本商品与您核实的字段进入全案生成</span>
+        <button type="button" class="btn confirm-select-btn" data-confirm-cid="${esc(cid)}">
+          ${iconSvg("lock")}<span>锁定为主推</span>
+        </button>
+      </div>
+    </article>`;
+  }
+
+  function renderStage2(run) {
+    const sel = (run.result && run.result.selection) ? run.result.selection : {};
+    const titleEl = $("stage2Title");
+    const planEl = $("stage2Plan");
+    const planNoticeEl = $("stage2PlanNotice");
+    const condEl = $("stage2Conditions");
+    const gridEl = $("candidateGrid");
+
+    if (titleEl) titleEl.textContent = `第 ${run.id} 轮 · 人工定品与核对清单`;
+    if (planEl) planEl.textContent = sel.plan ? `初筛方案：${sel.plan}` : "已完成程序初筛，请人工核对并锁定主推商品。";
+    if (planNoticeEl) planNoticeEl.textContent = sel.plan_notice || "";
+
+    // 同步 effective_conditions 到阶段 1 槽位与阶段 2 顶部胶囊条
+    if (sel.effective_conditions && typeof sel.effective_conditions === "object") {
+      applyEffectiveConditionsToSlots(sel.effective_conditions);
+      if (condEl) {
+        condEl.innerHTML = CORE_SLOTS.map((def) => {
+          const item = sel.effective_conditions[def.key] || { value: null, source: "unspecified" };
+          const meta = getSourceMeta(item.source);
+          const valText = formatSlotDisplay(def.key, item.value);
+          return `<span class="cond-pill ${meta.cls === "unspecified" ? "is-unspecified" : ""}">
+            <span>${esc(def.label)}：</span>
+            <strong class="num">${esc(valText)}</strong>
+            <span class="src-tag ${meta.cls}">${esc(meta.label)}</span>
+          </span>`;
+        }).join("");
+      }
+    } else if (condEl) {
+      condEl.innerHTML = "";
+    }
+
+    const candidates = Array.isArray(sel.candidates) ? sel.candidates : [];
+    if (!gridEl) return;
+
+    if (!candidates.length) {
+      gridEl.classList.remove("is-single");
+      gridEl.innerHTML = `<div class="card">${renderNoticeHtml("warn", "当前轮次未返回可确认的候选商品，请返回新建选品需求或调整条件。")}</div>`;
+      return;
+    }
+
+    gridEl.classList.toggle("is-single", candidates.length === 1);
+    gridEl.innerHTML = candidates.map((c, idx) => renderCandidateCard(run.id, c, idx)).join("");
+
+    // 绑定草稿实时留存，确保任何错误都不清空已录入表单
+    gridEl.querySelectorAll("[data-vf-field]").forEach((inp) => {
+      inp.addEventListener("input", () => {
+        const cid = inp.dataset.vfCid;
+        const field = inp.dataset.vfField;
+        const draft = getDraftMap(run.id, cid);
+        draft[field] = inp.value;
+        clearFieldError(cid, field);
+      });
+    });
+
+    // 绑定「锁定为主推」按钮
+    gridEl.querySelectorAll("[data-confirm-cid]").forEach((btn) => {
+      btn.onclick = () => handleConfirmSelection(run.id, btn.dataset.confirmCid);
+    });
+  }
+
+  function clearFieldError(cid, field) {
+    const wrap = document.querySelector(`[data-vf-wrap="${cssEsc(cid + "::" + field)}"]`);
+    const errEl = document.querySelector(`[data-vf-err="${cssEsc(cid + "::" + field)}"]`);
+    if (wrap) wrap.classList.remove("has-error");
+    if (errEl) errEl.textContent = "";
+  }
+
+  function setFieldError(cid, field, msg) {
+    const wrap = document.querySelector(`[data-vf-wrap="${cssEsc(cid + "::" + field)}"]`);
+    const errEl = document.querySelector(`[data-vf-err="${cssEsc(cid + "::" + field)}"]`);
+    if (wrap) wrap.classList.add("has-error");
+    if (errEl) errEl.textContent = msg;
+  }
+
+  function clearCandidateErrors(cid) {
+    VERIFIED_WHITELIST.forEach((f) => clearFieldError(cid, f));
+    const cardErr = document.querySelector(`[data-cand-err="${cssEsc(cid)}"]`);
+    if (cardErr) cardErr.innerHTML = "";
+  }
+
+  function isValidDateYmd(str) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+    const [y, m, d] = str.split("-").map(Number);
+    const dt = new Date(Date.UTC(y, m - 1, d));
+    return dt.getUTCFullYear() === y && (dt.getUTCMonth() + 1) === m && dt.getUTCDate() === d;
+  }
+
+  function collectAndValidateVerifiedFields(runId, cid) {
+    const draft = getDraftMap(runId, cid);
+    const packed = {};
+    const errors = [];
+
+    for (const field of VERIFIED_WHITELIST) {
+      const raw = draft[field] !== undefined ? String(draft[field]).trim() : "";
+      if (!raw) continue;
+
+      if (field === "actual_price") {
+        if (!/^\d+(\.\d{1,2})?$/.test(raw)) {
+          errors.push({ field, msg: "须为非负数字且最多保留两位小数（如 59.90）" });
+        } else {
+          packed.actual_price = Number(raw);
+        }
+      } else if (field === "total_stock") {
+        if (!/^\d+$/.test(raw)) {
+          errors.push({ field, msg: "须为非负整数（允许 0）" });
+        } else {
+          packed.total_stock = parseInt(raw, 10);
+        }
+      } else if (field === "high_commission_expiry") {
+        if (!isValidDateYmd(raw)) {
+          errors.push({ field, msg: "日期格式须为 YYYY-MM-DD 且为有效日期" });
+        } else {
+          packed.high_commission_expiry = raw;
+        }
+      } else if (field === "filing_no" || field === "coupon_activity") {
+        if (raw.length > 200) {
+          errors.push({ field, msg: "文本长度不能超过 200 个字符" });
+        } else {
+          packed[field] = raw;
+        }
+      } else if (field.endsWith("_score")) {
+        const num = Number(raw);
+        if (!Number.isFinite(num) || num < 0 || num > 5) {
+          errors.push({ field, msg: "体验分须在 0–5 之间" });
+        } else {
+          packed[field] = num;
+        }
+      }
+    }
+
+    return { packed, errors };
+  }
+
+  function highlightBackendFieldErrors(cid, err) {
+    let matched = 0;
+    const msgText = String(err.message || "");
+    const detail = err.detail;
+
+    if (detail && typeof detail === "object") {
+      if (detail.fields && typeof detail.fields === "object") {
+        for (const [f, reason] of Object.entries(detail.fields)) {
+          if (VERIFIED_WHITELIST.includes(f)) {
+            setFieldError(cid, f, String(reason || "字段校验未通过"));
+            matched++;
+          }
+        }
+      }
+      if (Array.isArray(detail.invalid_fields)) {
+        detail.invalid_fields.forEach((f) => {
+          if (VERIFIED_WHITELIST.includes(f)) {
+            setFieldError(cid, f, "格式或范围不符合要求");
+            matched++;
+          }
+        });
+      }
+    }
+
+    // 兜底：从错误文案中定位具体白名单字段名
+    if (!matched) {
+      VERIFIED_WHITELIST.forEach((f) => {
+        if (msgText.includes(f)) {
+          setFieldError(cid, f, msgText);
+          matched++;
+        }
+      });
+    }
+    return matched;
+  }
+
+  async function handleConfirmSelection(runId, cid) {
+    if (confirmSubmitting) return;
+    clearCandidateErrors(cid);
+    const noticeEl = $("confirmNotice");
+    if (noticeEl) noticeEl.innerHTML = "";
+
+    const { packed, errors } = collectAndValidateVerifiedFields(runId, cid);
+    if (errors.length) {
+      errors.forEach((e) => setFieldError(cid, e.field, e.msg));
+      const cardErr = document.querySelector(`[data-cand-err="${cssEsc(cid)}"]`);
+      if (cardErr) {
+        cardErr.innerHTML = renderNoticeHtml("err", "请先修正高亮字段的格式后再锁定主推品，其余已填内容已为您保留。");
+      }
+      return;
+    }
+
+    confirmSubmitting = true;
+    const allBtns = document.querySelectorAll(".confirm-select-btn");
+    allBtns.forEach((b) => {
+      b.disabled = true;
+      if (b.dataset.confirmCid === cid) {
+        b.innerHTML = `${iconSvg("spin", "ic spin-soft")}<span>正在锁定并进入生成…</span>`;
+      }
+    });
+
+    try {
+      const payload = Object.keys(packed).length
+        ? { candidate_id: cid, verified_fields: packed }
+        : { candidate_id: cid };
+      await api("/api/runs/" + runId + "/confirm-selection", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+
+      runModeCache[runId] = "two_stage";
+      if (noticeEl) {
+        noticeEl.innerHTML = renderNoticeHtml("ok", "已锁定主推商品，已进入全案生成中…");
+      }
+
+      // 切换到阶段 3 并开始轮询
+      currentRun = normalizeRun({
+        id: runId,
+        status: "running",
+        selection_mode: "two_stage",
+        board_available: false,
+        result: { selection: { confirmed_candidate_id: cid } },
+      }, runId);
+      renderStage3(currentRun);
+      switchStage(3);
+      pollRun(runId);
+    } catch (e) {
+      // 保留全部候选池与已录入核对值，绝不清空、不跳转、不伪装成功
+      const cardErr = document.querySelector(`[data-cand-err="${cssEsc(cid)}"]`);
+      if (e.status === 422) {
+        highlightBackendFieldErrors(cid, e);
+        const html = renderNoticeHtml("err", `核对字段校验未通过：${esc(e.message)}（已保留您录入的其余内容，请调整后重试）`);
+        if (cardErr) cardErr.innerHTML = html;
+      } else if (e.status === 409) {
+        const html = renderNoticeHtml("warn", `暂未锁定：${esc(e.message)}。当前候选池与已填核对值均已保留，您可改选其他候选或补充核实后重试。`);
+        if (cardErr) cardErr.innerHTML = html;
+        if (noticeEl) noticeEl.innerHTML = html;
+      } else if (e.status === 403) {
+        const html = renderNoticeHtml("err", `权限不足：${esc(e.message || "仅任务发起人可确认本轮选品。")}`);
+        if (noticeEl) noticeEl.innerHTML = html;
+      } else if (e.status === 404 || e.status === 503) {
+        const html = renderNoticeHtml("warn", `提交暂未完成（${e.status}）：${esc(e.message)}。您的候选选择与表单录入未丢失，请稍后重试。`);
+        if (cardErr) cardErr.innerHTML = html;
+        if (noticeEl) noticeEl.innerHTML = html;
+      } else if (e.status !== 401) {
+        const html = renderNoticeHtml("err", `确认失败：${esc(e.message)}`);
+        if (cardErr) cardErr.innerHTML = html;
+      }
+    } finally {
+      confirmSubmitting = false;
+      document.querySelectorAll(".confirm-select-btn").forEach((b) => {
+        b.disabled = false;
+        b.innerHTML = `${iconSvg("lock")}<span>锁定为主推</span>`;
+      });
+    }
+  }
+
+  // =========================================================================
+  // 7. 阶段 3｜过程态渲染与终态分流
+  // =========================================================================
+  function getStatusLabel(status) {
+    return {
+      success: "已完成",
+      failed: "运行失败",
+      validation_failed: "合规终检未通过",
+      no_qualified_product: "未找到达标商品",
+      awaiting_confirmation: "待人工定品",
+      running: "生成中",
+    }[status] || status;
+  }
+
+  function formatStepStatus(status) {
+    const map = {
+      done: "已完成",
+      running: "进行中",
+      pending: "等待中",
+      failed: "失败",
+      skipped: "已跳过",
+      queued: "排队中",
+    };
+    return Object.prototype.hasOwnProperty.call(map, status) ? map[status] : status;
+  }
+
+  function renderStage3(run) {
+    const statusCard = $("statusCard");
+    if (!statusCard) return;
+    statusCard.style.display = "block";
+
+    const res = run.result || {};
+    const label = getStatusLabel(run.status);
+    const statusProgress = run.progress || {};
+    const isRunning = run.status === "running";
+
+    // 呼吸脉冲光晕与高光浮动仅在运行态激活
+    statusCard.classList.toggle("pulse-aura", isRunning);
+    const orb = $("statusOrb");
+    if (orb) {
+      orb.innerHTML = isRunning
+        ? iconSvg("spin", "ic-hero spin-soft")
+        : run.status === "success"
+          ? iconSvg("check", "ic-hero")
+          : run.status === "no_qualified_product"
+            ? iconSvg("warn", "ic-hero")
+            : iconSvg("err", "ic-hero");
+    }
+
+    const heading = $("stage3Heading");
+    if (heading) {
+      heading.textContent = isRunning
+        ? (run.is_two_stage ? "全案智能生成中" : "正在执行选品与生成")
+        : `第 ${run.id} 轮 · ${label}`;
+    }
+
+    // 保留离线冒烟断言所需的确切模板片段
+    const progress = run.status === "running" && statusProgress.total
+      ? ` · 已完成 ${statusProgress.completed} / ${statusProgress.total} 步`
+      : "";
+
+    const runStatusEl = $("runStatus");
+    if (runStatusEl) {
+      let errHtml = "";
+      if (run.error) {
+        const sug = Array.isArray(res.suggestions) && res.suggestions.length
+          ? `<br>建议：${res.suggestions.map(esc).join("；")}`
+          : "";
+        errHtml = renderNoticeHtml(run.status === "no_qualified_product" ? "warn" : "err", `${esc(run.error)}${sug}`);
+      } else if (run.status === "no_qualified_product") {
+        const sug = Array.isArray(res.suggestions) && res.suggestions.length
+          ? `<br>建议：${res.suggestions.map(esc).join("；")}`
+          : "";
+        errHtml = renderNoticeHtml("warn", `当前条件下未检索到符合准入门槛的候选商品，未进入人工定品阶段。${sug}`);
+      }
+      runStatusEl.innerHTML = `第 <span class="num">${esc(run.id)}</span> 轮 · 状态：<b>${esc(label)}</b>${esc(progress)}${errHtml}`;
+    }
+
+    // 管理员真实进度条（不虚构百分比）
+    const progWrap = $("adminProgressWrap");
+    const progFill = $("adminProgressFill");
+    if (progWrap && progFill) {
+      if (isAdmin && isRunning && statusProgress.total > 0) {
+        const pct = Math.max(0, Math.min(100, Math.round((Number(statusProgress.completed || 0) / Number(statusProgress.total)) * 100)));
+        progWrap.style.display = "block";
+        progFill.style.width = pct + "%";
+      } else {
+        progWrap.style.display = "none";
+      }
+    }
+
+    // 员工业务阶段说明（仅展示真实阶段与已耗时，不虚构百分比）
+    const staffBox = $("staffStageBox");
+    if (staffBox) {
+      if (!isAdmin && isRunning) {
+        const sel = res.selection || {};
+        const phaseDesc = run.is_two_stage
+          ? (sel.confirmed_candidate_id
+              ? "已锁定主推商品，正在基于核实信息生成口播脚本、执行方案与合规终检。"
+              : "正在执行第一阶段程序初筛，完成后将自动进入「人工定品」核对页面。")
+          : "正在拉取候选数据、生成全案文案并执行合规终检，请稍候。";
+        const elapsed = run.duration_ms != null ? `${(run.duration_ms / 1000).toFixed(1)} 秒` : "计时中";
+        staffBox.style.display = "block";
+        staffBox.innerHTML = `<div class="row" style="justify-content:space-between">
+          <span>${iconSvg("info")} ${esc(phaseDesc)}</span>
+          <span class="subtle num">已耗时：${esc(elapsed)}</span>
+        </div>`;
+      } else {
+        staffBox.style.display = "none";
+      }
+    }
+
+    // 两阶段下严格隐藏「重试生成」入口（后端返回 409 TWO_STAGE_RETRY_DISABLED）
+    const retryBtn = $("retryBtn");
+    if (retryBtn) {
+      const canRetry = !run.is_two_stage && (run.status === "failed" || run.status === "validation_failed");
+      retryBtn.style.display = canRetry ? "" : "none";
+      retryBtn.textContent = run.can_resume
+        ? "一键重试（复用已取数，不再扣分）"
+        : "一键重试（无快照，会重新取数）";
+    }
+
+    // 终态空结果/失败：单阶段与两阶段均提供返回微调条件入口（保留当前槽位条件，便于快速调整重跑）
+    const tuneBackBox = $("tuneBackBox");
+    if (tuneBackBox) {
+      const needsTuneBack = run.status === "no_qualified_product" || run.status === "failed" || run.status === "validation_failed";
+      tuneBackBox.style.display = needsTuneBack ? "block" : "none";
+    }
+
+    const snapshotBtn = $("snapshotBtn");
+    if (snapshotBtn) {
+      snapshotBtn.style.display = (isAdmin && run.pull && run.pull.products && !isRunning) ? "" : "none";
+    }
+
+    const goToBoardBtn = $("goToBoardBtn");
+    if (goToBoardBtn) {
+      goToBoardBtn.style.display = canOpenBoard(run) ? "" : "none";
+    }
+
+    const issuesEl = $("runIssues");
+    if (issuesEl) {
+      issuesEl.innerHTML = (res.issues && res.issues.length)
+        ? renderNoticeHtml("err", `<b>校验未通过：</b><br>${res.issues.map(esc).join("<br>")}`)
+        : "";
+    }
+
+    const repairsEl = $("runRepairs");
+    if (repairsEl) {
+      repairsEl.innerHTML = (res.repairs && res.repairs.length)
+        ? renderNoticeHtml("warn", `<b>价格自动修正（按候选表改回）：</b><br>${res.repairs.map(esc).join("<br>")}`)
+        : "";
+    }
+
+    const ds = res.data_source || {};
+    const duration = isRunning ? (statusProgress.duration_ms ?? run.duration_ms) : run.duration_ms;
+    const tokens = isRunning ? (statusProgress.tokens ?? run.total_tokens) : run.total_tokens;
+    const runMetaEl = $("runMeta");
+    if (runMetaEl) {
+      const parts = [
+        `耗时 ${duration == null ? "—" : (duration / 1000).toFixed(1) + " 秒"}`,
+      ];
+      if (isAdmin || tokens) parts.push(`Token ${tokens || 0}`);
+      if (ds.note) parts.push(`数据来源：${ds.note}`);
+      runMetaEl.textContent = parts.join(" · ");
+    }
+
+    const runCreditsEl = $("runCredits");
+    if (runCreditsEl) {
+      const cr = ds.credits;
+      if (cr && cr.spent !== null && cr.spent !== undefined) {
+        runCreditsEl.innerHTML =
+          `<div class="muted num" style="margin-top:6px">本轮蝉妈妈实耗 <b>${esc(cr.spent)}</b> 分` +
+          `（${esc(cr.calls || 0)} 次计费调用${cr.remaining_after !== null && cr.remaining_after !== undefined ? `，结束后余额 ${esc(cr.remaining_after)} 分` : ""}）` +
+          (ds.resumed_from ? ` · 断点续跑自第 ${esc(ds.resumed_from)} 轮` : "") + `</div>`;
+      } else if (ds.resumed_from) {
+        runCreditsEl.innerHTML = `<div class="muted" style="margin-top:6px">断点续跑自第 ${esc(ds.resumed_from)} 轮，本轮未调用蝉妈妈。</div>`;
+      } else {
+        runCreditsEl.innerHTML = "";
+      }
+    }
+
+    // 管理员展示真实 steps[] 与模型顺延观测信息
+    const stepsEl = $("runSteps");
+    if (stepsEl) {
+      if (isAdmin && Array.isArray(run.steps) && run.steps.length) {
+        stepsEl.innerHTML = `<table>
+          <thead><tr><th>步骤</th><th>状态</th><th>耗时</th><th>Token</th><th>模型观测</th></tr></thead>
+          <tbody>${run.steps.map((s) => {
+            const calls = Array.isArray(s.model_calls) ? s.model_calls : [];
+            const callSummary = calls.length
+              ? calls.map((mc) => `${mc.actual_model || "—"}${mc.failover_used ? `（顺延 ${mc.failover_count || 0} 次）` : ""}`).join("；")
+              : "—";
+            const stepChipClass = s.status === "done"
+              ? "is-done"
+              : s.status === "running"
+                ? "is-running"
+                : s.status === "failed"
+                  ? "is-failed"
+                  : "is-pending";
+            return `<tr>
+              <td>${esc(s.step)}</td>
+              <td><span class="step-chip ${stepChipClass}">${esc(formatStepStatus(s.status))}</span></td>
+              <td class="num">${esc(s.duration_ms ?? 0)}ms</td>
+              <td class="num">${esc(s.tokens || 0)}</td>
+              <td>${esc(callSummary)}</td>
+            </tr>`;
+          }).join("")}</tbody>
+        </table>`;
+      } else {
+        stepsEl.innerHTML = "";
+      }
+    }
+  }
+
+  // =========================================================================
+  // 8. 阶段 4｜全屏沉浸式看板、交付文案与四大闭环预留入口
+  // =========================================================================
+  async function ensureBoardRendered(run) {
+    const resultCard = $("resultCard");
+    const boardFrame = $("boardFrame");
+    const guideTip = $("guideTip");
+    const deliverable = $("deliverable");
+
+    if (!canOpenBoard(run)) {
+      if (resultCard) resultCard.style.display = "none";
+      return;
+    }
+
+    if (resultCard) resultCard.style.display = "block";
+    const res = run.result || {};
+    if (guideTip) guideTip.textContent = res.guide_tip || "";
+    if (deliverable) {
+      deliverable.innerHTML = res.final_deliverable
+        ? mdLite(res.final_deliverable)
+        : "<p class='muted'>本轮未返回独立 Markdown 文案，请在执行看板中查看完整方案。</p>";
+    }
+
+    if (!boardFrame) return;
+    if (res.dashboard_html) {
+      if (lastLoadedBoardRunId !== run.id || !boardFrame.srcdoc) {
+        boardFrame.srcdoc = res.dashboard_html;
+        lastLoadedBoardRunId = run.id;
+      }
+      return;
+    }
+
+    // 员工态仅有 board_available=true 时，仅在此处（status===success）按需拉取 /board HTML
+    if (lastLoadedBoardRunId === run.id && boardFrame.srcdoc) return;
+    try {
+      const resp = await fetch("/api/runs/" + run.id + "/board", {
+        headers: token ? { Authorization: "Bearer " + token } : {},
+      });
+      if (resp.ok) {
+        const html = await resp.text();
+        boardFrame.srcdoc = html;
+        lastLoadedBoardRunId = run.id;
+      } else if (resp.status === 401) {
+        fallbackToAuth("expired", "会话已失效，请重新登录后查看看板。");
+      } else {
+        boardFrame.srcdoc = "";
+      }
+    } catch (_e) {
+      // 网络波动保持现有展示
+    }
+  }
+
+  function setStage4SubView(view) {
+    const boardPane = $("boardPane");
+    const delivCard = $("deliverableCard");
+    const tabs = $("stage4ViewTabs");
+    if (tabs) {
+      tabs.querySelectorAll("button").forEach((b) => {
+        b.classList.toggle("on", b.dataset.view === view);
+      });
+    }
+    if (boardPane) boardPane.style.display = view === "board" ? "block" : "none";
+    if (delivCard) delivCard.style.display = view === "deliverable" ? "block" : "none";
+  }
+
+  function enterBoardFullscreen() {
+    const card = $("resultCard");
+    const txt = $("fullscreenBtnText");
+    if (!card) return;
+    isBoardFullscreen = true;
+    card.classList.add("board-overlay-active");
+    if (txt) txt.textContent = "退出沉浸";
+  }
+
+  function exitBoardFullscreen() {
+    const card = $("resultCard");
+    const txt = $("fullscreenBtnText");
+    if (!card) return;
+    isBoardFullscreen = false;
+    card.classList.remove("board-overlay-active");
+    if (txt) txt.textContent = "全屏沉浸";
+  }
+
+  function handleReservedAction(action) {
+    const notice = $("closedLoopNotice");
+    if (!notice) return;
+
+    if (action === "partial_edit") {
+      notice.innerHTML = renderNoticeHtml(
+        "info",
+        "<b>局部改稿（即将开放）</b>：等待后端局部改稿接口就绪。上线后可定位具体口播段落或分镜直接微调，无需整案重跑。"
+      );
+    } else if (action === "compliance_review") {
+      const res = (currentRun && currentRun.result) ? currentRun.result : {};
+      const issues = Array.isArray(res.issues) ? res.issues : [];
+      const repairs = Array.isArray(res.repairs) ? res.repairs : [];
+      const summary = issues.length
+        ? `后端终检提示 ${issues.length} 项：${issues.map(esc).join("；")}`
+        : (repairs.length
+            ? `后端终检已通过，价格自动修正 ${repairs.length} 项：${repairs.map(esc).join("；")}`
+            : "后端合规终检已通过，未检出阻断类违禁词或红词项。");
+      notice.innerHTML = renderNoticeHtml(
+        issues.length ? "warn" : "ok",
+        `<b>合规核对（当前展示后端终检结果）</b>：${summary}<br><span class="subtle">独立人工复核抽屉即将开放，前端不改写后端终检判定。</span>`
+      );
+    } else if (action === "jianying_export") {
+      notice.innerHTML = renderNoticeHtml(
+        "info",
+        "<b>剪映工程 ZIP 导出（即将开放）</b>：待后端 4A 剪映工程包接口上线后启用一键导出，当前不生成伪造文件。"
+      );
+    } else if (action === "retro_fill") {
+      notice.innerHTML = renderNoticeHtml(
+        "info",
+        "<b>复盘回填（即将开放）</b>：投放数据直连回填能力建设中；当前可直接在下方看板中导出复盘表 CSV。"
+      );
+    }
+  }
+
+  // =========================================================================
+  // 9. 运行态总调度（renderRun / loadRun / pollRun / startRun）
+  // =========================================================================
+  function renderRun(run, opts = {}) {
+    currentRunId = run.id;
+    currentRun = run;
+
+    // 更新员工本地历史索引
+    if (!isAdmin) {
+      saveStaffRunRecord({
+        id: run.id,
+        status: run.status,
+        selection_mode: run.is_two_stage ? "two_stage" : "single_stage",
+        updated_at: new Date().toISOString().slice(0, 16).replace("T", " "),
+      });
+    }
+
+    // 严格遵守看板可见门禁：非 success 或 board_available=false 时隐藏看板
+    if (!canOpenBoard(run)) {
+      const resultCard = $("resultCard");
+      if (resultCard) resultCard.style.display = "none";
+      const delivCard = $("deliverableCard");
+      if (delivCard) delivCard.style.display = "none";
+      exitBoardFullscreen();
+    }
+
+    renderStage3(run);
+
+    if (run.status === "awaiting_confirmation") {
+      renderStage2(run);
+      if (opts.autoRoute !== false) switchStage(2);
+    } else if (run.status === "success" && canOpenBoard(run)) {
+      ensureBoardRendered(run);
+      if (opts.autoRoute !== false) switchStage(4);
+    } else {
+      if (opts.autoRoute !== false) switchStage(3);
+    }
+    updateStepper();
+  }
+
+  async function loadRun(id) {
+    stopPolling();
+    const runErr = $("runErr");
+    if (runErr) runErr.innerHTML = "";
+    try {
+      const run = await fetchRunByRole(id);
+      renderRun(run, { autoRoute: true });
+      closeHistoryDrawer();
+      if (run.status === "running") {
+        pollRun(id);
       }
     } catch (e) {
-      // 临时网络波动不停止轮询；下一次读取最新进度。
-    } finally { pending = false; }
-  }, 1000);
-}
-
-async function startRun(body, opts = {}) {
-  $("runErr").innerHTML = "";
-  lastBody = body;
-  $("runBtn").disabled = true;
-  $("runBtn").textContent = "生成中…（约 2 分钟）";
-  try {
-    const r = await api("/api/runs", { method: "POST", body: JSON.stringify(body) });
-    $("statusCard").style.display = "block";
-    $("runStatus").textContent = `第 ${r.run_id} 轮运行中…`;
-    pollRun(r.run_id);
-  } catch (e) {
-    $("runBtn").disabled = false;
-    $("runBtn").textContent = "生成内容";
-    // 409 = 低余额二次确认：用户确认后带 allow_low_credit=1 重发
-    if (e.status === 409 && !opts.confirmed) {
-      if (confirm(e.message + "\n\n确定仍要继续实时取数吗？")) {
-        return startRun({ ...body, allow_low_credit: "1" }, { confirmed: true });
-      }
-      $("runErr").innerHTML = `<div class="warn">已取消。可勾选「复用本地缓存数据」或切到测试样例模式继续。</div>`;
-      return;
+      if (runErr) runErr.innerHTML = renderNoticeHtml("err", esc(e.message));
     }
-    $("runErr").innerHTML = `<div class="err">${esc(e.message)}</div>`;
   }
-}
 
-$("runBtn").onclick = async () => {
-  startRun(collectForm());
-};
-
-$("retryBtn").onclick = async () => {
-  if (!currentRunId) return;
-  const resumed = !!(currentRun && currentRun.can_resume);
-  if (!resumed && !confirm("该轮没有已取数快照，重试会重新调用蝉妈妈、可能消耗积分。继续？")) return;
-  $("retryBtn").style.display = "none";
-  $("runBtn").disabled = true;
-  $("runBtn").textContent = "重试中…";
-  try {
-    const r = await api("/api/runs/" + currentRunId + "/retry", {
-      method: "POST", body: JSON.stringify({}),
-    });
-    $("statusCard").style.display = "block";
-    $("runStatus").textContent = `第 ${r.run_id} 轮运行中…（${r.note || ""}）`;
-    pollRun(r.run_id);
-  } catch (e) {
-    $("runBtn").disabled = false;
-    $("runBtn").textContent = "生成内容";
-    if (e.status === 409 && confirm(e.message + "\n\n确定仍要继续实时取数吗？")) {
+  function pollRun(id) {
+    stopPolling();
+    let pending = false;
+    pollTimer = setInterval(async () => {
+      const timer = pollTimer;
+      if (pending) return;
+      pending = true;
       try {
-        const r2 = await api("/api/runs/" + currentRunId + "/retry", {
-          method: "POST", body: JSON.stringify({ allow_low_credit: "1" }),
+        const run = await fetchRunByRole(id);
+        if (timer !== pollTimer) return;
+        renderRun(run, { autoRoute: true });
+        if (run.status !== "running") {
+          stopPolling();
+          resetRunBtn();
+          loadHistory();
+          loadChanmamaNote();
+        }
+      } catch (e) {
+        if (e && (e.status === 401 || (e.status === 403 && e.code === "MUST_CHANGE_PASSWORD"))) {
+          stopPolling();
+        }
+        // 临时网络波动不停止轮询；下一次读取最新进度。
+      } finally {
+        pending = false;
+      }
+    }, 1000);
+  }
+
+  async function startRun(body, opts = {}) {
+    const runErr = $("runErr") || $("runErrInner");
+    if (runErr) runErr.innerHTML = "";
+    lastBody = body;
+    lastBodyRunId = null;
+    setRunBtnBusy(true, body);
+    try {
+      const r = await api("/api/runs", { method: "POST", body: JSON.stringify(body) });
+      lastBodyRunId = r.run_id;
+      runModeCache[r.run_id] = body.selection_mode;
+      if (!isAdmin) {
+        saveStaffRunRecord({
+          id: r.run_id,
+          status: r.status || "running",
+          selection_mode: body.selection_mode,
+          summary: (body.selection_criteria || body.category || "").slice(0, 28),
+          updated_at: new Date().toISOString().slice(0, 16).replace("T", " "),
         });
-        $("runStatus").textContent = `第 ${r2.run_id} 轮运行中…`;
-        pollRun(r2.run_id);
-        return;
-      } catch (e2) {
-        $("runErr").innerHTML = `<div class="err">${esc(e2.message)}</div>`;
+      }
+      const initialRun = normalizeRun({
+        id: r.run_id,
+        status: r.status || "running",
+        selection_mode: body.selection_mode,
+        board_available: false,
+      }, r.run_id);
+      renderRun(initialRun, { autoRoute: true });
+      pollRun(r.run_id);
+    } catch (e) {
+      setRunBtnBusy(false);
+      // 409 低余额二次确认：用户确认后带 "allow_low_credit":"1" 重发
+      if (e.status === 409 && !opts.confirmed) {
+        if (confirm(e.message + "\n\n确定仍要继续实时取数吗？")) {
+          return startRun({ ...body, "allow_low_credit": "1" }, { confirmed: true });
+        }
+        if (runErr) {
+          runErr.innerHTML = renderNoticeHtml("warn", "已取消。可勾选「复用本地缓存数据」或切换数据源模式后继续。");
+        }
         return;
       }
+      if (runErr) runErr.innerHTML = renderNoticeHtml("err", esc(e.message));
     }
-    $("runErr").innerHTML = `<div class="err">${esc(e.message)}</div>`;
   }
-};
 
-$("snapshotBtn").onclick = async () => {
-  if (!currentRunId) return;
-  if (!confirm("把本轮真实取到的商品/视频固化为本地样例快照？将覆盖 app/seeds 的样例文件（旧文件自动备份）。")) return;
-  try {
-    const r = await api("/api/runs/" + currentRunId + "/snapshot", {
-      method: "POST", body: "{}",
-    });
-    alert(`已固化：${r.products} 个商品、${r.videos} 条视频。\n${r.note || ""}`);
-    loadChanmamaNote();
-  } catch (e) {
-    alert("固化失败：" + e.message);
+  // =========================================================================
+  // 10. 历史记录抽屉（管理员 /api/runs，员工自动降级 localStorage）
+  // =========================================================================
+  function openHistoryDrawer() {
+    const bd = $("historyBackdrop");
+    const dr = $("historyDrawer");
+    if (bd) bd.classList.add("is-open");
+    if (dr) dr.classList.add("is-open");
+    loadHistory();
   }
-};
 
-function collectForm() {
-  const catSel = $("category").value;   // 美妆全类 / 美妆护肤 / 彩妆香氛
-  const body = {
-    category: catSel === "美妆全类" ? "美妆护肤" : catSel,
-    // 全美妆 = 没指定类目，后端会护肤+彩妆都查；只选单一类目才算指定
-    category_explicit: catSel === "美妆全类" ? "" : "1",
-    selection_criteria: $("selection_criteria").value.trim(),
-    reference_brand: $("reference_brand").value.trim(),
-    target_categories: $("target_categories").value.trim(),
-    filter_sales_period: $("filter_sales_period").value.trim(),
-    filter_price_range: $("filter_price_range").value.trim(),
-    price_is_default: priceIsDefault && $("filter_price_range").value.trim() ? "1" : "",
-    filter_efficacy: $("filter_efficacy").value.trim(),
-    sub_category: subCategory,
-    product_rank: $("product_rank").value,
-    query_scope: $("query_scope").value,
-    audience_stage: $("audience_stage").value,
-    video_rank: $("video_rank").value,
-    rank_period: $("rank_period").value,
-    benchmark_1: $("benchmark_1").value.trim(),
-    benchmark_2: $("benchmark_2").value.trim(),
-    benchmark_3: $("benchmark_3").value.trim(),
-    finished_video: $("finished_video").value.trim(),
-    reuse_cache: $("reuseCache").checked ? "1" : "",
-  };
-  return body;
-}
-
-$("downloadBoardBtn").onclick = async () => {
-  if (!currentRunId) return;
-  const res = await fetch("/api/runs/" + currentRunId + "/board", {
-    headers: { Authorization: "Bearer " + token },
-  });
-  if (!res.ok) { alert("下载失败：" + res.status); return; }
-  // 文件名优先用后端返回的「带货全案看板-品名-日期.html」（RFC 5987），取不到再回退
-  let fname = "board-run-" + currentRunId + ".html";
-  const cd = res.headers.get("Content-Disposition") || "";
-  const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
-  if (m) {
-    try { fname = decodeURIComponent(m[1]); } catch (e) { /* 保留回退名 */ }
+  function closeHistoryDrawer() {
+    const bd = $("historyBackdrop");
+    const dr = $("historyDrawer");
+    if (bd) bd.classList.remove("is-open");
+    if (dr) dr.classList.remove("is-open");
   }
-  const blob = await res.blob();
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = fname;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-};
 
-$("parseBtn").onclick = async () => {
-  const text = $("chatRequest").value.trim();
-  if (text.length < 2) { $("parseNote").innerHTML = `<div class="err">请先输入一句话需求。</div>`; return; }
-  $("parseBtn").disabled = true;
-  $("parseBtn").textContent = "提取中…";
-  try {
-    const r = await api("/api/parse-request", { method: "POST", body: JSON.stringify({ text }) });
-    const p = r.params || {};
-    const fieldMap = {
-      selection_criteria: "selection_criteria",
-      reference_brand: "reference_brand", target_categories: "target_categories",
-      filter_sales_period: "filter_sales_period", filter_price_range: "filter_price_range",
-      filter_efficacy: "filter_efficacy", benchmark_1: "benchmark_1",
-      benchmark_2: "benchmark_2", benchmark_3: "benchmark_3",
-      finished_video: "finished_video", product_rank: "product_rank",
-      query_scope: "query_scope", audience_stage: "audience_stage",
-      video_rank: "video_rank", rank_period: "rank_period",
-    };
-    let filled = 0;
-    for (const [key, id] of Object.entries(fieldMap)) {
-      if (p[key]) { $(id).value = p[key]; filled++; }
-    }
-    // 类目三选一：明确说了品类才单选，否则回落到「美妆全类」
-    const explicit = p.category_explicit === "1";
-    $("category").value = explicit
-      ? (p.category === "彩妆香氛" ? "彩妆香氛" : "美妆护肤")
-      : "美妆全类";
-    // 价格没提时，把该类目实际会用的默认档填进输入框，让用户看得见、改得动。
-    // price_is_default=1 表示这是系统默认值，用户改类目时后端会重算。
-    subCategory = p.sub_category || "";
-    let priceDefaulted = false;
-    if (p.filter_price_range) {
-      $("filter_price_range").value = p.filter_price_range;
-      priceDefaulted = p.price_is_default === "1";
-    } else {
-      $("filter_price_range").value = "";
-    }
-    priceIsDefault = priceDefaulted;
-    const src = r.source === "llm" ? "模型提取" : "本地规则提取";
-    const rankText = {
-      product_rank: { sales: "抖音销量榜", hot: "抖音热推榜", potential: "潜力爆品榜", steady: "持续好货榜", live: "直播商品榜", video: "视频商品榜", card: "商品卡榜" },
-      video_rank: { commerce: "带货视频榜", image: "图文带货榜", ai: "AI带货号", hot_video: "热门视频榜", golden: "黄金3秒台词榜", official_hot: "官方热点榜", topic: "热门话题榜" },
-      rank_period: { day: "日榜", week: "周榜", month: "月榜" },
-    };
-    const locked = ["product_rank", "video_rank", "rank_period"]
-      .filter((k) => p[k] && rankText[k][p[k]])
-      .map((k) => rankText[k][p[k]]);
-    // 没提的条件不算“没填对”：直接告诉用户系统会怎么处理，降低上手门槛
-    const notes = [];
-    notes.push(explicit
-      ? `类目：${p.category === "彩妆香氛" ? "只查彩妆" : "只查护肤"}${subCategory ? `（细分：${subCategory}）` : ""}。`
-      : "类目：没指定，护肤 + 彩妆都查。");
-    if (priceDefaulted) {
-      notes.push(`价格没提，已按${p.category === "彩妆香氛" ? "彩妆 39-199 元" : "护肤 59-299 元"}填好（可改）。`);
-    } else if (!p.filter_price_range) {
-      notes.push("价格没提：彩妆按 39-199 元、护肤按 59-299 元分档查（可改）。");
-    }
-    if (!p.product_rank) {
-      notes.push("商品默认按短视频带货优先排序，优先出达人能拍得动的品。");
-    }
-    if (!p.filter_sales_period) notes.push("销量周期没提，跟随榜单周期。");
-    if (!p.filter_efficacy) notes.push("功效人群没提，不做限制。");
-    $("parseNote").innerHTML =
-      `<div class="okmsg">${src}：已填入 ${filled} 个字段。${esc(notes.join(""))}` +
-      `${locked.length ? `已锁定榜单：${esc(locked.join(" / "))}。` : ""}${esc(r.note || "")}<br>` +
-      `您可以在下方「生成内容」表单中继续核对或补充细节条件，确认无误后再点击「生成内容」。</div>`;
-  } catch (e) {
-    $("parseNote").innerHTML = `<div class="err">${esc(e.message)}</div>`;
-  } finally {
-    $("parseBtn").disabled = false;
-    $("parseBtn").textContent = "提取参数填入表单";
-  }
-};
+  function renderHistoryItems(rows, isLocalFallback) {
+    const listEl = $("historyList");
+    const hintEl = $("historyHint");
+    if (!listEl) return;
 
-// 用户一旦手改价格，就不再是“系统默认档”，避免改类目后价格被重算覆盖
-$("filter_price_range").addEventListener("input", () => { priceIsDefault = false; });
+    if (hintEl) {
+      hintEl.textContent = isLocalFallback
+        ? "当前展示本机最近发起的轮次索引，点击可恢复对应阶段。"
+        : "点击任意轮次可自动恢复至对应阶段（待定品 / 生成中 / 看板）。";
+    }
 
-$("loginBtn").onclick = async () => {
-  $("loginErr").innerHTML = "";
-  try {
-    const r = await api("/api/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ username: $("username").value.trim(), password: $("password").value }),
-    });
-    token = r.token;
-    localStorage.setItem(TOKEN_KEY, token);
-    if (r.must_change_password) {
-      $("changeBox").style.display = "block";
-      $("loginErr").innerHTML = `<div class="warn">首次登录，请先修改初始密码。</div>`;
+    if (!rows.length) {
+      listEl.innerHTML = `<p class="muted">暂无运行记录。</p>`;
       return;
     }
-    const me = await api("/api/auth/me");
-    showWorkbench(me);
-  } catch (e) {
-    $("loginErr").innerHTML = `<div class="err">${esc(e.message)}</div>`;
-  }
-};
 
-$("changeBtn").onclick = async () => {
-  const np = $("newPassword").value;
-  if (np.length < 8) { $("loginErr").innerHTML = `<div class="err">新密码至少 8 位。</div>`; return; }
-  try {
-    await api("/api/auth/change-password", {
-      method: "POST",
-      body: JSON.stringify({ old_password: $("password").value, new_password: np }),
+    listEl.innerHTML = rows.map((r) => {
+      const label = getStatusLabel(r.status);
+      const timeStr = (r.created_at || r.updated_at || "").slice(0, 16);
+      const metaExtra = r.total_tokens !== undefined
+        ? `${r.total_tokens || 0} Tokens`
+        : (r.summary || (r.selection_mode === "two_stage" ? "两阶段人工定品" : "单阶段"));
+      return `<div class="hist hist-item" data-id="${esc(r.id)}">
+        <div class="hist-item-top">
+          <span class="num">#${esc(r.id)} · ${esc(label)}</span>
+          <span class="subtle num">${esc(timeStr)}</span>
+        </div>
+        <div class="hist-item-meta">${esc(metaExtra)}</div>
+      </div>`;
+    }).join("");
+
+    listEl.querySelectorAll(".hist").forEach((el) => {
+      el.onclick = () => loadRun(parseInt(el.dataset.id, 10));
     });
-    const me = await api("/api/auth/me");
-    showWorkbench(me);
-  } catch (e) {
-    $("loginErr").innerHTML = `<div class="err">${esc(e.message)}</div>`;
   }
-};
 
-$("logoutBtn").onclick = () => {
-  token = "";
-  localStorage.removeItem(TOKEN_KEY);
-  showLogin();
-};
+  async function loadHistory() {
+    const listEl = $("historyList");
+    if (!listEl) return;
 
-(async () => {
-  if (!token) { showLogin(); return; }
-  try {
-    const me = await api("/api/auth/me");
-    showWorkbench(me);
-  } catch (e) { showLogin(); }
+    if (!isAdmin) {
+      renderHistoryItems(loadStaffRunRecords(), true);
+      return;
+    }
+
+    try {
+      const rows = await api("/api/runs?limit=20", { skipAuthFallback: false });
+      renderHistoryItems(Array.isArray(rows) ? rows : [], false);
+    } catch (e) {
+      if (e && e.status === 403) {
+        renderHistoryItems(loadStaffRunRecords(), true);
+      } else {
+        listEl.innerHTML = renderNoticeHtml("warn", "历史记录加载失败：" + esc(e.message));
+      }
+    }
+  }
+
+  // =========================================================================
+  // 11. 事件绑定（全部加 DOM 守卫）
+  // =========================================================================
+  function bindEvents() {
+    // 顶部四阶段步进导航
+    [1, 2, 3, 4].forEach((n) => {
+      const btn = $("stepNav" + n);
+      if (btn) btn.onclick = () => switchStage(n);
+    });
+
+    // 返回阶段 1 快捷按钮（新建需求 / 微调条件）
+    ["backToStage1From2Btn", "backToStage1From3Btn", "backToStage1From4Btn"].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.onclick = () => switchStage(1);
+    });
+    const tuneBackBtn = $("tuneBackBtn");
+    if (tuneBackBtn) {
+      tuneBackBtn.onclick = () => {
+        try {
+          const bodyMatchesCurrent = Boolean(
+            lastBody && (!currentRun || !lastBodyRunId || String(lastBodyRunId) === String(currentRun.id))
+          );
+          if (bodyMatchesCurrent) {
+            restoreBodyToStage1(lastBody);
+          } else if (currentRun) {
+            restoreRunToStage1(currentRun);
+          } else if (lastBody) {
+            restoreBodyToStage1(lastBody);
+          }
+        } catch (_e) {
+          // 还原条件异常时不阻断切回阶段 1
+        }
+        switchStage(1);
+      };
+    }
+
+    const goToBoardBtn = $("goToBoardBtn");
+    if (goToBoardBtn) goToBoardBtn.onclick = () => switchStage(4);
+
+    // 历史抽屉开关
+    const histToggle = $("historyToggleBtn");
+    if (histToggle) histToggle.onclick = openHistoryDrawer;
+    const histClose = $("historyCloseBtn");
+    if (histClose) histClose.onclick = closeHistoryDrawer;
+    const histBackdrop = $("historyBackdrop");
+    if (histBackdrop) histBackdrop.onclick = closeHistoryDrawer;
+
+    // 示例短句胶囊点击填充
+    const chips = $("promptChips");
+    if (chips) {
+      chips.querySelectorAll("[data-sample]").forEach((btn) => {
+        btn.onclick = () => {
+          const chat = $("chatRequest");
+          if (chat) {
+            chat.value = btn.dataset.sample || "";
+            chat.focus();
+          }
+        };
+      });
+    }
+
+    // 表单字段变更双向同步到 6 张槽位确认卡
+    CORE_SLOTS.forEach((def) => {
+      const el = $(def.inputId);
+      if (!el) return;
+      const evt = el.tagName === "SELECT" ? "change" : "input";
+      el.addEventListener(evt, () => {
+        if (def.key === "price_range") priceIsDefault = false;
+        syncSlotFromForm(def.key, "user_override");
+        renderSlotCards();
+      });
+    });
+
+    // query_scope 与 selection_mode 联动（trend 自动回退 single_stage 避免 422）
+    const scopeEl = $("query_scope");
+    if (scopeEl) scopeEl.addEventListener("change", syncSelectionModeControl);
+    const modeEl = $("selection_mode");
+    if (modeEl) modeEl.addEventListener("change", syncSelectionModeControl);
+
+    // 自然语言提取参数
+    const parseBtn = $("parseBtn");
+    if (parseBtn) {
+      parseBtn.onclick = async () => {
+        const chatEl = $("chatRequest");
+        const parseNote = $("parseNote");
+        const text = chatEl ? chatEl.value.trim() : "";
+        if (text.length < 2) {
+          if (parseNote) parseNote.innerHTML = renderNoticeHtml("err", "请先输入一句话选品需求。");
+          return;
+        }
+        parseBtn.disabled = true;
+        parseBtn.textContent = "提取中…";
+        const resetParseBtn = () => {
+          parseBtn.disabled = false;
+          parseBtn.innerHTML = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span>提取参数</span>`;
+        };
+        try {
+          const r = await api("/api/parse-request", { method: "POST", body: JSON.stringify({ text }) });
+          const p = r.params || {};
+          const fieldMap = {
+            selection_criteria: "selection_criteria",
+            reference_brand: "reference_brand",
+            target_categories: "target_categories",
+            filter_sales_period: "filter_sales_period",
+            filter_price_range: "filter_price_range",
+            filter_efficacy: "filter_efficacy",
+            filter_min_commission: "filter_min_commission",
+            filter_min_sales: "filter_min_sales",
+            selection_scenario: "selection_scenario",
+            benchmark_1: "benchmark_1",
+            benchmark_2: "benchmark_2",
+            benchmark_3: "benchmark_3",
+            finished_video: "finished_video",
+            product_rank: "product_rank",
+            query_scope: "query_scope",
+            audience_stage: "audience_stage",
+            video_rank: "video_rank",
+            rank_period: "rank_period",
+          };
+          let filled = 0;
+          for (const [key, id] of Object.entries(fieldMap)) {
+            const el = $(id);
+            if (el && p[key] !== undefined && p[key] !== null && p[key] !== "") {
+              el.value = p[key];
+              filled++;
+            }
+          }
+
+          // 类目三选一
+          const explicit = p.category_explicit === "1";
+          const catEl = $("category");
+          if (catEl) {
+            catEl.value = explicit
+              ? (p.category === "彩妆香氛" ? "彩妆香氛" : "美妆护肤")
+              : "美妆全类";
+          }
+
+          subCategory = p.sub_category || "";
+          let priceDefaulted = false;
+          const priceEl = $("filter_price_range");
+          if (priceEl) {
+            if (p.filter_price_range) {
+              priceEl.value = p.filter_price_range;
+              priceDefaulted = p.price_is_default === "1";
+            } else {
+              priceEl.value = "";
+            }
+          }
+          priceIsDefault = priceDefaulted;
+
+          // 更新 6 张槽位确认卡（不伪造来源：用户提及的为 user_override，价格默认档为 system_default，未提及保持 unspecified）
+          slotState.price_range = p.filter_price_range
+            ? { value: p.filter_price_range, source: priceDefaulted ? "system_default" : "user_override" }
+            : { value: null, source: "unspecified" };
+          slotState.category = explicit
+            ? { value: catEl ? catEl.value : p.category, source: "user_override" }
+            : { value: null, source: "unspecified" };
+          slotState.efficacy = p.filter_efficacy
+            ? { value: p.filter_efficacy, source: "user_override" }
+            : { value: null, source: "unspecified" };
+          slotState.min_commission = (p.filter_min_commission !== undefined && p.filter_min_commission !== null && p.filter_min_commission !== "")
+            ? { value: p.filter_min_commission, source: "user_override" }
+            : { value: null, source: "unspecified" };
+          slotState.min_sales = (p.filter_min_sales !== undefined && p.filter_min_sales !== null && p.filter_min_sales !== "")
+            ? { value: p.filter_min_sales, source: "user_override" }
+            : { value: null, source: "unspecified" };
+          slotState.scenario = p.selection_scenario
+            ? { value: p.selection_scenario, source: "user_override" }
+            : { value: null, source: "unspecified" };
+
+          if (r.effective_conditions && typeof r.effective_conditions === "object") {
+            applyEffectiveConditionsToSlots(r.effective_conditions);
+          } else {
+            renderSlotCards();
+          }
+          syncSelectionModeControl();
+
+          const src = r.source === "llm" ? "模型提取" : "本地规则提取";
+          const rankText = {
+            product_rank: { sales: "抖音销量榜", hot: "抖音热推榜", potential: "潜力爆品榜", steady: "持续好货榜", live: "直播商品榜", video: "视频商品榜", card: "商品卡榜" },
+            video_rank: { commerce: "带货视频榜", image: "图文带货榜", ai: "AI带货号", hot_video: "热门视频榜", golden: "黄金3秒台词榜", official_hot: "官方热点榜", topic: "热门话题榜" },
+            rank_period: { day: "日榜", week: "周榜", month: "月榜" },
+          };
+          const locked = ["product_rank", "video_rank", "rank_period"]
+            .filter((k) => p[k] && rankText[k][p[k]])
+            .map((k) => rankText[k][p[k]]);
+
+          const notes = [];
+          notes.push(explicit
+            ? `类目：${p.category === "彩妆香氛" ? "只查彩妆" : "只查护肤"}${subCategory ? `（细分：${subCategory}）` : ""}。`
+            : "类目：未指定，护肤 + 彩妆合并检索。");
+          if (priceDefaulted) {
+            notes.push(`价格未提，已按系统默认档（${p.category === "彩妆香氛" ? "彩妆 39-199 元" : "护肤 59-299 元"}）填好，可随时覆盖。`);
+          } else if (!p.filter_price_range) {
+            notes.push("价格未指定，保持留空。");
+          }
+          if (!p.product_rank) notes.push("商品默认按短视频带货优先排序。");
+          if (!p.filter_sales_period) notes.push("销量周期未提，跟随榜单周期。");
+          if (!p.filter_efficacy) notes.push("功效人群未提，不做限制。");
+
+          if (parseNote) {
+            parseNote.innerHTML = renderNoticeHtml(
+              "ok",
+              `${esc(src)}：已填入 ${filled} 个字段。${esc(notes.join(""))}${locked.length ? `已锁定榜单：${esc(locked.join(" / "))}。` : ""}${esc(r.note || "")}<br>` +
+              `您可以在下方「生成内容」表单中继续核对或补充细节条件，确认无误后再点击「生成内容」。`
+            );
+          }
+        } catch (e) {
+          if (parseNote) parseNote.innerHTML = renderNoticeHtml("err", esc(e.message));
+        } finally {
+          resetParseBtn();
+        }
+      };
+    }
+
+    // 提交生成内容
+    const runBtn = $("runBtn");
+    ["runBtn", "runBtnInner"].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.onclick = () => startRun(collectForm());
+    });
+
+    // 单阶段失败重试（两阶段下已隐藏）
+    const retryBtn = $("retryBtn");
+    if (retryBtn) {
+      retryBtn.onclick = async () => {
+        if (!currentRunId) return;
+        if (currentRun && currentRun.is_two_stage) return;
+        const resumed = !!(currentRun && currentRun.can_resume);
+        if (!resumed && !confirm("该轮没有已取数快照，重试会重新调用蝉妈妈、可能消耗积分。继续？")) return;
+        retryBtn.style.display = "none";
+        if (runBtn) {
+          runBtn.disabled = true;
+          runBtn.textContent = "重试中…";
+        }
+        try {
+          const r = await api("/api/runs/" + currentRunId + "/retry", {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          renderRun(normalizeRun({ id: r.run_id, status: "running", board_available: false }, r.run_id), { autoRoute: true });
+          pollRun(r.run_id);
+        } catch (e) {
+          resetRunBtn();
+          if (e.status === 409 && e.code !== "TWO_STAGE_RETRY_DISABLED" && confirm(e.message + "\n\n确定仍要继续实时取数吗？")) {
+            try {
+              const r2 = await api("/api/runs/" + currentRunId + "/retry", {
+                method: "POST",
+                body: JSON.stringify({ "allow_low_credit": "1" }),
+              });
+              renderRun(normalizeRun({ id: r2.run_id, status: "running", board_available: false }, r2.run_id), { autoRoute: true });
+              pollRun(r2.run_id);
+              return;
+            } catch (e2) {
+              const runIssues = $("runIssues");
+              if (runIssues) runIssues.innerHTML = renderNoticeHtml("err", esc(e2.message));
+              return;
+            }
+          }
+          const runIssues = $("runIssues");
+          if (runIssues) runIssues.innerHTML = renderNoticeHtml("err", esc(e.message));
+        }
+      };
+    }
+
+    // 管理员快照固化
+    const snapshotBtn = $("snapshotBtn");
+    if (snapshotBtn) {
+      snapshotBtn.onclick = async () => {
+        if (!currentRunId) return;
+        if (!confirm("把本轮真实取到的商品/视频固化为本地样例快照？将覆盖 app/seeds 的样例文件（旧文件自动备份）。")) return;
+        try {
+          const r = await api("/api/runs/" + currentRunId + "/snapshot", {
+            method: "POST",
+            body: "{}",
+          });
+          alert(`已固化：${r.products} 个商品、${r.videos} 条视频。\n${r.note || ""}`);
+          loadChanmamaNote();
+        } catch (e) {
+          alert("固化失败：" + e.message);
+        }
+      };
+    }
+
+    // 阶段 4 视图切换（看板 / 交付文案）
+    const viewTabs = $("stage4ViewTabs");
+    if (viewTabs) {
+      viewTabs.querySelectorAll("button").forEach((b) => {
+        b.onclick = () => setStage4SubView(b.dataset.view);
+      });
+    }
+
+    // 全屏沉浸切换 + Esc 退出
+    const fsBtn = $("toggleFullscreenBtn");
+    if (fsBtn) {
+      fsBtn.onclick = () => {
+        if (isBoardFullscreen) exitBoardFullscreen();
+        else enterBoardFullscreen();
+      };
+    }
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        if (isBoardFullscreen) exitBoardFullscreen();
+        closeHistoryDrawer();
+      }
+    });
+
+    // 下载独立看板 .html
+    const downloadBtn = $("downloadBoardBtn");
+    if (downloadBtn) {
+      downloadBtn.onclick = async () => {
+        if (!currentRunId || !canOpenBoard(currentRun)) return;
+        const res = await fetch("/api/runs/" + currentRunId + "/board", {
+          headers: token ? { Authorization: "Bearer " + token } : {},
+        });
+        if (res.status === 401) {
+          fallbackToAuth("expired", "会话已失效，请重新登录。");
+          return;
+        }
+        if (!res.ok) {
+          alert("下载失败：" + res.status);
+          return;
+        }
+        let fname = "board-run-" + currentRunId + ".html";
+        const cd = res.headers.get("Content-Disposition") || "";
+        const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+        if (m) {
+          try { fname = decodeURIComponent(m[1]); } catch (_e) { /* 保留回退名 */ }
+        }
+        const blob = await res.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = fname;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      };
+    }
+
+    // 四大闭环预留入口点击反馈
+    const closedLoopBar = $("closedLoopBar");
+    if (closedLoopBar) {
+      closedLoopBar.querySelectorAll("[data-reserved]").forEach((btn) => {
+        btn.onclick = () => handleReservedAction(btn.dataset.reserved);
+      });
+    }
+
+    // 登录表单（支持回车提交）
+    const loginForm = $("loginForm");
+    if (loginForm) {
+      loginForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const loginErr = $("loginErr");
+        const loginBtn = $("loginBtn");
+        if (loginErr) loginErr.innerHTML = "";
+        const username = $("username") ? $("username").value.trim() : "";
+        const password = $("password") ? $("password").value : "";
+        if (!username || !password) {
+          if (loginErr) loginErr.innerHTML = renderNoticeHtml("err", "请输入账号和密码。");
+          return;
+        }
+        if (loginBtn) loginBtn.disabled = true;
+        try {
+          const r = await api("/api/auth/login", {
+            method: "POST",
+            body: JSON.stringify({ username, password }),
+            skipAuthFallback: true,
+          });
+          token = r.token || "";
+          if (r.must_change_password) {
+            const changeBox = $("changeBox");
+            const oldPassRow = $("oldPassRow");
+            if (changeBox) changeBox.style.display = "block";
+            if (oldPassRow) oldPassRow.style.display = "none";
+            if (loginErr) loginErr.innerHTML = renderNoticeHtml("warn", "首次登录或密码已重置，请先修改初始密码后再进入工作台。");
+            const npEl = $("newPassword");
+            if (npEl) npEl.focus();
+            return;
+          }
+          localStorage.setItem(TOKEN_KEY, token);
+          const me = await api("/api/auth/me");
+          showWorkbench(me);
+        } catch (err) {
+          if (err.status === 403 && err.code === "MUST_CHANGE_PASSWORD") {
+            const changeBox = $("changeBox");
+            if (changeBox) changeBox.style.display = "block";
+            if (loginErr) loginErr.innerHTML = renderNoticeHtml("warn", esc(err.message || "请先修改初始密码。"));
+          } else {
+            if (loginErr) loginErr.innerHTML = renderNoticeHtml("err", esc(err.message));
+          }
+        } finally {
+          if (loginBtn) loginBtn.disabled = false;
+        }
+      };
+    }
+
+    // 修改初始密码
+    const changeBtn = $("changeBtn");
+    if (changeBtn) {
+      changeBtn.onclick = async () => {
+        const loginErr = $("loginErr");
+        const np = $("newPassword") ? $("newPassword").value : "";
+        const oldPass = ($("password") && $("password").value)
+          || ($("oldPasswordInput") && $("oldPasswordInput").value)
+          || "";
+        if (np.length < 8) {
+          if (loginErr) loginErr.innerHTML = renderNoticeHtml("err", "新密码至少 8 位。");
+          return;
+        }
+        changeBtn.disabled = true;
+        try {
+          if (!token) {
+            const username = $("username") ? $("username").value.trim() : "";
+            if (!username || !oldPass) {
+              if (loginErr) loginErr.innerHTML = renderNoticeHtml("err", "请先输入账号与当前密码。");
+              return;
+            }
+            const lr = await api("/api/auth/login", {
+              method: "POST",
+              body: JSON.stringify({ username, password: oldPass }),
+              skipAuthFallback: true,
+            });
+            token = lr.token || "";
+          }
+          await api("/api/auth/change-password", {
+            method: "POST",
+            body: JSON.stringify({ old_password: oldPass, new_password: np }),
+            skipAuthFallback: true,
+          });
+          if (token) localStorage.setItem(TOKEN_KEY, token);
+          const me = await api("/api/auth/me");
+          showWorkbench(me);
+        } catch (e) {
+          if (loginErr) loginErr.innerHTML = renderNoticeHtml("err", esc(e.message));
+        } finally {
+          changeBtn.disabled = false;
+        }
+      };
+    }
+
+    // 退出登录
+    const logoutBtn = $("logoutBtn");
+    if (logoutBtn) {
+      logoutBtn.onclick = () => {
+        token = "";
+        currentUser = null;
+        isAdmin = false;
+        currentRun = null;
+        currentRunId = null;
+        lastLoadedBoardRunId = null;
+        localStorage.removeItem(TOKEN_KEY);
+        showLogin();
+      };
+    }
+  }
+
+  // =========================================================================
+  // 12. 启动入口
+  // =========================================================================
+  bindEvents();
+
+  (async () => {
+    if (!token) {
+      showLogin();
+      return;
+    }
+    try {
+      const me = await api("/api/auth/me");
+      showWorkbench(me);
+    } catch (_e) {
+      // api() 已统一处理 401 / 403 MUST_CHANGE_PASSWORD 回落；其它异常也安全回落登录页
+      if ($("workbench") && $("workbench").style.display !== "block") {
+        if ($("loginBox") && $("loginBox").style.display !== "block") {
+          showLogin();
+        }
+      }
+    }
+  })();
 })();

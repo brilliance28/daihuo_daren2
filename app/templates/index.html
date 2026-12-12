@@ -1,132 +1,487 @@
-<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>美妆带货智能体工作台</title><link rel="stylesheet" href="/static/styles.css"></head><body>
-<header><h1>美妆带货智能体工作台 <b>· 抖音电商</b></h1><span class="sp"></span>
-<span class="who" id="who"></span>
-<button class="btn ghost small" id="adminLink" style="display:none" onclick="location.href='/admin'">后台管理</button>
-<button class="btn ghost small" id="logoutBtn" style="display:none">退出登录</button></header>
-<main>
-<div id="loginBox" class="card login" style="display:none">
-  <h2>登录工作台</h2>
-  <p class="muted">默认管理员账号 <b>admin / admin123</b>，首次登录会强制改密码。</p>
-  <div id="loginErr"></div>
-  <label>用户名</label><input id="username" value="admin" autocomplete="username">
-  <label>密码</label><input id="password" type="password" value="admin123" autocomplete="current-password">
-  <div style="margin-top:14px"><button class="btn" id="loginBtn">登录</button></div>
-  <div id="changeBox" style="display:none;margin-top:16px;border-top:1px solid #E2E8F0;padding-top:14px">
-    <h3>首次登录，请修改初始密码</h3>
-    <label>新密码（至少 8 位）</label><input id="newPassword" type="password" autocomplete="new-password">
-    <div style="margin-top:10px"><button class="btn" id="changeBtn">修改密码并继续</button></div>
-  </div>
-</div>
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>美妆带货智能体工作台</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261211v4">
+</head>
+<body>
+  <header>
+    <div class="brand-wrap">
+      <img src="/static/brand-icon.png?v=20261211v4" alt="" class="brand-logo" onerror="this.style.display='none'">
+      <h1>美妆带货智能体工作台 <b>· 抖音电商</b></h1>
+    </div>
 
-<div id="workbench" style="display:none">
-  <div class="grid">
-    <div>
-      <div class="card">
-        <h2>说一句就行</h2>
-        <p class="muted">不用先把人群、价格、功效想清楚——“不知道带什么好”正是这个工具要解决的事。说个大概方向，系统按蝉妈妈近期榜单给候选，你再挑。</p>
-        <textarea id="chatRequest" rows="3" placeholder="例：最近什么口红好卖 / 想带个一百块以内的精华，不知道选哪个 / 换季脸泛红，有没有能带的修护品"></textarea>
-        <div style="margin-top:10px" class="row"><button class="btn" id="parseBtn">提取参数填入表单</button></div>
-        <div id="parseNote"></div>
-      </div>
-      <div class="card">
-        <h2>生成内容</h2>
-        <div id="chanmamaNote" class="muted">数据源：加载中…</div>
-        <label style="display:flex;gap:8px;align-items:flex-start;margin-top:10px;cursor:pointer">
-          <input type="checkbox" id="reuseCache" style="width:auto;margin-top:3px">
-          <span>复用本地缓存数据（仅重跑大模型与看板渲染，<b>0 蝉妈妈积分</b>）<br>
-          <span class="muted" style="font-size:12px">勾选后即使缓存过期也只读上次落盘的真实数据；调脚本、改版式时务必勾上。</span></span>
-        </label>
-        <label>类目 *</label>
-        <select id="category">
-          <option value="美妆全类">美妆全类（护肤 + 彩妆，推荐）</option>
-          <option value="美妆护肤">只护肤（面霜/精华/面膜）</option>
-          <option value="彩妆香氛">只彩妆（口红/气垫/眼影）</option>
-        </select>
-        <label>选品条件 *</label><textarea id="selection_criteria" rows="2" placeholder="用大白话写就行，例：最近好卖的口红，学生党价位"></textarea>
-        <label>价格区间条件</label><input id="filter_price_range" value="" placeholder="不填自动分档：彩妆 39-199 元 / 护肤 59-299 元；要改直接写，例：0-100元">
-        <div class="muted" style="font-size:12px;margin-top:4px">没提价格时按类目自动分档（彩妆 39-199 元、护肤 59-299 元），解析后会明填进这里，可随时改；后台也可设为“不限价格”。</div>
-        <label>销量周期条件（可空 = 跟随榜单周期）</label><input id="filter_sales_period" value="" placeholder="留空＝不定；要指定再写，例：近30天">
-        <label>功效与人群属性（可空 = 不做限制）</label><input id="filter_efficacy" value="" placeholder="留空＝不限；例：保湿、25-35岁">
-        <details class="adv" style="margin-top:14px">
-          <summary style="cursor:pointer;color:#666;font-size:13px">高级参数（一般不用改）</summary>
-        <label>参考品牌（仅当候选数据无品牌时兜底，留空=不臆造）</label><input id="reference_brand" value="" placeholder="可不填">
-        <label>目标类目（逗号分隔）</label><input id="target_categories" value="美妆护肤, 彩妆香氛">
-        <label>商品榜单锁定（输入关键词后自动识别，也可手动改）</label>
-        <select id="product_rank">
-          <option value="">自动（短视频带货优先，推荐）</option>
-          <option value="sales">抖音销量榜</option>
-          <option value="hot">抖音热推榜</option>
-          <option value="potential">潜力爆品榜</option>
-          <option value="steady">持续好货榜</option>
-          <option value="live">直播商品榜</option>
-          <option value="video">视频商品榜</option>
-          <option value="card">商品卡榜</option>
-        </select>
-        <label>视频榜单锁定（只取创作手法，不与商品匹配）</label>
-        <select id="video_rank">
-          <option value="">自动（带货视频榜）</option>
-          <option value="commerce">带货视频榜</option>
-          <option value="image">图文带货榜</option>
-          <option value="ai">AI带货号</option>
-          <option value="hot_video">热门视频榜</option>
-          <option value="golden">黄金3秒台词榜</option>
-          <option value="official_hot">官方热点榜</option>
-          <option value="topic">热门话题榜</option>
-        </select>
-        <label>榜单周期</label>
-        <select id="rank_period">
-          <option value="">自动（跟随需求）</option>
-          <option value="day">日榜</option>
-          <option value="week">周榜</option>
-          <option value="month">月榜</option>
-        </select>
-        <label>对标视频 1（链接或描述，可空）</label><input id="benchmark_1" placeholder="例：痛点对比型爆款视频链接">
-        <label>对标视频 2（可空）</label><input id="benchmark_2">
-        <label>对标视频 3（可空）</label><input id="benchmark_3">
-        <label>查询口径</label>
-        <select id="query_scope"><option value="selection">达人选品排产（默认）</option><option value="trend">大盘趋势速览</option></select>
-        <label>达人阶段（仅在达标商品内调节排序）</label>
-        <select id="audience_stage"><option value="newbie">新手跑量</option><option value="waist">腰部抢空位</option><option value="head">头部稳大盘</option></select>
-        <label>成品视频（可空）</label><input id="finished_video" placeholder="已有成品视频链接或描述">
-        </details>
-        <div style="margin-top:16px"><button class="btn" id="runBtn">生成内容</button></div>
-        <div id="runErr"></div>
-      </div>
-      <div class="card">
-        <h2>历史记录</h2>
-        <div id="historyList" class="muted">加载中…</div>
-      </div>
+    <nav class="stepper" id="stageStepper" aria-label="工作台四阶段导航" style="display:none">
+      <button type="button" class="step-pill is-active" data-stage="1" id="stepNav1">
+        <span class="step-idx">1</span><span>输入</span>
+      </button>
+      <button type="button" class="step-pill" data-stage="2" id="stepNav2" disabled>
+        <span class="step-idx">2</span><span>定品</span>
+      </button>
+      <button type="button" class="step-pill" data-stage="3" id="stepNav3" disabled>
+        <span class="step-idx">3</span><span>生成</span>
+      </button>
+      <button type="button" class="step-pill" data-stage="4" id="stepNav4" disabled>
+        <span class="step-idx">4</span><span>看板</span>
+      </button>
+    </nav>
+
+    <span class="sp"></span>
+
+    <div class="nav-actions">
+      <button type="button" class="btn ghost small" id="historyToggleBtn" style="display:none">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+        <span>历史记录</span>
+      </button>
+      <span class="who" id="who"></span>
+      <button type="button" class="btn ghost small" id="adminLink" style="display:none" onclick="location.href='/admin'">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .66.39 1.26 1 1.51.2.09.42.14.65.14H21a2 2 0 1 1 0 4h-.09c-.66 0-1.26.39-1.51 1z"/></svg>
+        <span>后台管理</span>
+      </button>
+      <button type="button" class="btn ghost small" id="logoutBtn" style="display:none">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+        <span>退出登录</span>
+      </button>
     </div>
-    <div>
-      <div class="card" id="statusCard" style="display:none">
-        <h2>运行状态</h2>
-        <div id="runStatus" class="muted"></div>
-        <div id="runIssues"></div>
-        <div id="runRepairs"></div>
-        <div id="runMeta" class="muted" style="margin-top:8px"></div>
-        <div id="runCredits" class="muted"></div>
-        <div id="runSteps" style="margin-top:10px"></div>
-        <div class="row" style="margin-top:10px">
-          <button class="btn ghost small" id="retryBtn" style="display:none">一键重试（复用已取数，不再扣分）</button>
-          <button class="btn ghost small" id="snapshotBtn" style="display:none">保存本轮真实数据为样例快照</button>
+  </header>
+
+  <main>
+    <!-- 登录卡片（左画右登 · 柔雾毛玻璃双栏） -->
+    <section id="loginBox" class="card login sheen-card stage-enter" style="display:none">
+      <div class="login-split">
+        <!-- 左侧固定主视觉 -->
+        <div class="login-hero">
+          <img class="login-hero-img" src="/static/login-hero.png?v=20261211v4" alt="" onerror="this.style.display='none'">
+          <div class="login-hero-veil"></div>
+          <div class="login-hero-body">
+            <div class="hero-advantage">
+              <span class="hero-adv-num">01</span>
+              <div><strong>数据驱动选品</strong><p>实时对接高佣货盘与人工定品卡点，减少盲选试错</p></div>
+            </div>
+            <div class="hero-advantage">
+              <span class="hero-adv-num">02</span>
+              <div><strong>合规红线终检</strong><p>内置美妆违禁词硬拦截，守住口播与交付安全</p></div>
+            </div>
+            <div class="hero-advantage">
+              <span class="hero-adv-num">03</span>
+              <div><strong>一站式成片全案</strong><p>串联 58 秒口播脚本、拍摄清单与双视图执行看板</p></div>
+            </div>
+          </div>
+        </div>
+        <!-- 右侧登录区 -->
+        <div class="login-panel">
+          <div class="login-head">
+            <img src="/static/brand-icon.png?v=20261211v4" alt="" class="login-logo" onerror="this.style.display='none'">
+            <h2 class="login-title">美妆带货达人智能体</h2>
+            <p class="login-desc">从一句话选品到人工定品、合规终检与全案看板，轻盈串联美妆带货全流程。</p>
+          </div>
+
+          <div id="loginErr"></div>
+
+          <form id="loginForm" autocomplete="on">
+            <label for="username">账号</label>
+            <input id="username" name="username" autocomplete="username" placeholder="请输入工作台账号">
+
+            <label for="password">密码</label>
+            <input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入登录密码">
+
+            <div class="login-actions">
+              <button type="submit" class="btn" id="loginBtn">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+                <span>安全登录</span>
+              </button>
+            </div>
+          </form>
+
+          <div id="changeBox" class="change-box" style="display:none">
+            <h3>修改初始密码</h3>
+            <p class="muted" style="margin:4px 0 8px">首次登录或管理员重置密码后，请设置至少 8 位的新密码再进入工作台。</p>
+            <div id="oldPassRow" style="display:none">
+              <label for="oldPasswordInput">当前密码</label>
+              <input id="oldPasswordInput" type="password" autocomplete="current-password" placeholder="请输入当前初始密码">
+            </div>
+            <label for="newPassword">新密码（至少 8 位）</label>
+            <input id="newPassword" type="password" autocomplete="new-password" placeholder="请输入至少 8 位新密码">
+            <div class="login-actions">
+              <button type="button" class="btn" id="changeBtn">修改密码并继续</button>
+            </div>
+          </div>
+
+          <p class="subtle" style="margin:18px 0 0;text-align:center">首次登录或重置密码后需修改初始密码，请妥善保管账号凭据。</p>
         </div>
       </div>
-      <div class="card" id="resultCard" style="display:none">
-        <h2>执行看板</h2>
-        <div id="boardActions" class="row" style="margin-bottom:10px">
-          <button class="btn small" id="downloadBoardBtn">下载独立看板 .html</button>
-          <span class="muted" id="guideTip"></span>
+    </section>
+
+    <!-- 四阶段渐进式工作台 -->
+    <div id="workbench" style="display:none">
+
+      <!-- ==================== 阶段 1｜居中聚焦输入与动态槽位确认卡 ==================== -->
+      <section id="stage1" class="stage-view">
+        <div class="stage1-shell">
+          <div class="card hero-card sheen-card">
+            <h2 class="hero-heading">先说一句想带什么品</h2>
+            <p class="hero-sub">不必提前整理完整参数。写下大概品类、价位、功效或场景，系统会先提取条件并标明来源，再进入人工定品与全案生成。</p>
+
+            <textarea id="chatRequest" class="chat-input" rows="3" placeholder="例：想带一款 100 元以内的修护精华，常规佣金至少 20%，近 7 天卖得稳，适合换季敏感肌"></textarea>
+
+            <div class="prompt-chips" id="promptChips" aria-label="快捷示例短句">
+              <button type="button" class="prompt-chip" data-sample="最近想带一款 100 元以内的敏感肌修护精华，常规佣金 20% 以上，近 7 天销量稳">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
+                <span>百元内修护精华 · 佣金 20%+</span>
+              </button>
+              <button type="button" class="prompt-chip" data-sample="适合学生党的显白口红，价格 39-129 元，短视频好拍出单">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
+                <span>学生党显白口红 · 短视频场景</span>
+              </button>
+              <button type="button" class="prompt-chip" data-sample="换季保湿修护面霜，近 7 日销售额 50000 元以上，适合 25-35 岁干敏皮">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
+                <span>换季保湿面霜 · 近 7 日 5 万+</span>
+              </button>
+              <button type="button" class="prompt-chip" data-sample="油皮持妆气垫，控油不暗沉，预算 59-199 元">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
+                <span>油皮持妆气垫 · 59-199 元</span>
+              </button>
+            </div>
+
+            <div class="row" style="margin-top:16px">
+              <button type="button" class="btn" id="parseBtn">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                <span>提取参数</span>
+              </button>
+              <span class="subtle">系统将自动解析核心条件并更新下方 6 张槽位确认卡</span>
+            </div>
+
+            <div id="parseNote"></div>
+
+            <div class="datasource-strip">
+              <div id="chanmamaNote" class="muted">数据源：加载中…</div>
+              <label class="cache-toggle">
+                <input type="checkbox" id="reuseCache">
+                <span>
+                  复用本地缓存数据（仅重跑大模型与看板渲染，<b>0 蝉妈妈积分</b>）<br>
+                  <span class="subtle">勾选后即使缓存过期也仅读取上次落盘的真实数据；调试脚本或复核流程时建议开启。</span>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <!-- 6 张动态槽位确认卡 -->
+          <div class="section-head">
+            <h3 class="section-title">核心筛选条件确认</h3>
+            <span class="subtle">点击任意卡片就地编辑；未指定槽位保持「—」，不填推断占位值</span>
+          </div>
+          <div class="slots-grid" id="slotCardsGrid"></div>
+
+          <!-- 主提交按钮：与 6 张槽位卡上下呼应 -->
+          <div class="slots-submit-bar" id="slotsSubmitBar">
+            <div class="mode-hint" id="modeHintText">当前为两阶段模式：初筛完成后先由您人工核对并锁定主推品。</div>
+            <button type="button" class="btn" id="runBtn">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+              <span>生成内容</span>
+            </button>
+          </div>
+          <div id="runErr"></div>
+
+          <!-- 生成内容表单与高级参数（默认折叠） -->
+          <details class="adv" id="generateFormDetails">
+            <summary>展开传统表单 / 高级参数</summary>
+            <div class="card" style="margin-top:12px" id="generateFormCard">
+              <div class="row" style="justify-content:space-between;margin-bottom:6px">
+                <h2 style="margin:0">生成内容</h2>
+                <span class="subtle">确认下方条件后提交，达人选品默认先进入「人工定品」核对</span>
+              </div>
+
+              <label for="selection_criteria">选品条件描述</label>
+              <textarea id="selection_criteria" rows="2" placeholder="用大白话写即可，例：最近好卖的修护精华，学生党价位"></textarea>
+
+              <div class="form-grid-2">
+                <div>
+                  <label for="category">类目</label>
+                  <select id="category">
+                    <option value="美妆全类">美妆全类（护肤 + 彩妆）</option>
+                    <option value="美妆护肤">美妆护肤（面霜/精华/面膜）</option>
+                    <option value="彩妆香氛">彩妆香氛（口红/气垫/眼影）</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="filter_price_range">价格区间条件</label>
+                  <input id="filter_price_range" value="" placeholder="留空由后端处理，例：39-199元">
+                </div>
+                <div>
+                  <label for="filter_efficacy">功效与人群属性</label>
+                  <input id="filter_efficacy" value="" placeholder="留空不限，例：修护、25-35岁">
+                </div>
+                <div>
+                  <label for="filter_min_commission">常规公开佣金率下限（%）</label>
+                  <input id="filter_min_commission" type="number" min="0" max="100" step="0.1" value="" placeholder="留空未指定，例：20">
+                </div>
+                <div>
+                  <label for="filter_min_sales">近 7 日销售额门槛（元）</label>
+                  <input id="filter_min_sales" type="number" min="0" step="100" value="" placeholder="留空未指定，例：50000">
+                </div>
+                <div>
+                  <label for="selection_scenario">带货场景</label>
+                  <input id="selection_scenario" value="" placeholder="留空未指定，例：换季敏肌、通勤早八">
+                </div>
+              </div>
+
+              <details class="adv" id="advancedDetails">
+                <summary>高级参数（参考品牌、榜单锁定、对标视频、查询口径与选品流程）</summary>
+              <div class="form-grid-2">
+                <div>
+                  <label for="query_scope">查询口径</label>
+                  <select id="query_scope">
+                    <option value="selection">达人选品排产（默认）</option>
+                    <option value="trend">大盘趋势速览</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="selection_mode">选品执行模式</label>
+                  <select id="selection_mode">
+                    <option value="two_stage">两阶段人工定品（推荐）</option>
+                    <option value="single_stage">单阶段自动生成</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="audience_stage">达人阶段（在达标商品内调节排序）</label>
+                  <select id="audience_stage">
+                    <option value="newbie">新手跑量</option>
+                    <option value="waist">腰部抢空位</option>
+                    <option value="head">头部稳大盘</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="filter_sales_period">销量周期条件</label>
+                  <input id="filter_sales_period" value="" placeholder="留空跟随榜单周期，例：近30天">
+                </div>
+                <div>
+                  <label for="reference_brand">参考品牌（仅候选无品牌时兜底）</label>
+                  <input id="reference_brand" value="" placeholder="可不填">
+                </div>
+                <div>
+                  <label for="target_categories">目标类目（逗号分隔）</label>
+                  <input id="target_categories" value="美妆护肤, 彩妆香氛">
+                </div>
+                <div>
+                  <label for="product_rank">商品榜单锁定</label>
+                  <select id="product_rank">
+                    <option value="">自动（短视频带货优先）</option>
+                    <option value="sales">抖音销量榜</option>
+                    <option value="hot">抖音热推榜</option>
+                    <option value="potential">潜力爆品榜</option>
+                    <option value="steady">持续好货榜</option>
+                    <option value="live">直播商品榜</option>
+                    <option value="video">视频商品榜</option>
+                    <option value="card">商品卡榜</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="video_rank">视频榜单锁定（仅取创作手法）</label>
+                  <select id="video_rank">
+                    <option value="">自动（带货视频榜）</option>
+                    <option value="commerce">带货视频榜</option>
+                    <option value="image">图文带货榜</option>
+                    <option value="ai">AI带货号</option>
+                    <option value="hot_video">热门视频榜</option>
+                    <option value="golden">黄金3秒台词榜</option>
+                    <option value="official_hot">官方热点榜</option>
+                    <option value="topic">热门话题榜</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="rank_period">榜单周期</label>
+                  <select id="rank_period">
+                    <option value="">自动（跟随需求）</option>
+                    <option value="day">日榜</option>
+                    <option value="week">周榜</option>
+                    <option value="month">月榜</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="finished_video">成品视频（可空）</label>
+                  <input id="finished_video" placeholder="已有成品视频链接或描述">
+                </div>
+                <div>
+                  <label for="benchmark_1">对标视频 1（可空）</label>
+                  <input id="benchmark_1" placeholder="例：痛点对比型爆款视频链接">
+                </div>
+                <div>
+                  <label for="benchmark_2">对标视频 2（可空）</label>
+                  <input id="benchmark_2" placeholder="可不填">
+                </div>
+              </div>
+                <label for="benchmark_3">对标视频 3（可空）</label>
+                <input id="benchmark_3" placeholder="可不填">
+              </details>
+
+              <div class="submit-bar">
+                <span class="subtle" id="modeHintTextInner">当前为两阶段模式：初筛完成后先由您人工核对并锁定主推品。</span>
+                <button type="button" class="btn" id="runBtnInner">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                  <span>生成内容</span>
+                </button>
+              </div>
+              <div id="runErrInner"></div>
+            </div>
+          </details>
         </div>
-        <iframe class="board" id="boardFrame" sandbox="allow-scripts"></iframe>
-      </div>
-      <div class="card" id="deliverableCard" style="display:none">
-        <h2>完整交付文案</h2>
-        <div id="deliverable" class="md"></div>
-      </div>
+      </section>
+
+      <!-- ==================== 阶段 2｜人工定品与可视化核对清单 ==================== -->
+      <section id="stage2" class="stage-view" style="display:none">
+        <div class="card stage2-banner">
+          <div class="row" style="justify-content:space-between;align-items:flex-start">
+            <div>
+              <h2 style="margin:0 0 6px" id="stage2Title">人工定品与核对清单</h2>
+              <div id="stage2Plan" class="muted"></div>
+              <div id="stage2PlanNotice" class="subtle" style="margin-top:4px"></div>
+            </div>
+            <button type="button" class="btn ghost small" id="backToStage1From2Btn">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+              <span>新建选品需求</span>
+            </button>
+          </div>
+          <div class="cond-pills" id="stage2Conditions"></div>
+          <div id="confirmNotice"></div>
+        </div>
+
+        <div class="candidate-grid" id="candidateGrid"></div>
+      </section>
+
+      <!-- ==================== 阶段 3｜全案生成过程态与运行状态 ==================== -->
+      <section id="stage3" class="stage-view" style="display:none">
+        <div class="stage3-shell">
+          <div class="card sheen-card" id="statusCard" style="display:none">
+            <div class="status-hero">
+              <div class="status-orb" id="statusOrb">
+                <svg class="ic-hero" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v4"/><path d="M12 18v4"/><path d="M4.93 4.93l2.83 2.83"/><path d="M16.24 16.24l2.83 2.83"/><path d="M2 12h4"/><path d="M18 12h4"/><path d="M4.93 19.07l2.83-2.83"/><path d="M16.24 7.76l2.83-2.83"/></svg>
+              </div>
+              <div style="flex:1;min-width:0">
+                <h2 style="margin:0 0 4px" id="stage3Heading">运行状态</h2>
+                <div id="runStatus" class="muted"></div>
+              </div>
+              <div class="row">
+                <button type="button" class="btn small" id="goToBoardBtn" style="display:none">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="21" x2="9" y2="9"/></svg>
+                  <span>进入执行看板</span>
+                </button>
+                <button type="button" class="btn ghost small" id="backToStage1From3Btn">
+                  <span>新建需求</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="progress-track" id="adminProgressWrap" style="display:none">
+              <div class="progress-fill" id="adminProgressFill" style="width:0%"></div>
+            </div>
+
+            <div id="staffStageBox" class="staff-stage-box" style="display:none"></div>
+
+            <div id="runIssues"></div>
+            <div id="runRepairs"></div>
+            <div id="runMeta" class="muted num" style="margin-top:10px"></div>
+            <div id="runCredits" class="muted num"></div>
+            <div id="runSteps" style="margin-top:14px"></div>
+
+            <div class="row" style="margin-top:16px">
+              <button type="button" class="btn ghost small" id="retryBtn" style="display:none">一键重试（复用已取数，不再扣分）</button>
+              <button type="button" class="btn ghost small" id="snapshotBtn" style="display:none">保存本轮真实数据为样例快照</button>
+            </div>
+
+            <!-- 终态空结果/失败回退到微调条件 -->
+            <div id="tuneBackBox" style="display:none;margin-top:16px">
+              <div class="glass-l2" style="padding:16px 18px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
+                <div>
+                  <b>没有找到合适结果？</b>
+                  <p class="subtle" style="margin:4px 0 0">可返回微调筛选条件，放宽门槛或调整描述后再次尝试。</p>
+                </div>
+                <button type="button" class="btn" id="tuneBackBtn">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 17l-4-4m0 0l4-4m-4 4h14"/></svg>
+                  <span>返回微调条件</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 阶段 4｜全屏沉浸式看板与闭环预留 ==================== -->
+      <section id="stage4" class="stage-view" style="display:none">
+        <div class="card" id="resultCard" style="display:none">
+          <div class="stage4-toolbar">
+            <div class="row">
+              <h2 style="margin:0">全案执行看板</h2>
+              <div class="tabs" style="margin:0" id="stage4ViewTabs">
+                <button type="button" class="on" data-view="board">执行看板</button>
+                <button type="button" data-view="deliverable">完整交付文案</button>
+              </div>
+            </div>
+
+            <div id="boardActions" class="row">
+              <span class="muted" id="guideTip"></span>
+              <button type="button" class="btn ghost small" id="toggleFullscreenBtn">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                <span id="fullscreenBtnText">全屏沉浸</span>
+              </button>
+              <button type="button" class="btn small" id="downloadBoardBtn">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span>下载独立看板 .html</span>
+              </button>
+              <button type="button" class="btn ghost small" id="backToStage1From4Btn">新建需求</button>
+            </div>
+          </div>
+
+          <!-- 四大闭环预留入口 -->
+          <div class="closed-loop-bar" id="closedLoopBar" aria-label="后续闭环能力预留入口">
+            <span class="closed-loop-label">工作台闭环</span>
+            <button type="button" class="btn small reserved-btn" data-reserved="partial_edit" title="即将开放·等待后端改稿接口就绪">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>
+              <span>局部改稿</span>
+            </button>
+            <button type="button" class="btn small reserved-btn" data-reserved="compliance_review" title="展示后端终检结果·独立复核抽屉即将开放">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+              <span>合规核对</span>
+            </button>
+            <button type="button" class="btn small reserved-btn" data-reserved="jianying_export" title="即将开放·待 4A 剪映导出接口上线">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+              <span>剪映工程 ZIP 导出</span>
+            </button>
+            <button type="button" class="btn small reserved-btn" data-reserved="retro_fill" title="即将开放·当前可在看板内导出复盘表 CSV">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              <span>复盘回填</span>
+            </button>
+          </div>
+          <div id="closedLoopNotice"></div>
+
+          <div id="boardPane">
+            <iframe class="board" id="boardFrame" sandbox="allow-scripts"></iframe>
+          </div>
+
+          <div id="deliverableCard" style="display:none;margin-top:16px">
+            <div class="glass-l2" style="padding:20px 24px">
+              <h3 style="margin-top:0">完整交付文案</h3>
+              <div id="deliverable" class="md"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
     </div>
-  </div>
-</div>
-</main>
-<script src="/static/app.js"></script>
-</body></html>
+  </main>
+
+  <!-- 历史记录滑出抽屉 -->
+  <div class="drawer-backdrop" id="historyBackdrop"></div>
+  <aside class="history-drawer" id="historyDrawer" aria-label="运行历史记录">
+    <div class="drawer-head">
+      <h2>历史记录</h2>
+      <button type="button" class="btn ghost small" id="historyCloseBtn">关闭</button>
+    </div>
+    <p class="subtle" id="historyHint" style="margin:0 0 10px">点击任意轮次可自动恢复至对应阶段。</p>
+    <div class="drawer-body" id="historyList">加载中…</div>
+  </aside>
+
+  <script src="/static/app.js?v=20261211v4"></script>
+</body>
+</html>
