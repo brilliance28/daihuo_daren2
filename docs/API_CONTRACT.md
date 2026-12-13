@@ -97,3 +97,25 @@
 - 每目录含 `draft_content.json`（1080×1920、30fps、58,000,000 微秒，主视频占位、口播、花字、音效标记四轨）、`draft_meta_info.json`（草稿 ID、名称、创建/修改时间、时长、画幅、帧率）、`subtitles.srt`（UTF-8 终稿口播）、`timeline_manifest.json`（`plan`、`primary`、`segments`、`shots`、`frames`、`material_rows`、`material_note`、`jianying`、`export`、`fallbacks`、`missing_lines` 等）、`README.md`（替换和核对指引）。不包含实际媒体，不承诺所有客户端版本直接打开。
 - 分段边界为 0/3/15/35/50/58 秒，`start`、`duration` 单位为微秒。剪辑清单缺项生成占位骨架；缺少可识别的终稿台词时保留时间槽，SRT 跳过该段（全部缺失时为空），不借用变体。无有效正价显示「待核对（接口未返回）」。
 - 错误：`401` 未登录或会话无效；`403 MUST_CHANGE_PASSWORD` 需先改密；`404 RUN_NOT_FOUND` 记录不存在或不可见；`404 JIANYING_PACK_NOT_AVAILABLE` 两阶段运行状态不是 `success`；`422` 路径或查询参数校验失败。
+
+### 阶段 4：全案局部改稿
+
+`POST /api/runs/{run_id}/partial-edit`，路径 `run_id` 为整数。沿用 Bearer 登录和改密要求。管理员可修改任意成功全案，员工仅可修改本人记录。同步返回，不创建新任务，不重跑选品、查询蝉妈妈或下载媒体。模型遵循全局锁和主备顺延，可能消耗模型 Token。
+
+请求 `application/json`：`{"target":"template_a","instruction":"开头改成早晨出门场景","section":"开头钩子"}`。
+
+- `target` 必填，`template_a` / `template_b` / `template_c` / `script` 分别对应 `outputs.edit_list_A` / `edit_list_B` / `edit_list_C` / `script_final`，每次只能提交一个目标。
+- `instruction` 必填字符串，去除首尾空白后 2–500 字。`section` 可选字符串，默认 `null`，向模型指定修改段落，返回的仍是完整目标正文。
+- 仅使用原锁定商品快照，未核实价格不可推算。净化后复查残留极限词、医疗及其他硬红线，复检价格、品名、五段时间轴和可解析性，再生成完整交付和看板。失败不写回原全案。
+
+`200 application/json`：`run_id: int`、`target: string`、`section: string|null`、`updated_text: string`（净化后的完整目标）、`issues: string[]`（通过时为空）、`repairs: string[]`（本次修价）、`wording_fixes: object[]`（本次措辞修改，含 `where/from/to`）、`board_available: true`、`edit_history_count: int`、`edit_record: object`。
+
+- `edit_record` 同步追加至 `result.extras.partial_edits[]`：`edited_at`（UTC ISO 8601）、`user_id`（实际操作者）、`target`、`section`、`instruction`、`model_used`（实际生效模型名）、`tokens`、`before_len`、`after_len`、`repairs`、`wording_fixes`。不返回密钥、网关或模型尝试日志。
+- 同一 `run_id` 上原子更新 `runs.result_json` 与 `runs.total_tokens`，状态保持 `success`。后续 `GET /api/runs/{run_id}/board` 读取新看板；`GET /api/runs/{run_id}/jianying-pack?plan=A` 读取新交付。只改方案 A 时更新 A 画面、花字或音效，SRT 不变；修改终稿台词会同步影响各方案共用的 SRT 和口播轨，不改三套剪辑原文。
+
+错误：
+- `401` 登录失效，`403 MUST_CHANGE_PASSWORD` 须改密；沿用 `_owned_run` 的 `403` 他人记录、`404` 记录不存在（字符串 `detail`）。路径或请求体错误沿用框架 `422` 校验列表。
+- 以下业务错误均为 `{"detail":{"code":"…","message":"…"}}`，两类终检异常额外返回对应列表：
+  - `400 PARTIAL_EDIT_TARGET_NOT_FOUND` 缺少指定正文；`409 PARTIAL_EDIT_NOT_READY` 非成功状态、缺少有效全案或主推快照。
+  - `422 PARTIAL_EDIT_REDLINE_BLOCKED`，`detail.hits: string[]` 为去重命中词；`422 PARTIAL_EDIT_VALIDATION_FAILED`，`detail.issues: string[]` 为复检问题。
+  - `409 PARTIAL_EDIT_CONFLICT` 写入前版本已变化，请刷新后再提交；`503 MODEL_FAILOVER_FAILED` 模型不可用；`500 PARTIAL_EDIT_RENDER_FAILED` 看板生成失败。

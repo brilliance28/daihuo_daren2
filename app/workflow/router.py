@@ -21,6 +21,7 @@ from app.llm.client import FailoverError
 from app.workflow import confirmation
 from app.workflow.inputs import RunInput
 from app.workflow.parse_request import parse_request
+from app.workflow.partial_edit import PartialEditIn, run_partial_edit
 from app.workflow.run import load_pull_snapshot, start_confirmed_run, start_run
 
 router = APIRouter()
@@ -76,6 +77,16 @@ def _owned_run(conn, run_id: int, user: dict):
     if user["role"] != "admin" and row["user_id"] != user["id"]:
         raise HTTPException(status_code=403, detail="无权操作他人记录")
     return row
+
+
+@router.post("/runs/{run_id}/partial-edit")
+async def partial_edit(
+    run_id: int,
+    body: PartialEditIn,
+    user: dict = Depends(deps.require_password_changed),
+    conn=Depends(deps.get_db),
+):
+    return await run_partial_edit(conn, run_id, user, body)
 
 
 class ConfirmSelectionIn(BaseModel):
