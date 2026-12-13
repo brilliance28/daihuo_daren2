@@ -13,7 +13,7 @@ from app.chanmama import client as cm
 from app.chanmama.product_details import apply_basic
 from app.db.base import connect
 from app.industry_profiles import use_profile
-from app.workflow import rules
+from app.workflow import qualification, rules
 from app.workflow.admission import evaluate_admission
 from app.workflow.products import Product, public_dict
 
@@ -42,6 +42,8 @@ def public_selection(checkpoint):
     return {
         "effective_conditions": checkpoint["effective_conditions"],
         "plan": checkpoint["decision"]["plan"], "plan_notice": checkpoint["decision"]["notice"],
+        **{key: checkpoint["decision"][key] for key in ("manual_review", "rejection_distribution", "suggestions", "benchmark_creator_tracks")
+           if key in checkpoint["decision"]},
         "candidates": [{**public_dict(Product(**row["product"])), "candidate_id": row["candidate_id"]}
                        for row in checkpoint["candidates"]],
     }
@@ -160,17 +162,29 @@ def claim_confirmation(run_id, user_id, candidate_id, fields):
         chosen = next((item for item in checkpoint["candidates"] if item["candidate_id"] == candidate_id), None)
         if chosen is None:
             raise ConfirmationError(409, "INVALID_SELECTION_CANDIDATE", "商品不在本轮候选池内")
+        if chosen["product"].get("selection_status") == "reference" or checkpoint["decision"].get("plan") in {"C_A", "C_B1", "C_B2"}:
+            raise ConfirmationError(409, "REFERENCE_ONLY_CANDIDATE", "缓存参考不能直接定品，请在原类目重新筛选")
         verified = normalize_verified(fields)
         product, basic_verified = _apply_local_basic(conn, Product(**chosen["product"]), checkpoint["mode"])
         product = merge_verified(product, verified)
         price_band = checkpoint["effective_conditions"]["price_range"]["value"]
+        if price_band and price_band.get("kind") == "single" and any("容差放宽" in s for s in product.selection_reasons):
+            from app.config import settings
+            target = price_band["target"]
+            tolerance = min(0.15, settings.selection_plan_b_price_tolerance)
+            price_band = {"min": round(target * (1-tolerance), 10), "max": round(target * (1+tolerance), 10)}
         actual = _known_price(product)
         if price_band and actual is not None and not price_band["min"] <= actual <= price_band["max"]:
             raise ConfirmationError(409, "SELECTION_OUTSIDE_PRICE_RANGE", "核实后的到手价不在本轮价格带内，请改选或重新核实")
         with use_profile(checkpoint["profile"]):
             gate = rules.four_gates(product)
+            comm = checkpoint["effective_conditions"].get("min_commission", {})
+            minimum = comm.get("value")
+            if comm.get("source") == "meeting_baseline" and minimum is not None and any("基线佣金放宽" in s for s in product.selection_reasons):
+                from app.config import settings
+                minimum = max(0, minimum - min(5, settings.selection_plan_b_commission_pp))
             admission = evaluate_admission(product, checkpoint["mode"], checkpoint["gate_mode"],
-                                           basic_info_verified=basic_verified)
+                                           basic_info_verified=basic_verified, selection_v2=True, min_commission=minimum)
         if admission["blocked"] or any(gate[key]["status"] == "❌" for key in ("compliance", "sell", "deliver")):
             raise ConfirmationError(409, "SELECTION_ADMISSION_BLOCKED", "商品未通过本轮准入复核，请改选或重新核实")
         chosen["product"] = product.as_dict()
@@ -191,7 +205,8 @@ def claim_confirmation(run_id, user_id, candidate_id, fields):
 
 def board_condition_notice(conditions):
     labels = {"price_range": "价格带", "category": "类目", "efficacy": "功效",
-              "min_commission": "常规佣金下限", "min_sales": "近7日销售额下限", "scenario": "场景"}
+              "min_commission": "常规佣金下限", "min_sales": "销售额下限", "min_volume": "销量下限",
+              "sales_period": "统计周期", "scenario": "场景"}
     sources = {"user_override": "用户指定", "meeting_baseline": "会议基线",
                "system_default": "系统默认", "unspecified": "未指定"}
     parts = []

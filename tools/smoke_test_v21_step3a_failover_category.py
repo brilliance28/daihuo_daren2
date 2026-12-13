@@ -135,7 +135,7 @@ def main(directory):
             def new_run():
                 timeouts.clear()
                 response = api.post("/api/runs", headers=sh, json={"candidate_products": TEST_CANDIDATES_JSON,
-                                    "reference_brand": "珀莱雅", "selection_criteria": "近30天销量高、适合25-35岁抗初老"})
+                                    "reference_brand": "珀莱雅", "selection_criteria": "近7天销量高"})
                 assert response.status_code == 200, response.text
                 rid = response.json()["run_id"]
                 run.TASKS[rid].join(timeout=10)

@@ -212,7 +212,7 @@ check("查口红先按“口红”查品类 ID（0 积分）", CALLS["cat"] and 
 check("查口红不再回退“护肤品”", "护肤品" not in CALLS["cat"], str(CALLS["cat"]))
 q = CALLS["product"][0]
 check("商品搜索用口红品类 ID", q.get("multi_category_id") == "cat_lip", str(q))
-check("查口红默认价格 39-199", q.get("price") == "39-199", q.get("price"))
+check("选品不前推非同口径价格和佣金", "price" not in q and "mulit_commission_rate" not in q, str(q))
 check("查口红默认排序=视频销售额倒序", q.get("sort") == "duration_aweme_amount",
       q.get("sort"))
 check("查口红不硬限定视频渠道", "most_volume" not in q, str(q.get("most_volume")))
@@ -222,9 +222,8 @@ check("返回候选全部命中唇部彩妆",
       bool(r.products) and all(any(w in p.title for w in lip_words) for p in r.products),
       "、".join(p.title for p in r.products))
 check("说明写明细分品类", "细分品类：口红" in r.note, r.note[:120])
-check("说明写明品类 ID 精确命中", "品类 ID 精确命中" in r.note, r.note[:120])
-check("说明写明短视频带货口径", "短视频" in r.note, r.note[:120])
-check("说明写明默认价格带", "39-199" in r.note, r.note[:160])
+check("说明写明短视频带货取池口径", "短视频" in r.note, r.note[:120])
+check("不把系统默认价写成有效价格门槛", "39-199" not in r.note, r.note[:160])
 
 # 同条件第二次：命中缓存，0 新请求
 n_before = len(CALLS["product"])
@@ -261,11 +260,13 @@ rl = cm.resolve_candidates("chanmama", inp_line, conn, rank="", period="",
                            client=make_client())
 check("细分未命中时回退已核实彩妆分支", any(x.get("multi_category_id") == "20574"
                                      for x in CALLS["product"]), str(CALLS["product"]))
-check("回退后仍按标题过滤掉面霜",
-      bool(rl.products) and all("面霜" not in p.title and "精华" not in p.title
-                                for p in rl.products),
-      "、".join(p.title for p in rl.products))
-check("回退时说明写明未命中/过滤", "标题/类目过滤命中" in rl.note, rl.note[:140])
+from app.chanmama.taxonomy import selection_for
+from app.workflow.qualification import rejection_details
+
+scope = selection_for(inp_line)
+check("取池保留错类证据，本地层级门禁排除面霜",
+      any("面霜" in p.title and "category_mismatch" in rejection_details(p, category_scope=scope)
+          for p in rl.products), "、".join(p.title for p in rl.products))
 
 # ---------------------------------------------------------------- 5 价格不限
 reset()
@@ -277,7 +278,7 @@ rn = cm.resolve_candidates("chanmama", inp_mask, conn, rank="", period="",
                            client=make_client())
 check("后台设为不限时不传价格", all("price" not in x for x in CALLS["product"]),
       str(CALLS["product"]))
-check("不限价格在说明里写明", "不限价格" in rn.note, rn.note[:120])
+check("默认价格不作为选品硬筛说明", "默认价格带" not in rn.note, rn.note[:120])
 del_setting(conn, "chanmama_price_default_mode")
 
 # ---------------------------------------------------------------- 6 省分默认与持久化

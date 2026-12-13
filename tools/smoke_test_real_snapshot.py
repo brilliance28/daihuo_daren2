@@ -63,6 +63,19 @@ def main() -> int:
     gates = {p.full_name: g for p, g in ranked}
     qualified, _ = qualification.partition(products, gates)
     ranked = [(p, g) for p, g, _ in qualification.sort_for_stage(qualified, "newbie")]
+    if not ranked:
+        run_id = conn.execute("INSERT INTO runs (user_id,status,inputs_json) VALUES (1,'running','{}')").lastrowid
+        conn.commit()
+        conn.close()
+
+        async def forbidden_model(*a, **k):
+            raise AssertionError("旧快照缺少常规率，不得调模型")
+
+        result = asyncio.run(execute_run(run_id, 1, RunInput(), chat_fn=forbidden_model))
+        check("旧真实快照不以通用佣金率顶替常规率", result["status"] == "no_qualified_product")
+        check("保留结构化诊断且不生成推广", result["rejection_distribution"].get("commission_missing", 0) > 0
+              and not result.get("selection") and bool(result["suggestions"]))
+        return int(bool(failed))
     primary, backups = ranked[0][0], [p for p, _ in ranked[1:3]]
     name = primary.full_name
 

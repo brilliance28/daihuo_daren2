@@ -164,6 +164,7 @@ class TwoStageSmoke(unittest.TestCase):
     def candidate_source(self, mode, inp, conn, **kwargs):
         self.takeoffs.append(mode)
         shared = dict(category="美妆护肤", commission_rate="25%", public_commission_rate="25%",
+                      search_commission_status="returned", chanxuan_commission_rate="50%", stat_period="week",
                       activity_commission_rate=50, public_commission_amount="12.50", jx_status=2,
                       activity_commission_source="jx_cos_ratio", sales_amount_7d="50000", video_count_7d=8,
                       author_channel_sales_7d="50000", author_count_7d=6, shop_score=4.8, good_rate=99,
@@ -330,7 +331,8 @@ class TwoStageSmoke(unittest.TestCase):
             now = time.time()
             for pid, number in (("fixture-one", ""), ("fixture-two", "TEST-FILING")):
                 db.execute("INSERT INTO chanmama_cache VALUES (?,?,?,?)",
-                           (cm.basic_info_cache_key(pid), json.dumps({"filing_no": number, "shop_score": 4.8}),
+                           (cm.basic_info_cache_key(pid), json.dumps({"filing_no": number, "shop_score": 4.8,
+                                                                         "category_id": "30655" if pid == "fixture-one" else ""}),
                             now, now + 600))
         self.patch(cm, "credit_snapshot", forbidden)
         rid, original = self.pause()

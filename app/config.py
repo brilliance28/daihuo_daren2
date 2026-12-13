@@ -55,6 +55,15 @@ class Settings:
     chanmama_order_profile: bool = os.environ.get("CHANMAMA_ORDER_PROFILE", "on").lower() == "on"
     chanmama_channel_metrics: bool = os.environ.get("CHANMAMA_CHANNEL_METRICS", "off").lower() == "on"
     chanmama_commerce_authors: bool = os.environ.get("CHANMAMA_COMMERCE_AUTHORS", "off").lower() == "on"
+    selection_meeting_baseline_json: str = os.environ.get("WB_SELECTION_MEETING_BASELINE_JSON", "{}")
+    selection_price_tolerance: float = 0.05
+    selection_plan_b_price_tolerance: float = 0.15
+    selection_plan_b_commission_pp: float = 5.0
+    # No approved numeric meaning of ‘slightly below’: disabled unless configured.
+    selection_plan_b_sales_shortfall: float = float(os.environ.get("WB_SELECTION_B_SALES_SHORTFALL", "0"))
+    benchmark_creator_samples_json: str = os.environ.get("WB_BENCHMARK_CREATOR_SAMPLES_JSON", "[]")
+    benchmark_fan_cutoffs: tuple[int, ...] = tuple(int(x) for x in os.environ.get(
+        "WB_BENCHMARK_FAN_CUTOFFS", "10000,100000,500000").split(","))
     # LLM 调用默认超时与重试（步骤 ② 的工作流共用）
     llm_timeout_s: float = 180.0
     llm_max_retries: int = 2

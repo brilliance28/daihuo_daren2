@@ -142,7 +142,7 @@ def main() -> int:
     # ---------- 全链路（假模型） ----------
     # 全链路自测用虚构夹具（与 fake_chat 输出一致），不碰真实快照
     from app.workflow.inputs import TEST_CANDIDATES_JSON
-    inp = RunInput(category="美妆护肤", selection_criteria="近30天销量高、适合25-35岁抗初老",
+    inp = RunInput(category="美妆护肤", selection_criteria="近期榜单热销，按销量与佣金优先",
                    candidate_products=TEST_CANDIDATES_JSON, reference_brand="珀莱雅")
     conn.execute("INSERT INTO runs (user_id, status, inputs_json) VALUES (1, 'running', '{}')")
     run_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]

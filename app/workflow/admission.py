@@ -44,7 +44,7 @@ def _num(value: object):
 
 
 def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
-                       basic_info_verified: bool = False) -> dict:
+                       basic_info_verified: bool = False, *, selection_v2=False, min_commission=15.0) -> dict:
     """评估单个商品准入。返回结构化结论。
 
     mode=sample（测试样例）只提示不阻断，保证离线演练可跑通；
@@ -131,23 +131,36 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
     #   - 采用 confirmed/commission_rate ≥ 15% 判通过；
     #   - 未核实（未参加蝉选、无任何率）→ 待核实，进商家清单，不阻断；
     #   - 公开佣金金额与蝉选率的差异不再算冲突（单位不同，无比较意义）。
-    conf_rate = _commission_num(_field(p, "commission_rate", ""))
+    if selection_v2:
+        from app.workflow import qualification
+        v2_reasons = qualification.rejection_details(
+            p, None, min_commission, demo=mode == "sample")
+        v2_reasons = {k: v for k, v in v2_reasons.items() if k.startswith(("commission", "search_commission", "compliance"))}
+        conf_rate = qualification._commission_baseline(p)
+        if conf_rate is None and mode == "sample" and not p.data_source and not p.search_commission_status:
+            conf_rate = qualification._rate(p.commission_rate)
+    else:
+        v2_reasons = {}
+        conf_rate = _commission_num(_field(p, "commission_rate", ""))
+    floor = min_commission if selection_v2 else 15
+    too_low = conf_rate is not None and floor is not None and conf_rate < floor
+    rate_basis = "常规公开口径" if selection_v2 else "蝉选口径"
     pub_amt = str(_field(p, "public_commission_amount", "") or "").strip()
-    ok_c = conf_rate is not None and conf_rate >= 15
+    ok_c = conf_rate is not None and not too_low
     checks.append({
         "item": "佣金",
         "value": (
-            f"已核实佣金率 {conf_rate:g}%（蝉选口径）" if conf_rate is not None
-            else f"佣金率待核实（公开单件佣金 {pub_amt or '暂无'} 元；接口不返回公开佣金率，未参加蝉选则无任何佣金率）"
+            f"已核实佣金率 {conf_rate:g}%（{rate_basis}）" if conf_rate is not None
+            else f"佣金率待核实（公开单件佣金 {pub_amt or '暂无'} 元，金额不能作为比例）"
         ),
         "status": "通过" if ok_c else "待核实",
         "action": "已确认" if ok_c else (
-            "佣金率低于 15% 门槛：不进排产" if conf_rate is not None
+            f"佣金率低于 {floor:g}% 门槛：不进排产" if too_low
             else "无已核实佣金率：先找商家确认实际结算比例，CTA 不承诺具体收益金额"
         ),
     })
-    if conf_rate is not None and conf_rate < 15:
-        restrictions.append(f"已核实佣金率 {conf_rate:g}% 低于 15% 门槛：不进排产，先与商家确认结算口径。")
+    if too_low:
+        restrictions.append(f"已核实佣金率 {conf_rate:g}% 低于 {floor:g}% 门槛：不进排产，先与商家确认结算口径。")
         merchant.append("提供精选联盟后台佣金设置截图（含商品 ID 与截图时间），书面说明实际结算比例及是否扣平台点。")
     elif conf_rate is None:
         restrictions.append("实际结算佣金率未确认：不得按单一口径测算收益，CTA 不得承诺具体优惠金额。")
@@ -198,13 +211,15 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
 
     # 只有“已核实为空”才阻断；接口没拉到属于无法核实，只提示进商家清单。
     # 佣金阻断条件（2026-12-06）：仅当已核实佣金率 <15% 时阻断；未核实不阻断。
-    commission_block = conf_rate is not None and conf_rate < 15
-    blocked = strict and (
-        (filing_known and not ok_filing)
+    commission_block = too_low
+    if v2_reasons:
+        restrictions.extend(v2_reasons.values())
+    blocked = bool(v2_reasons) or strict and (
+        (not selection_v2 and filing_known and not ok_filing)
         or (cert_known and need_cert and not _truthy(cert))
         or commission_block
     )
-    if not strict and (not ok_filing or not ok_c or (need_cert and not _truthy(cert))):
+    if not blocked and not strict and (not ok_filing or not ok_c or (need_cert and not _truthy(cert))):
         status = "待核实（样例/提示模式不阻断）"
     else:
         status = "阻断" if blocked else ("通过" if all(

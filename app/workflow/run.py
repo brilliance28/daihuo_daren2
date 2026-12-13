@@ -414,8 +414,30 @@ def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache
     from app.chanmama import client as cm
     from app.workflow import selection_plan as plan_select
     from app.chanmama import taxonomy
-    from app.workflow.inputs import resolve_selection_conditions
+    from app.workflow.inputs import CATEGORY_FIELDS, input_values, resolve_selection_conditions
+    from app.chanmama.rankings import detect_period
 
+    def numeric_setting(key, default):
+        try:
+            return float(get_setting(conn, key, str(default)))
+        except (TypeError, ValueError):
+            return default
+
+    explicit_conditions = input_values(inp)
+    reset_slots = set(inp.reset_selection_slots)
+    defaults = {"min_sales": numeric_setting("chanmama_min_sales_amount", qualification.DEFAULT_MIN_SALES),
+                "min_commission": numeric_setting("chanmama_min_commission", qualification.DEFAULT_MIN_COMMISSION)}
+    if "min_volume" in explicit_conditions and "min_sales" not in explicit_conditions:
+        defaults.pop("min_sales")
+    conditions = resolve_selection_conditions(explicit_conditions, system_defaults=defaults,
+                                              reset_slots=reset_slots, reset_all=inp.reset_selection_all)
+    if conditions["category"]["source"] == "meeting_baseline":
+        category_updates = {k: RunInput.model_fields[k].get_default(call_default_factory=True) for k in CATEGORY_FIELDS}
+        category_updates.update(category=conditions["category"]["value"], category_explicit="1", selection_criteria="")
+        inp = inp.model_copy(update=category_updates)
+    if conditions["sales_period"]["source"] == "meeting_baseline":
+        rank_ctx["period"] = detect_period(conditions["sales_period"]["value"]) or rank_ctx["period"]
+    fetch_error = None
     try:
         if pull is not None:
             candidates = parse_product_candidates(json.dumps(pull["products"], ensure_ascii=False), inp.reference_brand)
@@ -427,14 +449,9 @@ def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache
         else:
             source = cm.resolve_candidates(mode, inp, conn, rank=rank_ctx["product_rank"],
                                            period=rank_ctx["period"], reuse_cache=reuse_cache)
-    except cm.CandidateFilterError as exc:
-        dist = exc.detail.get("rejected") or exc.detail.get("rejection_distribution") or {}
-        raise qualification.NoQualifiedProduct(str(exc), detail={
-            "rejection_distribution": dist, "manual_compliance_review": [],
-            "suggestions": ["按淘汰明细核对佣金率、销售额、视频出单或细分词；不放宽合规要求。"],
-        }) from exc
-    except cm.LocalPoolEmptyError as exc:
-        raise qualification.NoQualifiedProduct(str(exc), detail=plan_select.select_plan([]).as_dict()) from exc
+    except (cm.CandidateFilterError, cm.LocalPoolEmptyError) as exc:
+        fetch_error = str(exc)
+        source = cm.ChanmamaResult(products=[], source="local_pool_empty", from_cache=True, note=fetch_error)
 
     def combined_pool(result):
         products = list(result.products)
@@ -448,63 +465,80 @@ def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache
 
     pool = combined_pool(source)
     official_trend = (inp.query_scope == "trend" and rank_ctx["product_rank"] == "sales"
-                      and any(p.stat_period for p in pool))
+                      and any(p.stat_period and (p.search_commission_status == "independent" or "官方商品热销榜" in p.source_note) for p in pool))
     if official_trend:
-        pool = [p for p in pool if p.stat_period == (rank_ctx["period"] or "week")]
+        pool = [p for p in pool if p.stat_period == (rank_ctx["period"] or "week")
+                and (p.search_commission_status == "independent" or "官方商品热销榜" in p.source_note)
+                and qualification.compliance_category(p) is None]
         if pool:
             decision = plan_select.PlanDecision("OFFICIAL_RANK", source.note, products=pool, pool_size=len(pool))
             return source, decision, pool, {}, {}, str(inp.audience_stage or "newbie")
     category_scope = taxonomy.selection_for(inp) if get_profile().name == "beauty" else None
-
-    def numeric_setting(key, default):
-        try:
-            return float(get_setting(conn, key, str(default)))
-        except (TypeError, ValueError):
-            return default
-
-    explicit_fields = (
-        ("price_range", "filter_price_range"), ("category", "category"), ("efficacy", "filter_efficacy"),
-        ("min_commission", "filter_min_commission"), ("min_sales", "filter_min_sales"), ("scenario", "selection_scenario"),
-    )
-    price_is_default = str(getattr(inp, "price_is_default", "") or "").strip() == "1"
-    explicit_conditions = {
-        slot: getattr(inp, name) for slot, name in explicit_fields
-        if name in inp.model_fields_set and not (slot == "price_range" and price_is_default)
-        and getattr(inp, name) not in (None, "")
-    }
-    defaults = {"min_sales": numeric_setting("chanmama_min_sales_amount", qualification.DEFAULT_MIN_SALES),
-                "min_commission": numeric_setting("chanmama_min_commission", qualification.DEFAULT_MIN_COMMISSION)}
-    conditions = resolve_selection_conditions(explicit_conditions, system_defaults=defaults)
     stage = str(inp.audience_stage or "newbie")
     if stage not in qualification.STAGE_LABELS:
         stage = "newbie"
 
-    def decide(products, prefix=""):
+    values = {key: item["value"] for key, item in conditions.items()}
+    demo = mode == "sample"
+    period = rank_ctx["period"] or "week"
+    metric = "volume" if values["min_volume"] is not None else "amount"
+    threshold = values["min_volume"] if metric == "volume" else values["min_sales"]
+    other_threshold = values["min_sales"] if metric == "volume" else None
+
+    def decide(products, prefix="", scope=category_scope, cross_level=False):
         gates = {p.full_name: gate for p, gate in biz_rules.rank_candidates(products)}
-        values = {key: item["value"] for key, item in conditions.items()}
         outcome = plan_select.select_plan(
-            products, gates,
-            values["min_sales"] if values["min_sales"] is not None else defaults["min_sales"],
-            values["min_commission"] if values["min_commission"] is not None else defaults["min_commission"],
-            stage, prefix=prefix, price_range=values["price_range"], category=values["category"],
-            efficacy=values["efficacy"], category_scope=category_scope,
+            products, gates, threshold, values["min_commission"], stage, prefix=prefix,
+            price_range=values["price_range"], category=None if cross_level else values["category"],
+            efficacy=values["efficacy"], category_scope=scope, period=period, metric=metric,
+            commission_source=conditions["min_commission"]["source"], demo=demo,
+            cross_level=cross_level, allow_cross_period=bool(prefix), min_other_sales=other_threshold,
         )
         return outcome, gates
 
     decision, gates = decide(pool)
-    if decision.exhausted and mode == "chanmama" and pull is None and not reuse_cache:
-        plan_c = cm.resolve_plan_c(inp, conn, rank=rank_ctx["product_rank"], period=rank_ctx["period"],
-                                   allow_live=not replay_no_spend)
-        if plan_c.products:
-            c_pool = combined_pool(plan_c)
-            c_decision, c_gates = decide(c_pool, "C")
+    attempts = [decision]
+    if decision.exhausted and mode in ("chanmama", "replay"):
+        cached = cm.resolve_plan_c(inp, conn, allow_live=False)
+        cached_pool = cached.products
+        scopes = [(category_scope, False)]
+        if category_scope and (category_scope.leaves or category_scope.keywords):
+            scopes.append((taxonomy.BeautySelection(category_scope.branches), True))
+        if category_scope and (category_scope.branches or category_scope.leaves or category_scope.keywords):
+            scopes.append((taxonomy.BeautySelection(), True))
+        for scope, cross_level in scopes:
+            c_decision, c_gates = decide(cached_pool, "C", scope, cross_level)
+            attempts.append(c_decision)
             if not c_decision.exhausted:
-                decision, pool, gates = c_decision, c_pool, c_gates
-                source.source, source.from_cache = plan_c.source, plan_c.from_cache
-                source.note += "｜" + plan_c.note
+                decision, gates, pool = c_decision, c_gates, cached_pool
+                source = cm.ChanmamaResult(products=pool, source="plan_c_cache", from_cache=True,
+                                           fetched_at=cached.fetched_at, note=decision.notice)
+                break
+    plan_select.finalize_diagnostics(decision, attempts)
+    if not decision.exhausted and inp.selection_mode != confirmation.TWO_STAGE and inp.query_scope != "trend":
+        manual_candidates = [product_public(p) for p in decision.products if p.selection_status in {"reference", "pending_verification"}]
+        decision.products = [p for p in decision.products if p.selection_status not in {"reference", "pending_verification"}]
+        decision.extra["pending_candidates"] = manual_candidates
+        if manual_candidates and not decision.products:
+            decision.extra["suggestions"].append("有待核验候选或缓存参考；请使用两阶段定品，不自动生成主推。")
+            decision.exhausted = True
     if decision.exhausted:
-        raise qualification.NoQualifiedProduct(decision.notice + " " + decision.suggestion, detail=decision.as_dict())
+        decision.extra["effective_conditions"] = conditions
+        raise qualification.NoQualifiedProduct(fetch_error or decision.notice, detail=decision.as_dict())
     return source, decision, pool, gates, conditions, stage
+
+
+def _original_price_ok(product, conditions):
+    band = conditions.get("price_range", {}).get("value")
+    if not band:
+        return True
+    price = qualification.actual_price(product)
+    if price is None:
+        return True  # ordinary, explicitly pending facts remain for manual review
+    if band.get("kind") == "single" and any("容差放宽" in s for s in product.selection_reasons):
+        t = min(0.15, settings.selection_plan_b_price_tolerance)
+        return round(band["target"] * (1-t), 10) <= price <= round(band["target"] * (1+t), 10)
+    return band["min"] <= price <= band["max"]
 
 
 async def execute_run(
@@ -567,6 +601,20 @@ async def execute_run(
                         "target_categories": profile.default_category}
             inp = inp.model_copy(update={key: value for key, value in defaults.items()
                 if key not in inp.model_fields_set})
+        if not confirmed and inp.query_scope == "selection":
+            from app.workflow.inputs import merge_run_input
+
+            previous = None
+            if inp.parent_run_id is not None:
+                parent = conn.execute("SELECT inputs_json FROM runs WHERE id=? AND user_id=? AND id<?",
+                                      (inp.parent_run_id, user_id, run_id)).fetchone()
+                if parent is None:
+                    raise ValueError("上一轮选品不存在或不属于当前用户")
+                previous = json.loads(parent["inputs_json"])
+            inp = merge_run_input(inp, previous)
+            persisted = inp.model_dump(exclude_unset=True)
+            persisted.pop("selection_api_key", None)
+            _update_run(conn, run_id, inputs_json=json.dumps(persisted, ensure_ascii=False))
         if not two_stage or confirmed:
             chain = get_model_chain(conn)
             cfg = chain[0]
@@ -619,6 +667,8 @@ async def execute_run(
             ranked = [(p, gates_map.get(p.full_name) or biz_rules.four_gates(p)) for p in candidates]
             decision_data = decision.as_dict()
         inp.effective_selection_conditions = effective_conditions
+        if not confirmed:
+            decision_data["benchmark_creator_tracks"] = biz_rules.benchmark_creator_tracks()
         if two_stage and not confirmed and inp.query_scope != "trend":
             if mode == "chanmama" and pull is None:
                 save_pull_snapshot(conn, run_id, mode, pool, None)
@@ -758,7 +808,7 @@ async def execute_run(
 
         basic_cap = cm_basic.basic_info_limit(conn)
         # 复用缓存 / 断点续跑时只读缓存，绝不偷偷发真实请求
-        allow_live = not (reuse_cache or pull is not None)
+        allow_live = not (reuse_cache or pull is not None or decision_data.get("plan") == "C")
         basic_map: dict = {}
         if mode == "chanmama" and backfill_on:
             detail_products = [sel.primary] if confirmed else [sel.primary, *sel.backups]
@@ -802,9 +852,16 @@ async def execute_run(
                           for p, g in ranked]
             gates_map = {p.full_name: g for p, g in ranked}
             primary_gate = gates_map.get(sel.primary.full_name) or primary_gate
+        comm = effective_conditions.get("min_commission", {})
+        commission_min = comm.get("value")
+        if comm.get("source") == "meeting_baseline" and commission_min is not None and any("基线佣金放宽" in x for x in sel.primary.selection_reasons):
+            commission_min = max(0, commission_min - min(5, settings.selection_plan_b_commission_pp))
         admission = confirmed["admission"] if confirmed and not basic_verified else evaluate_admission(
             sel.primary, mode, gate_mode, basic_info_verified=basic_verified,
+            selection_v2=True, min_commission=commission_min,
         )
+        if not _original_price_ok(sel.primary, effective_conditions):
+            raise AdmissionBlocked("详情回填确认到手价超出本轮价格条件，不能进入推广生成。")
         if admission["blocked"]:
             raise AdmissionBlocked(block_message(admission, sel.primary.full_name))
         admission_facts = format_admission_facts(admission)
@@ -828,7 +885,7 @@ async def execute_run(
         else:
             if mode == "chanmama" and sel.primary.promotion_id:
                 video_result = cm_videos.resolve_product_video_funnel(
-                    mode, sel.primary, conn, reuse_cache=reuse_cache,
+                    mode, sel.primary, conn, reuse_cache=reuse_cache or not allow_live,
                     keyword=cm_videos.video_search_keyword(inp),
                     rank=rank_ctx["video_rank"], period=rank_ctx["period"],
                     min_fetched_at=0.0 if confirmed else chanmama_result.fetched_at,
@@ -838,7 +895,7 @@ async def execute_run(
                     mode, conn=conn,
                     keyword=cm_videos.video_search_keyword(inp),
                     rank=rank_ctx["video_rank"], period=rank_ctx["period"],
-                    reuse_cache=reuse_cache, min_fetched_at=0.0 if confirmed else chanmama_result.fetched_at,
+                    reuse_cache=reuse_cache or not allow_live, min_fetched_at=0.0 if confirmed else chanmama_result.fetched_at,
                 )
         _record_step(conn, run_id, "video_benchmark",
                      "success",  # 无匹配样本是可正常降级的业务结果
@@ -855,6 +912,7 @@ async def execute_run(
                 for p, g in ranked
             },
             "tiers": biz_rules.talent_tiers(candidates, gates_map),
+            "benchmark_creator_tracks": decision_data.get("benchmark_creator_tracks") or biz_rules.benchmark_creator_tracks(),
             "primary_gate": primary_gate,
             "video_benchmarks": video_result.videos,
             "video_evidence": video_result.evidence,

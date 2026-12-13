@@ -428,11 +428,11 @@ def _flex_from_cache(conn: sqlite3.Connection, key: str, brand: str = "") -> lis
         return []
 
 
-def read_product_pool(conn: sqlite3.Connection, key: str = "") -> dict:
+def read_product_pool(conn: sqlite3.Connection, key: str = "", *, separate_periods=False) -> dict:
     """读取真实历史商品快照；最新记录优先，不把不同窗口的数值拼到一起。"""
     rows = conn.execute(
         "SELECT cache_key, payload_json, fetched_at FROM chanmama_cache"
-        " WHERE cache_key NOT GLOB 'vmethod_*' AND cache_key NOT GLOB 'basic_*'"
+        " WHERE cache_key NOT GLOB 'vmethod_*' AND cache_key NOT GLOB 'basic_*' AND cache_key NOT GLOB 'detail_*'"
         " ORDER BY fetched_at DESC, cache_key"
     )
     payload, batches = [], set()
@@ -456,7 +456,12 @@ def read_product_pool(conn: sqlite3.Connection, key: str = "") -> dict:
             latest = max(latest, float(row["fetched_at"]))
             identity = {str(item[k]).strip() for k in ("product_id", "promotion_id") if item.get(k)}
             title = clean(item["title"])
-            duplicate = bool(identity & ids or title in titles)
+            if separate_periods:
+                period = str(item.get("stat_period") or item.get("stat_window") or "")
+                identity = {(x, period) for x in identity}
+                title = (title, period)
+            # Stable product IDs should not collide just because titles are identical.
+            duplicate = bool(identity & ids or (not identity and title in titles))
             ids.update(identity)
             titles.add(title)
             if not duplicate:
@@ -944,6 +949,25 @@ def _normalize_high_commission_rate(value):
     return number if 1 <= number <= 100 else None
 
 
+def _search_evidence(raw):
+    from app.workflow.products import _percent_value
+
+    keys = ("关联带货达人数", "关联的带货达人数")
+    values = {key: raw[key] for key in keys if key in raw}
+    counts = {key: int(str(value).strip()) for key, value in values.items()
+              if str(value).strip().isdigit() and int(str(value).strip()) > 0}
+    conflict = len(set(counts.values())) > 1
+    count = None if conflict else next(iter(counts.values()), None)
+    official = raw.get("_official_rank", False)
+    cx = _percent_value(raw.get("蝉选佣金比例"))
+    public_key = next((k for k in ("商品公开佣金率", "公开佣金率", "公开佣金比例", "佣金比例")
+                       if _percent_value(raw.get(k)) is not None), "")
+    public = _percent_value(raw.get(public_key)) if public_key else None
+    return (cx, public, public_key, "independent" if official else ("returned" if cx else "not_returned"),
+            count, {"raw": values, "sources": {k: "chanmama_api:" + k for k in values},
+                    "status": "unverified" if conflict else ("returned" if count else "not_returned")})
+
+
 def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
                       window: str, brand: str) -> dict:
     """把一条已通过硬清洗的原始报文映射为统一候选字典。
@@ -953,8 +977,10 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
     cat = raw.get("分类信息") or {}
     tags = [str(x).strip() for x in (raw.get("商品属性标签") or []) if str(x).strip()]
     public = str(raw.get("商品公开佣金") or "").strip()
-    cmm_rate = str(raw.get("_adopted_commission") or "").strip()
-    source_note = str(raw.get("_commission_source_note") or "").strip()
+    cx, public_ratio, public_key, search_status, count, count_evidence = _search_evidence(raw)
+    cmm_rate = f"{cx:g}%" if cx else ""
+    source_note = (str(raw.get("_commission_source_note") or "") if raw.get("_commission_source") == "相似高佣" and not cx
+                   else "蝉选佣金比例" if cx else "")
     public_amt = _amount(public)
     jx_status = raw.get("jx_status")
     is_jx_high = str(jx_status).strip() == "2" if jx_status is not None else None
@@ -969,9 +995,7 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
     )
     if activity_rate is None:
         activity_source = "none"
-    public_rate = cmm_rate if raw.get("_commission_source") == "公开佣金" else ""
-    if (public_rate is None or str(public_rate).strip() == "") and raw.get("商品公开佣金率") is not None:
-        public_rate = raw.get("商品公开佣金率")
+    public_rate = f"{public_ratio:g}%" if public_ratio is not None else ""
     promotion_id = str(raw.get("promotion_id") or raw.get("商品 ID") or "").strip()
     product_id = str(raw.get("product_id") or "").strip()
     return {
@@ -980,10 +1004,9 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
         "price": "",  # 接口未返回到手价，严禁推断
         "price_status": PRICE_GUIDANCE,
         "commission_rate": cmm_rate,
-        "commission_rate_status": (source_note or "已核实：蝉选佣金率") if cmm_rate else "待核实：无可用佣金率",
-        "chanxuan_commission_rate": (
-            cmm_rate if raw.get("_commission_source") == "蝉选佣金" else ""
-        ),
+        "commission_rate_status": source_note or "待核实：无可用佣金率",
+        "chanxuan_commission_rate": cmm_rate,
+        "search_commission_status": search_status,
         "jx_cos_ratio": raw.get("jx_cos_ratio"),
         "activity_cos_ratio_trans": raw.get("activity_cos_ratio_trans"),
         "public_commission_rate": public_rate,
@@ -1010,9 +1033,13 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
         "good_rate": raw.get("好评率"),
         "filing_no": str(raw.get("备案号（仅美妆）") or raw.get("备案号") or "").strip(),
         "coupon_activity": str(raw.get("优惠券") or raw.get("活动机制") or "").strip(),
-        "sales_amount_7d": str(raw.get("周期内销售额") or "暂无"),
-        "sales_volume_7d": str(raw.get("周期内销量") or "暂无"),
-        "author_count_7d": raw.get("关联带货达人数"),
+        "period_sales_amount": raw.get("周期内销售额"),
+        "period_sales_volume": raw.get("周期内销量"),
+        "stat_period": {1: "day", 7: "week", 30: "month"}.get(day_type, ""),
+        "sales_amount_7d": str(raw.get("周期内销售额") or "暂无") if day_type == 7 else "",
+        "sales_volume_7d": str(raw.get("周期内销量") or "暂无") if day_type == 7 else "",
+        "author_count_7d": count if day_type == 7 else None,
+        "author_count_evidence": count_evidence,
         "video_count_7d": raw.get("关联带货视频数"),
         "live_count_7d": raw.get("关联带货直播数"),
         "author_channel_sales_7d": str(raw.get("周期内的视频销售额") or "暂无"),
@@ -1037,6 +1064,11 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
             "filing_no": {"value": (raw.get("备案号（仅美妆）") or raw.get("备案号")) or None,
                           "status": "returned" if (raw.get("备案号（仅美妆）") or raw.get("备案号")) else "not_returned",
                           "source": "chanmama_api" if (raw.get("备案号（仅美妆）") or raw.get("备案号")) else "none"},
+            "public_commission_rate": {"value": public_rate or None, "status": "returned" if public_rate else "not_returned",
+                                       "source": "chanmama_api:" + public_key if public_key else "none"},
+            "author_count_7d": {"value": count if day_type == 7 else None,
+                               "status": count_evidence["status"] if day_type == 7 else "not_returned",
+                               "source": "chanmama_api" if count_evidence["raw"] else "none"},
             "actual_price": {"value": None, "status": "not_returned", "source": "none"},
             "jx_status": {"value": jx_status, "status": "returned" if jx_status is not None else "not_returned", "source": "chanmama_api" if jx_status is not None else "none"},
             "activity_commission_rate": {"value": activity_rate, "status": "returned" if activity_rate is not None else ("unverified" if (activity_raw is not None or jx_raw is not None) else "not_returned"), "source": activity_source},
@@ -1047,7 +1079,7 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
                 for key, raw_key in {
                     "daily_price": "日常价", "coupon_activity": "优惠券", "total_stock": "总库存",
                     "high_commission_expiry": "高佣活动到期时间", "high_commission_days_remaining": "高佣活动剩余天数",
-                    "rank": "榜单排名", "author_count_7d": "关联带货达人数",
+                    "rank": "榜单排名",
                     "single_product_audience": "单品成交画像", "shop_score": "店铺的体验评分",
                     "product_score": "商品体验分", "merchant_score": "商家体验分", "logistics_score": "物流体验分",
                 }.items()
@@ -1086,7 +1118,7 @@ class ChanmamaClient:
                        precise: str = "", price_defaulted: bool = False,
                        relaxed_gate: bool = False,
                        category_id_override: str = "",
-                       cache_suffix: str = "", promotion_window: str = "") -> ChanmamaResult:
+                       cache_suffix: str = "", promotion_window: str = "", selection_v2: bool = False) -> ChanmamaResult:
         # 未提价格 → 按类目默认档（彩妆 39-199 / 护肤 59-299）或后台“不限”。
         # 缓存 key 用“用户原文价格”（或该类目默认档），保证历史缓存仍能精确命中；
         # 请求参数用归一化后的价格。
@@ -1105,6 +1137,9 @@ class ChanmamaClient:
                 _c0.close()
         if price_defaulted and eff_price:
             price_basis = f"未提价格，按{default_price_label(category)}默认档（可改）"
+        if selection_v2:
+            eff_price, key_price, price_basis = "", "", ""
+            cache_suffix = "selection_v2"
         key = cache_key(category, sales_period, key_price, efficacy, brand,
                         rank, period, precise)
         if cache_suffix:
@@ -1130,6 +1165,15 @@ class ChanmamaClient:
                     # 回放 / 复用缓存：不读 Key、不联网、不扣积分，只用历史缓存。
                     # 复用缓存（后台勾选）语义更严：哪怕过期也只读上次落盘的数据，
                     # 没有缓存就明确报错，绝不悄悄转成实时请求去花钱。
+                    if selection_v2:
+                        exact = _read_cache(conn, key)
+                        return ChanmamaResult(
+                            products=parse_candidates(json.dumps(exact["payload"], ensure_ascii=False), brand) if exact else [],
+                            flex_products=_flex_from_cache(conn, flex_key, brand),
+                            source="chanmama_reuse" if reuse_cache else "chanmama_replay", from_cache=True,
+                            fetched_at=exact["fetched_at"] if exact else 0.0,
+                            note="本地同条件缓存（0 积分）；更宽缓存由 Plan C 分级读取。",
+                        )
                     cached = read_product_pool(conn, key)
                     if not cached["payload"]:
                         raise LocalPoolEmptyError(
@@ -1209,6 +1253,7 @@ class ChanmamaClient:
                     if gap < min_interval:
                         time.sleep(min_interval - gap)
                 fetch_params = {
+                    "selection_v2": selection_v2,
                     "category": category,
                     "sales_period": sales_period,
                     "price_range": eff_price,
@@ -1307,13 +1352,8 @@ class ChanmamaClient:
                     raw.setdefault("商品的标题", raw.get("商品标题") or raw.get("title") or raw.get("商品名称"))
                     if not clean(raw.get("商品的标题")):
                         continue
-                    rate, source, note = _pick_commission(raw)
-                    row = _raw_to_candidate(dict(raw, _adopted_commission=rate,
-                                                 _commission_source=source, _commission_source_note=note),
-                                            days, now.isoformat(), window, "")
-                    row.update(rank=raw.get("榜单排名") or index, source_note=label,
-                               stat_period=period or "week", period_sales_amount=row["sales_amount_7d"],
-                               period_sales_volume=row["sales_volume_7d"])
+                    row = _raw_to_candidate(dict(raw, _official_rank=True), days, now.isoformat(), window, "")
+                    row.update(rank=raw.get("榜单排名") or index, source_note=label, stat_period=period or "week")
                     if days != 7:
                         for name in ("sales_amount_7d", "sales_volume_7d", "author_count_7d", "video_count_7d",
                                      "live_count_7d", "author_channel_sales_7d"):
@@ -1641,7 +1681,9 @@ class ChanmamaClient:
                 "sort": rank_options["opts"]["sort"],
                 "page": 1,
             }
-            if price:
+            if params.get("selection_v2"):
+                q.pop("mulit_commission_rate", None)
+            elif price:
                 q["price"] = price
             extra = {k: v for k, v in rank_options["opts"].items() if k != "sort"}
             if video_first:
@@ -1665,6 +1707,8 @@ class ChanmamaClient:
             res = _request(category_id)
             raw_list = _extract(res)
         except ChanmamaError as exc:
+            if params.get("selection_v2") and sub_id and _subcategory_rejected(exc):
+                return []
             if not (sub_id and _subcategory_rejected(exc)):
                 raise
             category_id = fallback_id
@@ -1677,7 +1721,7 @@ class ChanmamaClient:
             raw_list = _extract(res)
 
         # 精准子类目返回空列表同样回退一次大类（同样不传 most_volume，按视频销售额排序）。
-        if not raw_list and sub_id:
+        if not raw_list and sub_id and not params.get("selection_v2"):
             category_id = fallback_id
             precise_id = ""
             params["category_fallback_reason"] = (
@@ -1686,6 +1730,18 @@ class ChanmamaClient:
             )
             res = _request(category_id)
             raw_list = _extract(res)
+
+        if params.get("selection_v2"):
+            params["category_id_used"] = category_id
+            if raw_list:
+                _dump_last_raw_search(raw_list, _build_query(category_id), conn)
+            now = datetime.now(timezone(timedelta(hours=8)))
+            window = f"近{day_type}天（T+1，统计窗口 {(now - timedelta(days=day_type)).date()} 至 {(now - timedelta(days=1)).date()}）"
+            rows = [_raw_to_candidate(dict(raw, _official_rank=official_video), day_type, now.isoformat(),
+                                      window, params.get("brand", "")) for raw in raw_list[:MAX_FLEX_CANDIDATES]
+                    if isinstance(raw, dict) and clean(raw.get("商品的标题"))]
+            params["_flex_candidates"] = rows[MAX_CANDIDATES:]
+            return rows[:MAX_CANDIDATES]
 
         if not raw_list:
             raise ChanmamaError("蝉妈妈实时接口本次未返回商品（可能是权限或筛选过窄），不编造数据")
@@ -1943,40 +1999,17 @@ def resolve_plan_c(inp, conn: sqlite3.Connection | None = None, *,
                    rank: str = "", period: str = "",
                    reuse_cache: bool = False, allow_live: bool = True,
                    client: ChanmamaClient | None = None) -> ChanmamaResult:
-    """Plan C：回退一级大类重拉一页（最多 +1 次取数）。
-
-    只用白名单大类 ID（美妆护肤/彩妆香氛同为 8），强制
-    sort=duration_aweme_amount；接口查参降到硬底线 10-，
-    本地仍由 selection_plan 重跑 A → B 并死守硬底线。
-    replay / 复用缓存 / 断点续跑一律只读缓存，绝不联网。
-    """
+    """Read a wider historical pool; Plan C never sends a request."""
     c = client or ChanmamaClient(conn)
-    big = FULL if get_profile().name == "beauty" else normalize_target_categories(inp.target_categories or inp.category)
-    raw_price = "" if str(getattr(inp, "price_is_default", "") or "").strip() == "1" \
-        else getattr(inp, "filter_price_range", "")
+    db = conn or c._get_conn()
     try:
-        result = c.get_candidates(
-            category=big,
-            sales_period=inp.filter_sales_period,
-            price_range=raw_price,
-            efficacy=inp.filter_efficacy,
-            brand="",
-            rank=rank, period=period,
-            allow_stale=not allow_live,
-            reuse_cache=reuse_cache or not allow_live,
-            precise="",  # 大类重拉：不再按细分词过滤
-            price_defaulted=not str(raw_price or "").strip(),
-            relaxed_gate=True,
-            category_id_override=get_profile().category_ids[big],
-            cache_suffix="plan_c",
-        )
-        result.note = "Plan C 扩类目重拉（一级大类 " + big + "，最多 +1 次取数）｜" + result.note
-        return result
-    except Exception as exc:
-        return ChanmamaResult(
-            products=[], source="plan_c_unavailable", from_cache=True,
-            note=f"Plan C 扩类目重拉不可用：{exc}",
-        )
+        cached = read_product_pool(db, separate_periods=True)
+        products = parse_candidates(json.dumps(cached["payload"], ensure_ascii=False))
+        return ChanmamaResult(products=products, source="plan_c_cache", from_cache=True,
+                              fetched_at=cached["fetched_at"], note="Plan C 本地商品池（0 积分）")
+    finally:
+        if conn is None and c._conn is None:
+            db.close()
 
 
 def resolve_candidates(mode: str, inp, conn: sqlite3.Connection | None = None,
@@ -2023,6 +2056,7 @@ def resolve_candidates(mode: str, inp, conn: sqlite3.Connection | None = None,
             rank=rank, period=period, allow_stale=replay, reuse_cache=reuse, precise=precise,
             price_defaulted=not str(raw_price or "").strip(),
             promotion_window=getattr(inp, "promotion_window", ""),
+            selection_v2=getattr(inp, "query_scope", "") == "selection",
         )
     # sample 模式
     from app.workflow.products import parse_candidates as _parse

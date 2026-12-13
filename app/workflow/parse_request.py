@@ -37,6 +37,7 @@ FIELDS = [
     "rank_period",
     "filter_min_commission",
     "filter_min_sales",
+    "filter_min_volume",
     "selection_scenario",
 ]
 
@@ -112,8 +113,8 @@ def detect_category(text: str) -> tuple[str, list[str]]:
     return best[0], best[1]
 
 _URL_RE = re.compile(r"https?://[^\s，,、；;]+")
-_PRICE_RE = re.compile(r"(\d+)\s*[-~到]\s*(\d+)\s*元")
-_PRICE_MAX_RE = re.compile(r"(\d+)\s*(?:元|块)?\s*(?:以内|以下)")
+_PRICE_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:元|块)?\s*[-~～–—到至]\s*(\d+(?:\.\d+)?)\s*(?:元|块)")
+_PRICE_MAX_RE = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*(?:元|块)\s*(?:以内|以下|封顶)|(?:(?:到手价|价格|客单价|预算)\s*)?(?:不超过|不高于|最多|上限(?:为|是)?|≤)\s*(\d+(?:\.\d+)?)\s*(?:元|块)(?![\d.])|(?:到手价|价格|客单价|预算)\s*(?:不超过|不高于|最多|上限(?:为|是)?|≤)\s*(\d+(?:\.\d+)?)(?![\d.%％])")
 _AGE_RE = re.compile(r"(\d+)\s*[-~到]\s*(\d+)\s*岁")
 
 
@@ -139,17 +140,23 @@ def extract_by_rules(text: str) -> dict:
             p["reference_brand"] = b
             break
     m = _PRICE_RE.search(t)
+    m2 = _PRICE_MAX_RE.search(t)
+    ceiling = float(next(x for x in m2.groups() if x is not None)) if m2 else None
     if m:
-        p["filter_price_range"] = f"{m.group(1)}-{m.group(2)}元"
+        high = min(float(m[2]), ceiling) if ceiling is not None else float(m[2])
+        p["filter_price_range"] = f"{m[1]}-{high:g}元"
     else:
-        m2 = _PRICE_MAX_RE.search(t)
-        if m2:
-            p["filter_price_range"] = f"0-{m2.group(1)}元"
+        if ceiling is not None:
+            p["filter_price_range"] = f"0-{ceiling:g}元"
         else:
-            for words, rng in PRICE_HINTS:
-                if any(w in t for w in words):
-                    p["filter_price_range"] = rng
-                    break
+            single = re.search(r"(?:到手价|价格|客单价|预算)\s*(?:约|在|为|是)?\s*(\d+(?:\.\d+)?)\s*元?(?:左右|上下)?(?![\d.])", t)
+            if single and not re.match(r"\s*(?:以上|起|不少于|以下|以内|上限)", t[single.end():]):
+                p["filter_price_range"] = single[1]
+            else:
+                for words, rng in PRICE_HINTS:
+                    if any(w in t for w in words):
+                        p["filter_price_range"] = rng
+                        break
     m = _AGE_RE.search(t)
     age = ""
     if m:
@@ -166,6 +173,7 @@ def extract_by_rules(text: str) -> dict:
         p["filter_sales_period"] = "近30日销量高增长"
     if "佣金" in t:
         commission_patterns = (
+            r"佣金\s*(?:率|比例)?\s*(?:至少|不低于|不少于|最低|约|为|是|[:：])?\s*(\d+(?:\.\d+)?)\s*[%％]",
             r"佣金[^。；;，,]{0,16}?(\d+(?:\.\d+)?)\s*%\s*(?:以上|起|及以上|不少于)",
             r"(\d+(?:\.\d+)?)\s*%\s*(?:以上|起|及以上|不少于)?\s*佣金",
             r"(\d+(?:\.\d+)?)\s*%\s*佣金\s*(?:以上|起|及以上|不少于)",
@@ -177,16 +185,24 @@ def extract_by_rules(text: str) -> dict:
                 break
     if "销量" in t or "销售额" in t:
         sales_patterns = (
-            r"(?:销量|销售额)[^。；;，,]{0,16}?(\d+(?:\.\d+)?)\s*(万|千)?\s*(?:元)?\s*(?:以上|起|及以上|不少于)",
-            r"(\d+(?:\.\d+)?)\s*(万|千)?\s*(?:元)?\s*(?:销量|销售额)\s*(?:以上|起|及以上|不少于)",
+            r"(?:销量|销售额)\s*(?:至少|不低于|不少于|最低)\s*(\d+(?:\.\d+)?)\s*(万|千)?",
+            r"(?:销量|销售额)[^。；;，,]{0,16}?(\d+(?:\.\d+)?)\s*(万|千)?\s*(?:元|件)?\s*(?:以上|起|及以上|不少于)",
+            r"(\d+(?:\.\d+)?)\s*(万|千)?\s*(?:元|件)?\s*(?:销量|销售额)\s*(?:以上|起|及以上|不少于)",
         )
-        for pattern in sales_patterns:
-            sm = re.search(pattern, t)
-            if sm:
-                amount, unit = sm.group(1), sm.group(2)
-                multiplier = {"万": 10000, "千": 1000, None: 1}.get(unit, 1)
-                p["filter_min_sales"] = str(float(amount) * multiplier)
-                break
+        for metric, field in (("销售额", "filter_min_sales"), ("销量", "filter_min_volume")):
+            for pattern in sales_patterns:
+                sm = re.search(pattern.replace("(?:销量|销售额)", metric), t)
+                if sm:
+                    amount, unit = sm.group(1), sm.group(2)
+                    multiplier = {"万": 10000, "千": 1000, None: 1}[unit]
+                    p[field] = str(float(amount) * multiplier)
+                    break
+    p["reset_selection_all"] = bool(re.search(r"(?:全部重置|全量重置|恢复会议基线|重置所有条件)", t))
+    p["reset_selection_slots"] = [slot for aliases, slot in (
+        ("价格|预算|到手价", "price_range"), ("类目|品类", "category"), ("佣金", "min_commission"),
+        ("销量", "min_volume"), ("销售额", "min_sales"), ("周期", "sales_period"),
+        ("功效", "efficacy"), ("场景", "scenario"))
+        if re.search(r"(?:重置|恢复|清除)(?:本轮)?(?:" + aliases + r")|(?:" + aliases + r")(?:重置|恢复基线)", t)]
     scenarios = [w for w in ("直播", "短视频", "图文", "通勤", "节日", "换季", "夏季", "冬季") if w in t]
     if scenarios:
         p["selection_scenario"] = "、".join(scenarios)
@@ -321,9 +337,13 @@ async def _parse_request(text, chain, chat_fn, user_id):
             if not merged[f]:
                 merged[f] = rules[f]
         # 旧模型提示/响应不含新增槽位时仍回填本地显式解析。
-        for field in ("filter_min_commission", "filter_min_sales", "selection_scenario"):
-            if not merged.get(field):
-                merged[field] = rules.get(field, "")
+        for field in ("filter_min_commission", "filter_min_sales", "filter_min_volume", "selection_scenario"):
+            merged[field] = rules.get(field, "")
+        for field in ("reset_selection_all", "reset_selection_slots"):
+            merged[field] = rules[field]
+        if rules["filter_price_range"] and not rules["price_is_default"]:
+            merged["filter_price_range"] = rules["filter_price_range"]
+            merged["price_is_default"] = ""
         # 类目是接口检索词，不是需求措辞：无论模型怎么填都收敛到白名单
         from app.workflow.inputs import normalize_category, normalize_target_categories
 

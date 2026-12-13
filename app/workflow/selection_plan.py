@@ -1,83 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Plan A → B1 → B2 渐进选品：只在同一批候选里降级，绝不跌穿硬底线。
-
-Plan A：精准子类目 + 价格带 + sort=duration_aweme_amount 取回的池子，
-        本地严卡佣金 ≥ 需求门槛（默认 15%）、周销售额 ≥ 25,000、视频有出单。
-Plan B：Plan A 归零时 0 积分复用首轮 50 条原始报文解析出的候选池。
-        B1 只把销售额放宽到 ≥10,000，佣金仍严卡需求门槛；
-        B2 仍守佣金 ≥10% / 销售额 ≥10,000 / 视频有出单，按
-        「佣金接近需求值 + 视频销售额」排序取最接近的前 3。
-Plan C：B 也归零才扩大类重拉一页（由客户端执行，最多 +1 次），
-        再按本模块 A → B 重筛；仍归零则给明确放宽建议，宁缺毋滥。
-
-本模块是纯本地计算：不联网、不读 Key、不写库、不改商品事实。
-"""
-from __future__ import annotations
-
+"""Local, evidence-based selection; no IO or model calls."""
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
-from app.chanmama import taxonomy
+from app.config import settings
 from app.industry_profiles import get_profile
+from app.workflow import qualification as q, rules
+from app.workflow.products import Product, public_dict
 
-from app.workflow import qualification, rules
-from app.workflow.products import Product
-
+# Legacy client query compatibility only; not rules for the v2 workflow.
 HARD_MIN_COMMISSION = 10.0
 HARD_MIN_SALES = 10_000.0
-
-PLAN_LABELS = {
-    "A": "Plan A 精准严选",
-    "B1": "Plan B1 同池·放宽销售额",
-    "B2": "Plan B2 同池·佣金接近度",
-    "C_A": "Plan C 扩类目·精准严选",
-    "C_B1": "Plan C 扩类目·放宽销售额",
-    "C_B2": "Plan C 扩类目·佣金接近度",
-    "EXHAUSTED": "触底·宁缺毋滥",
-}
-
-
-def commission_rate(product: Product) -> float | None:
-    public_rate = getattr(product, "public_commission_rate", None)
-    baseline = public_rate if public_rate is not None and str(public_rate).strip() != "" else (
-        product.confirmed_commission_rate or product.commission_rate
-    )
-    return qualification._rate(baseline)
-
-
-def sales_lower(product: Product) -> float | None:
-    return rules.interval_lower(product.sales_amount_7d)
-
-
-def video_sales_lower(product: Product) -> float:
-    """视频侧出单额下限；接口没给该字段时视为未知，不武断判 0。"""
-    value = product.author_channel_sales_7d
-    if value in (None, ""):
-        return 0.0
-    lower = rules.interval_lower(value)
-    return lower or 0.0
-
-
-def has_video_orders(product: Product) -> bool:
-    value = product.author_channel_sales_7d
-    if value in (None, "", "暂无", "-"):
-        return True  # 未知不判死刑；显式 0 / 纯直播品才淘汰
-    return video_sales_lower(product) > 0
-
-
-def hard_floor_ok(product: Product, gate: dict | None = None) -> bool:
-    """硬底线：佣金 ≥10%、周销售额 ≥10,000、视频有出单、合规非 ❌。"""
-    rate = commission_rate(product)
-    lower = sales_lower(product)
-    gate = gate or rules.four_gates(product)
-    return (
-        rate is not None and rate >= HARD_MIN_COMMISSION
-        and lower is not None and lower >= HARD_MIN_SALES
-        and has_video_orders(product)
-        and gate.get("compliance", {}).get("status") != "❌"
-        and (get_profile().name != "beauty" or not (
-            taxonomy.product_taxonomy(product)[2] or taxonomy.strict_categories(product)))
-    )
+commission_rate = q._commission_baseline
 
 
 @dataclass
@@ -86,142 +20,165 @@ class PlanDecision:
     notice: str
     products: list[Product] = field(default_factory=list)
     rejected: list[dict] = field(default_factory=list)
-    min_sales: float = qualification.DEFAULT_MIN_SALES
-    min_commission: float = qualification.DEFAULT_MIN_COMMISSION
+    min_sales: float | None = None
+    min_commission: float | None = None
     pool_size: int = 0
     hard_floor: dict = field(default_factory=dict)
     exhausted: bool = False
     suggestion: str = ""
     extra: dict = field(default_factory=dict)
 
-    @property
-    def label(self) -> str:
-        return PLAN_LABELS.get(self.plan, self.plan)
-
-    def as_dict(self) -> dict:
-        return {
-            "plan": self.plan,
-            "label": self.label,
-            "notice": self.notice,
-            "selected": [p.full_name for p in self.products],
-            "rejected_count": len(self.rejected),
-            "pool_size": self.pool_size,
-            "min_sales": self.min_sales,
-            "min_commission": self.min_commission,
-            "hard_floor": dict(self.hard_floor),
-            "exhausted": self.exhausted,
-            "suggestion": self.suggestion,
-            **self.extra,
-        }
+    def as_dict(self):
+        return {"plan": self.plan, "label": self.notice, "notice": self.notice,
+                "selected": [p.full_name for p in self.products], "rejected_count": len(self.rejected),
+                "min_sales": self.min_sales, "min_commission": self.min_commission,
+                "pool_size": self.pool_size, "hard_floor": self.hard_floor,
+                "exhausted": self.exhausted, "suggestion": self.suggestion, **self.extra}
 
 
-def _reject(product: Product, reason: str) -> dict:
-    return {"title": product.full_name, "reason": reason}
+def _rate(p, demo):
+    rate = commission_rate(p)
+    return q._rate(p.commission_rate) if rate is None and demo and not (
+        p.is_live or p.data_source or p.search_commission_status) else rate
 
 
-def _closest_b2(rows: list[tuple[Product, float]], target: float) -> list[Product]:
-    """佣金最接近需求值；同接近度时视频销售额高者优先。"""
-    return [
-        p for p, _ in sorted(
-            rows,
-            key=lambda row: (
-                abs(row[1] - target),
-                -video_sales_lower(row[0]),
-                -(sales_lower(row[0]) or 0),
-            ),
-        )[:3]
-    ]
+def _price_items(p, demo):
+    if demo and not (p.is_live or p.data_source or p.search_commission_status):
+        return []
+    checks = public_dict(p)["manual_checklist"]
+    ids = (0, 1, 3) if get_profile().name == "beauty" else (0, 1)
+    return [checks[i] for i in ids if checks[i]["status"] in ("not_returned", "unverified")
+            or (i == 0 and q.actual_price(p) is None)]
 
 
-_SUGGESTIONS = {
-    "category_mismatch": "减少细分词限制，或扩大到上一级类目再筛选。",
-    "commission_missing": "人工核对公开佣金率；不能以佣金金额或明确标记的活动高佣代替。",
-    "commission_below_minimum": "人工确认后下调需求佣金门槛，但不得跌破 10% 硬底线。",
-    "sales_missing": "补充可核实的同周期销售额记录，不用断档数据推算。",
-    "sales_below_minimum": "确认后降低需求销售额，仍须保持周销售额 1 万元硬底线。",
-    "video_no_orders": "换看有短视频出单记录的商品。",
-    "price_out_of_range": "调整目标到手价区间，未返回到手价的商品仍需在详情页核对。",
-    "efficacy_mismatch": "减少非必要功效条件。",
-    "compliance_blocked": "剔除禁入商品，不放宽合规条件。",
-    "compliance_manual_review": "先人工核验资质及备案；核验前不推广。",
-}
+def _relaxations(p, why, min_sales, min_commission, band, comm_source, period, metric):
+    accepted = {}
+    if "sales_crosses_minimum" in why:
+        accepted["sales_crosses_minimum"] = (1, "销量/销售额区间跨门槛，待核验")
+    bounds = q.metric_range(p, period, metric)
+    shortfall = settings.selection_plan_b_sales_shortfall
+    if shortfall > 0 and "sales_below_minimum" in why and bounds and bounds[0] >= min_sales - shortfall:
+        accepted["sales_below_minimum"] = (1, "同周期销量/销售额略低于基线")
+    price = q.actual_price(p)
+    if "price_out_of_range" in why and band and band.get("kind") == "single" and price is not None:
+        target = band["target"]
+        tolerance = min(0.15, settings.selection_plan_b_price_tolerance)
+        if round(target * (1 - tolerance), 10) <= price <= round(target * (1 + tolerance), 10):
+            accepted["price_out_of_range"] = (2, "单值到手价容差放宽至 ±15%")
+    rate = commission_rate(p)
+    if "commission_below_minimum" in why and comm_source == "meeting_baseline" and rate is not None:
+        if rate >= max(0, min_commission - min(5, settings.selection_plan_b_commission_pp)):
+            accepted["commission_below_minimum"] = (3, "会议基线佣金放宽不超过 5 个百分点")
+    return accepted
 
 
-def _diagnostics(details, manual_review, pool_size):
-    counts = Counter(code for row in details for code in row["codes"])
-    suggestions = [text for code, text in _SUGGESTIONS.items() if counts[code]]
-    if not pool_size:
-        suggestions.append("本地商品池无可用快照；可使用测试样例，或人工确认后另行取数。")
-    return {"rejection_distribution": dict(counts), "suggestions": suggestions,
-            "manual_compliance_review": manual_review}
+def finalize_diagnostics(outcome, decisions):
+    rows, checks = {}, {}
+    for decision in decisions:
+        for row in decision.rejected:
+            rows.setdefault(row["id"], set()).update(row["codes"])
+        for item in decision.extra.get("manual_review", []):
+            checks.setdefault(item["id"], item)
+    counts = Counter(code for codes in rows.values() for code in codes)
+    suggestions = []
+    if counts["category_mismatch"]:
+        suggestions.append("可由用户调整细分词或类目；跨级参考不视为原类目命中。")
+    if any(counts[k] for k in ("sales_missing", "sales_crosses_minimum", "sales_below_minimum")):
+        suggestions.append("可补充同口径同周期销量/销售额，或由用户调整热销门槛。")
+    if counts["price_out_of_range"]:
+        suggestions.append("可由用户调整价格区间，绝对上限不会自动放宽。")
+    if counts["efficacy_mismatch"]:
+        suggestions.append("可由用户调整非必要功效条件。")
+    if not any(d.pool_size for d in decisions):
+        suggestions.append("本地商品池无可用快照；可核对缓存或补充候选。")
+    if not suggestions:
+        suggestions.append("暂无可自动放宽项；请核验商品事实或补充本地候选。")
+    outcome.extra.update(rejection_distribution=dict(counts), manual_review=list(checks.values()),
+                         manual_compliance_review=[v for v in checks.values() if v["compliance_strict"]],
+                         relaxable_suggestions=suggestions,
+                         suggestions=["淘汰原因分布：" + ("、".join(f"{k} {v} 件" for k, v in counts.items()) or "无候选可统计"),
+                                      f"人工核验清单：{len(checks)} 件" + ("（" + "、".join(v["title"] for v in list(checks.values())[:5]) + "）" if checks else ""),
+                                      *suggestions])
+    outcome.suggestion = " ".join(outcome.extra["suggestions"])
+    return outcome
 
 
-def select_plan(
-    pool: list[Product],
-    gates: dict[str, dict] | None = None,
-    min_sales: float = qualification.DEFAULT_MIN_SALES,
-    min_commission: float = qualification.DEFAULT_MIN_COMMISSION,
-    stage: str = "newbie",
-    prefix: str = "",
-    price_range: dict | None = None,
-    category: str | None = None,
-    efficacy: str | None = None,
-    category_scope: taxonomy.BeautySelection | None = None,
-) -> PlanDecision:
-    """筛选类别、价格与合规一次；仅可按现有 A/B 规则放宽销售额或佣金。"""
-    pool = pool or []
-    gates = gates or {}
-    selected = {"A": [], "B1": [], "B2": []}
-    rejected, manual_review = [], []
-    beauty = get_profile().name == "beauty"
+def select_plan(pool, gates=None, min_sales=q.DEFAULT_MIN_SALES, min_commission=q.DEFAULT_MIN_COMMISSION,
+                stage="newbie", prefix="", price_range=None, category=None, efficacy=None, category_scope=None,
+                *, period="week", metric="amount", commission_source="user_override", demo=False,
+                cross_level=False, allow_cross_period=False, min_other_sales=None):
+    chosen, rejected, manual = [], [], []
     for p in pool:
-        gate = gates.get(p.full_name) or rules.four_gates(p)
-        why = qualification.rejection_details(p, min_sales, min_commission, gate,
-                                               price_range, category, efficacy, category_scope)
-        if not has_video_orders(p):
-            why["video_no_orders"] = "视频无出单（周视频销售额为 0）"
-        strict = taxonomy.strict_categories(p) if beauty else []
-        if strict and not taxonomy.product_taxonomy(p)[2] and "category_mismatch" not in why:
-            why.setdefault("compliance_manual_review", qualification.COMPLIANCE_STRICT_NOTICE)
-            manual_review.append({"title": p.full_name, "product_id": p.product_id or p.promotion_id,
-                                  "categories": strict, "compliance_strict": True,
-                                  "notice": qualification.COMPLIANCE_STRICT_NOTICE})
-        if not why:
-            selected["A"].append((p, gate, []))
+        gate = (gates or {}).get(p.full_name) or rules.four_gates(p)
+        why = q.rejection_details(p, min_sales, min_commission, gate, price_range, category, efficacy,
+                                  category_scope, period=period, metric=metric, demo=demo, min_other_sales=min_other_sales)
+        identity = p.product_id or p.promotion_id or p.full_name
+        strict = "compliance_manual_review" in why
+        items = _price_items(p, demo)
+        if (strict or items) and "compliance_blocked" not in why and (strict or "category_mismatch" not in why):
+            manual.append({"id": identity, "title": p.full_name, "detail_url": public_dict(p)["detail_url"],
+                           "compliance_strict": strict, "items": items,
+                           "notice": q.COMPLIANCE_STRICT_NOTICE if strict else "公开事实待人工核验"})
+        if why or items:
+            rejected.append({"id": identity, "title": p.full_name, "codes": list(dict.fromkeys([
+                *why, *(["manual_verification_required"] if items else [])]))})
+        blockers = set(why) - {"price_missing"}
+        allowed = _relaxations(p, why, min_sales, min_commission, price_range, commission_source, period, metric)
+        if min_other_sales is not None:
+            other = "amount" if metric == "volume" else "volume"
+            other_why = {k.removesuffix("_other"): v for k, v in why.items() if k.endswith("_other")}
+            allowed.update({k + "_other": v for k, v in _relaxations(
+                p, other_why, min_other_sales, None, None, None, period, other).items()})
+        period_reference = (prefix == "C" and allow_cross_period and "sales_missing" in blockers
+                            and p.stat_period and p.stat_period != period
+                            and q.metric_range(p, p.stat_period, metric) is not None)
+        if period_reference:
+            blockers.remove("sales_missing")
+        if blockers - allowed.keys():
             continue
-        rejected.append({"title": p.full_name, "reason": "；".join(why.values()), "codes": list(why)})
-        if not why.keys() <= {"sales_below_minimum", "commission_below_minimum"}:
-            continue
-        lower, rate = sales_lower(p), commission_rate(p)
-        if lower is None or rate is None or lower < HARD_MIN_SALES or rate < HARD_MIN_COMMISSION:
-            continue
-        if rate >= min_commission:
-            selected["B1"].append((p, gate, []))
+        reasons = [allowed[k][1] for k in sorted(blockers, key=lambda k: allowed[k][0])]
+        if items or "price_missing" in why:
+            reasons.append("待核验：" + "、".join(x["item"] for x in items or [{"item": "实际到手价"}]))
+        if cross_level:
+            reasons.append("跨级缓存参考备选（Plan C），不符合原类目")
+        if period_reference:
+            reasons.append("跨周期缓存参考，不能认定满足本轮销量/销售额门槛")
+        price_is_missing = "price_missing" in why
+        needs_check = bool(items or price_is_missing or any(k.startswith("sales_crosses_minimum") for k in blockers))
+        status = ("reference" if cross_level or period_reference else
+                  "pending_verification" if needs_check else "relaxed" if blockers else "qualified")
+        level = (2 if cross_level or period_reference else 1 if blockers else 0,
+                 max((allowed[k][0] for k in blockers), default=0), needs_check)
+        bounds = q.metric_range(p, period, metric)
+        rate = _rate(p, demo)
+        lower = bounds[0] if bounds else None
+        evidence = {"public_commission_rate": rate, "sales_lower": lower, "sales_period": period if bounds else None,
+                    "sales_metric": metric if bounds else None}
+        key = (*level, rate is None, -rate if rate is not None else 0, lower is None,
+               -lower if lower is not None else 0, p.full_name, identity)
+        chosen.append((key, replace(p, selection_status=status, selection_reasons=reasons, selection_evidence=evidence)))
+    chosen.sort(key=lambda x: x[0])
+    if chosen:
+        first = chosen[0][0]
+        products = []
+        seen = set()
+        for key, p in chosen:
+            if key[:2] != first[:2]:
+                continue
+            identity = p.product_id or p.promotion_id or p.full_name
+            if identity not in seen:
+                products.append(p)
+                seen.add(identity)
+        plan = prefix or ("B" if first[0] == 1 else "PENDING" if first[2] else "A")
+        if any(p.selection_status == "pending_verification" for p in products) and plan == "A":
+            notice_suffix = "；另列待核验候选"
         else:
-            selected["B2"].append((p, rate))
-
-    hard_floor = {"commission": HARD_MIN_COMMISSION, "sales": HARD_MIN_SALES, "video_orders": ">0"}
-    shared = dict(rejected=rejected, pool_size=len(pool), hard_floor=hard_floor,
-                  extra=_diagnostics(rejected, manual_review, len(pool)))
-    for plan in ("A", "B1", "B2"):
-        rows = selected[plan]
-        if not rows:
-            continue
-        if plan == "B2":
-            products = _closest_b2(rows, min_commission)
-            best = commission_rate(products[0])
-            shared["extra"].update(requested_commission=min_commission, closest_commission=best)
-            notice = (f"未找到完全满足 {min_commission:g}% 佣金的商品，已启动 Plan B2（同池、0 积分）："
-                      f"保持 {HARD_MIN_COMMISSION:g}% 硬底线，最接近需求为 {best:g}%。")
-        else:
-            products = [row[0] for row in qualification.sort_for_stage(rows, stage)]
-            notice = (f"Plan A 精准严选命中：{min_commission:g}% 佣金、{min_sales:g} 元周销售额达标。"
-                      if plan == "A" else f"已启动 Plan B1（同池、0 积分）：佣金仍 ≥{min_commission:g}%，"
-                      f"周销售额放宽至 ≥{HARD_MIN_SALES:g} 元。")
-        return PlanDecision(plan=f"{prefix}_{plan}" if prefix else plan, notice=notice, products=products,
-                            min_sales=min_sales if plan == "A" else HARD_MIN_SALES,
-                            min_commission=HARD_MIN_COMMISSION if plan == "B2" else min_commission, **shared)
-    return PlanDecision(plan="EXHAUSTED", exhausted=True,
-                        notice="Plan A/B 均无达标商品：未放宽合规和销售额、佣金硬底线。",
-                        min_sales=HARD_MIN_SALES, min_commission=HARD_MIN_COMMISSION,
-                        suggestion=" ".join(shared["extra"]["suggestions"]), **shared)
+            notice_suffix = ""
+        notice = {"A": "Plan A 精准严选", "B": "Plan B 同池有限放宽", "PENDING": "待核验候选（非 Plan A 达标）",
+                  "C": "跨级缓存参考备选（Plan C）" if cross_level else "Plan C 同类缓存参考"}[plan] + notice_suffix
+    else:
+        products, plan, notice = [], "EXHAUSTED", "本轮没有可用候选"
+    result = PlanDecision(plan, notice, products, rejected, min_sales, min_commission, len(pool),
+                          {"commission": min_commission if commission_source == "user_override" else None},
+                          not products, extra={"manual_review": manual})
+    return finalize_diagnostics(result, [result])

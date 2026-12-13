@@ -59,8 +59,8 @@ check("活动期限不推断", p_missing.high_commission_expiry is None and p_mi
 
 p_old = Product(title="旧夹具", commission_rate="15%", confirmed_commission_rate="15%",
                 sales_amount_7d="30000")
-check("旧 commission_rate 回退兼容", commission_rate(p_old) == 15.0 and
-      not qualification.rejection_reasons(p_old, min_sales=0, min_commission=10))
+check("旧 commission_rate 不作为常规率放行", commission_rate(p_old) is None and
+      "commission_missing" in qualification.rejection_details(p_old, min_sales=0, min_commission=10))
 
 p_new = Product(title="常规门槛不被活动抬高", public_commission_rate="5%",
                 activity_commission_rate=45.0, commission_rate="45%")

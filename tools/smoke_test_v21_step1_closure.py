@@ -50,6 +50,14 @@ def run_offline(root):
         Product(MAIN, commission_rate="34.50%", author_count_7d=12, sales_amount_7d="3万~5万+", sales_volume_7d="800~1500件", stat_window=WINDOW),
         Product("备用面膜", commission_rate="25%", author_count_7d=18, sales_amount_7d="3万~5万"),
     ]
+    for p in products:
+        p.public_commission_rate = p.commission_rate
+        p.chanxuan_commission_rate = p.commission_rate
+        p.search_commission_status = "returned"
+        p.stat_period = "week"
+        p.actual_price = 129  # known for screening; fixture does not authorize an integer spoken price
+        p.total_stock = 100
+        p.filing_no = "TEST-FILING"
 
     async def chat(cfg, messages):
         user = messages[-1]["content"]

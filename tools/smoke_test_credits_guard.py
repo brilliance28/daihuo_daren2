@@ -384,7 +384,12 @@ def run_level() -> None:
         {"title": "第四款精华", "price": "159", "promotion_id": "p4"},
         {"title": "第五款面霜", "price": "199", "promotion_id": "p5"},
     ], ensure_ascii=False)
-    products = parse_candidates(cand_json)
+    rows = json.loads(cand_json)
+    for row in rows[:3]:
+        row.update(public_commission_rate=row["commission_rate"], chanxuan_commission_rate=row["commission_rate"],
+                   search_commission_status="returned", stat_period="week", actual_price=int(row["price"]),
+                   total_stock=100, filing_no="TEST-FILING")
+    products = parse_candidates(json.dumps(rows, ensure_ascii=False))
     calls = {"resolve": 0, "video": 0, "basic": 0, "basic_live": 0}
 
     async def fake_exec(run_id, user_id, inp, chat_fn=None, resume_from=None):

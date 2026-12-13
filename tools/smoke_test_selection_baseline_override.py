@@ -101,12 +101,13 @@ legacy = Product(title="legacy fixture", commission_rate="18%", confirmed_commis
                  sales_amount_7d="50000", category="美妆护肤", main_efficacy="保湿修护")
 reasons = qualification.rejection_reasons(legacy, 25000, 15,
     price_range={"min": 10, "max": 50}, category="美妆护肤", efficacy="保湿")
-check("缺失到手价且类目功效匹配时放行", not any("到手价" in reason or "类目" in reason or "功效" in reason for reason in reasons))
+check("缺失到手价须核验，类目与功效仍匹配", any("到手价" in reason for reason in reasons)
+      and not any("类目" in reason or "功效" in reason for reason in reasons))
 rejected = qualification.rejection_reasons(legacy, 25000, 15,
     price_range={"min": 10, "max": 50}, category="彩妆香氛", efficacy="美白")
 check("类目功效冲突按返回事实筛出", any("类目" in reason for reason in rejected) and any("功效" in reason for reason in rejected))
 plan = selection_plan.select_plan([legacy], {}, 25000, 15, "newbie",
                                   price_range={"min": 10, "max": 50}, category="美妆护肤", efficacy="保湿")
-check("select_plan 接受三类筛选条件", not plan.exhausted)
-check("历史佣金字段回退", selection_plan.commission_rate(legacy) == 18.0)
+check("无可核实常规率不放行", plan.exhausted and plan.extra["rejection_distribution"]["commission_missing"] == 1)
+check("历史佣金字段不回退", selection_plan.commission_rate(legacy) is None)
 print("selection baseline override smoke tests passed (18 checks)")

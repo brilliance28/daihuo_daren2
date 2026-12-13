@@ -20,6 +20,8 @@ MEETING_BASELINE = {
     "efficacy": None,
     "min_commission": None,
     "min_sales": None,
+    "min_volume": None,
+    "sales_period": None,
     "scenario": None,
 }
 CONDITION_SOURCES = {"user_override", "meeting_baseline", "system_default", "unspecified"}
@@ -33,16 +35,26 @@ def _normalize_slot_value(slot: str, value):
     if value is None or value == "":
         return None
     if slot == "price_range":
+        if isinstance(value, dict):
+            if value.get("kind") == "single":
+                value = value.get("target")
+            elif "min" in value and "max" in value:
+                value = f"{value['min']}-{value['max']}"
         text = str(value).strip().replace("元", "")
+        if re.fullmatch(r"\d+(?:\.\d+)?", text):
+            target = float(text)
+            tolerance = settings.selection_price_tolerance
+            return {"min": round(target * (1 - tolerance), 10), "max": round(target * (1 + tolerance), 10),
+                    "kind": "single", "target": target}
         match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[-~到至]\s*(\d+(?:\.\d+)?)\s*", text)
         if not match:
             return None
         low, high = float(match.group(1)), float(match.group(2))
         return {"min": low, "max": high} if low <= high else None
-    if slot in ("min_commission", "min_sales"):
-        text = str(value).strip().rstrip("%元 ")
+    if slot in ("min_commission", "min_sales", "min_volume"):
+        text = str(value).strip().rstrip("%％元件 ")
         multiplier = 1
-        if slot == "min_sales":
+        if slot != "min_commission":
             if text.endswith("万"):
                 multiplier, text = 10000, text[:-1]
             elif text.endswith("千"):
@@ -51,21 +63,34 @@ def _normalize_slot_value(slot: str, value):
             number = float(text) * multiplier
         except (TypeError, ValueError):
             return None
-        return number if number >= 0 else None
+        return number if 0 <= number < float("inf") and (slot != "min_commission" or number <= 100) else None
     return str(value).strip() or None
 
 
-def resolve_selection_conditions(user_values=None, baseline=None, system_defaults=None):
+def meeting_baseline():
+    try:
+        values = json.loads(settings.selection_meeting_baseline_json)
+    except (ValueError, TypeError):
+        values = {}
+    return {key: values.get(key) if isinstance(values, dict) else None for key in MEETING_BASELINE}
+
+
+def resolve_selection_conditions(user_values=None, baseline=None, system_defaults=None, *, previous=None,
+                                 reset_slots=(), reset_all=False):
     """合并槽位条件；用户显式值优先，空/无效值不伪造成约束。"""
     user_values = user_values or {}
-    baseline = MEETING_BASELINE if baseline is None else baseline
+    baseline = meeting_baseline() if baseline is None else baseline
     system_defaults = system_defaults or {}
     result = {}
     for slot in MEETING_BASELINE:
+        reset = reset_all or slot in reset_slots
+        prior = (previous or {}).get(slot, {}) if not reset else {}
+        prior_source = prior.get("source")
         candidates = (
             ("user_override", user_values.get(slot)),
+            (prior_source, prior.get("value") if prior_source in {"user_override", "meeting_baseline"} else None),
             ("meeting_baseline", baseline.get(slot)),
-            ("system_default", system_defaults.get(slot)),
+            ("system_default", system_defaults.get(slot) if not reset else None),
         )
         value, source = None, "unspecified"
         for candidate_source, candidate in candidates:
@@ -75,6 +100,67 @@ def resolve_selection_conditions(user_values=None, baseline=None, system_default
                 break
         result[slot] = {"value": value, "source": source}
     return result
+
+
+SLOT_FIELDS = {"price_range": "filter_price_range", "category": "category", "efficacy": "filter_efficacy",
+               "min_commission": "filter_min_commission", "min_sales": "filter_min_sales",
+               "min_volume": "filter_min_volume", "sales_period": "filter_sales_period", "scenario": "selection_scenario"}
+CATEGORY_FIELDS = ("category", "target_categories", "category_l1", "category_l2", "category_l3_list",
+                   "sub_keywords", "sub_category", "ranking_keyword", "category_explicit")
+
+
+def input_values(inp):
+    values = {slot: getattr(inp, name) for slot, name in SLOT_FIELDS.items()
+              if name in inp.model_fields_set and getattr(inp, name) not in (None, "")}
+    if inp.price_is_default == "1":
+        values.pop("price_range", None)
+    if inp.category == "美妆全类" and inp.category_explicit != "1" and not inp.category_l2 and not inp.category_l3_list:
+        values.pop("category", None)
+    return values
+
+
+def merge_run_input(inp, previous=None):
+    from app.workflow.parse_request import extract_by_rules
+
+    parsed = extract_by_rules(inp.selection_criteria)
+    reset_slots = set(inp.reset_selection_slots) | set(parsed["reset_selection_slots"])
+    reset_all = inp.reset_selection_all or parsed["reset_selection_all"]
+    updates, values = {}, input_values(inp)
+    past = previous or {}
+    for slot, key in SLOT_FIELDS.items():
+        reset = reset_all or slot in reset_slots
+        value = values.get(slot)
+        if slot == "category":
+            explicit_category = value or inp.category_l2 or inp.category_l3_list or inp.sub_category
+            if reset and not explicit_category:
+                updates.update({k: RunInput.model_fields[k].get_default(call_default_factory=True) for k in CATEGORY_FIELDS})
+                # Do not let the old free-text category be inferred a second time.
+                updates["category_l1"] = "美妆护肤"
+            elif not explicit_category and parsed.get("category_explicit") == "1":
+                updates.update({k: parsed[k] for k in CATEGORY_FIELDS if k in parsed})
+            elif not explicit_category and not reset:
+                updates.update({k: past[k] for k in CATEGORY_FIELDS if k in past})
+            continue
+        parsed_value = parsed.get(key) if not (slot == "price_range" and parsed.get("price_is_default") == "1") else None
+        if slot == "price_range" and value and parsed_value:
+            current_band = _normalize_slot_value(slot, value)
+            text_band = _normalize_slot_value(slot, parsed_value)
+            if current_band and current_band.get("kind") == "single" and text_band and text_band.get("kind") != "single":
+                updates[key] = parsed_value
+                continue
+        if not value and not reset and parsed_value:
+            updates[key] = parsed_value
+        elif not value and not reset and past.get(key) and not (slot == "price_range" and past.get("price_is_default") == "1"):
+            updates[key] = past[key]
+        elif reset and not value:
+            updates[key] = ""
+        if slot == "sales_period" and not reset and not inp.rank_period and past.get("rank_period") and not parsed.get("rank_period"):
+            updates["rank_period"] = past["rank_period"]
+        if slot == "sales_period" and reset and "rank_period" not in inp.model_fields_set:
+            updates["rank_period"] = ""
+    if updates.get("filter_price_range"):
+        updates["price_is_default"] = ""
+    return inp.model_copy(update={**updates, "reset_selection_slots": sorted(reset_slots), "reset_selection_all": reset_all})
 
 
 # 类目白名单：表单/模型提取/free-text 的脏值一律收敛到这两个值，
@@ -149,6 +235,10 @@ class RunInput(BaseModel):
     filter_efficacy: str = ""
     filter_min_commission: str = ""
     filter_min_sales: str = ""
+    filter_min_volume: str = ""
+    parent_run_id: int | None = Field(default=None, gt=0)
+    reset_selection_slots: list[str] = Field(default_factory=list)
+    reset_selection_all: bool = False
     selection_scenario: str = ""
     # resolved conditions/source metadata may be passed by the parser; excluded from legacy flat API fields.
     effective_selection_conditions: dict = Field(default_factory=dict)

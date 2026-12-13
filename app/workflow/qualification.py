@@ -42,34 +42,78 @@ def _rate(value: object) -> float | None:
 
 
 def _commission_baseline(product: Product):
-    """公开常规率优先；历史记录无双佣金字段时回退旧平铺口径。"""
-    public_rate = getattr(product, "public_commission_rate", None)
-    if public_rate is not None and str(public_rate).strip() != "":
-        return public_rate
-    return product.confirmed_commission_rate or product.commission_rate
+    from app.workflow.products import _percent_value
+    meta = (product.field_meta or {}).get("public_commission_rate", {})
+    if meta.get("status") in ("unverified", "not_returned"):
+        return None
+    return _percent_value(meta.get("value", product.public_commission_rate))
+
+
+def compliance_category(product):
+    if str(product.category_id).strip() == "30655":
+        return "compliance_blocked"
+    if get_profile().name == "beauty":
+        if taxonomy.product_taxonomy(product)[2]:
+            return "compliance_blocked"
+        if taxonomy.strict_categories(product):
+            return "compliance_manual_review"
+    return None
+
+
+def metric_range(product, period="week", metric="amount"):
+    actual = product.stat_period
+    if not actual and product.stat_window:
+        match = re.search(r"近(\d+)[天日]", product.stat_window)
+        actual = {"1": "day", "7": "week", "30": "month"}.get(match[1], "unknown") if match else "unknown"
+    actual = actual or ("unknown" if product.is_live or product.data_source else "week")
+    if actual != period:
+        return None
+    value = getattr(product, f"period_sales_{metric}")
+    if value in (None, "") and period == "week":
+        value = getattr(product, f"sales_{metric}_7d")
+    return rules.interval_bounds(value)
+
+
+def actual_price(product):
+    meta = (product.field_meta or {}).get("actual_price", {})
+    value = meta.get("value", product.actual_price) if meta.get("status") not in ("unverified", "not_returned") else None
+    m = re.fullmatch(r"\s*[¥￥]?\s*(\d+(?:\.\d+)?)\s*元?\s*", str(value or ""))
+    return float(m[1]) if m and 0 < float(m[1]) < float("inf") else None
 
 
 def rejection_details(product: Product, min_sales: float = DEFAULT_MIN_SALES,
                       min_commission: float = DEFAULT_MIN_COMMISSION,
                       gate: dict | None = None, price_range: dict | None = None,
                       category: str | None = None, efficacy: str | None = None,
-                      category_scope: taxonomy.BeautySelection | None = None) -> dict[str, str]:
+                      category_scope: taxonomy.BeautySelection | None = None, *,
+                      period="week", metric="amount", demo=False, min_other_sales=None) -> dict[str, str]:
     reasons = {}
-    lower = rules.interval_lower(product.sales_amount_7d)
-    if lower is None:
-        reasons["sales_missing"] = "近7天销售额区间缺失，无法核实热销门槛"
-    elif lower < min_sales:
-        reasons["sales_below_minimum"] = f"近7天销售额区间下限 {lower:g} 元低于 {min_sales:g} 元"
+    compliance = compliance_category(product)
+    if compliance == "compliance_manual_review":
+        reasons[compliance] = COMPLIANCE_STRICT_NOTICE
+    elif compliance:
+        reasons[compliance] = "商品属于非美妆类目或命中类目黑名单"
+    def sales_reasons(threshold, name, suffix=""):
+        if threshold is None:
+            return
+        bounds = metric_range(product, period, name)
+        label = "销量" if name == "volume" else "销售额"
+        if bounds is None:
+            reasons["sales_missing" + suffix] = f"缺少同周期{label}证据"
+        elif bounds[0] < threshold:
+            key = "sales_crosses_minimum" if bounds[1] >= threshold else "sales_below_minimum"
+            reasons[key + suffix] = f"{label}区间跨门槛，不能确定达标" if bounds[1] >= threshold else f"{label}区间低于门槛"
+
+    sales_reasons(min_sales, metric)
+    sales_reasons(min_other_sales, "amount" if metric == "volume" else "volume", "_other")
     if price_range:
-        meta = (product.field_meta or {}).get("actual_price", {})
-        actual = getattr(product, "actual_price", None)
-        if product.price_status not in ("not_returned", "unverified") and meta.get("status") not in ("not_returned", "unverified"):
-            try:
-                actual_value = float(actual if actual not in (None, "") else meta.get("value"))
-            except (TypeError, ValueError):
-                actual_value = 0
-            if actual_value > 0 and not price_range["min"] <= actual_value <= price_range["max"]:
-                reasons["price_out_of_range"] = "已核实到手价不在用户指定价格带内"
+        price = actual_price(product)
+        if price is None and demo and not product.data_source and product.price > 0:
+            price = product.price
+        if price is None:
+            reasons["price_missing"] = "真实到手价未返回，需人工核验"
+        elif not price_range["min"] <= price <= price_range["max"]:
+            reasons["price_out_of_range"] = "已核实到手价不在用户指定价格带内"
     if get_profile().name == "beauty":
         if category_scope is None:
             from types import SimpleNamespace
@@ -86,13 +130,22 @@ def rejection_details(product: Product, min_sales: float = DEFAULT_MIN_SALES,
         token in str(product.main_efficacy) for token in re.split(r"[、，,;；\s]+", efficacy) if token
     ):
         reasons["efficacy_mismatch"] = "已返回商品功效与指定功效不符"
-    rate = _rate(_commission_baseline(product))
+    if product.search_commission_status not in ("", "returned", "independent") or (
+        product.search_commission_status == "returned" and not _rate(product.chanxuan_commission_rate)
+    ) or (
+        not product.search_commission_status and (product.is_live or "蝉妈妈" in product.data_source or "chanmama" in product.data_source.lower())
+        and "官方商品热销榜" not in product.source_note and not _rate(product.chanxuan_commission_rate)
+    ):
+        reasons["search_commission_missing"] = "搜索源蝉选佣金比例未返回，不准入"
+    rate = _commission_baseline(product)
+    if rate is None and demo and not (product.data_source or product.is_live or product.search_commission_status):
+        rate = _rate(product.commission_rate)
     if rate is None:
-        reasons["commission_missing"] = "公开/旧口径蝉选佣金率缺失"
-    elif rate < min_commission:
+        reasons["commission_missing"] = "常规公开佣金率缺失或口径未核实"
+    elif min_commission is not None and rate < min_commission:
         reasons["commission_below_minimum"] = f"已核实佣金率 {rate:g}% 低于 {min_commission:g}%"
     gate = gate or rules.four_gates(product)
-    if gate.get("compliance", {}).get("status") == "❌":
+    if not compliance and gate.get("compliance", {}).get("status") == "❌":
         reasons.setdefault("compliance_blocked", "四关能合规不通过：" + str(gate["compliance"].get("reason") or ""))
     return reasons
 

@@ -93,7 +93,7 @@ check("第31轮品名误判修复：冻干法令纹膜通过校验",
 # ---------------------------------------------------------------- ② Plan A/B1/B2
 def mk(name, rate, sales="10w~20w", video="2w~3w"):
     return Product(
-        title=name, commission_rate=f"{rate}%", confirmed_commission_rate=f"{rate}%",
+        title=name, commission_rate=f"{rate}%", public_commission_rate=f"{rate}%", actual_price=100, total_stock=10,
         sales_amount_7d=sales, author_channel_sales_7d=video,
         filing_no="粤G妆网备字20260001", selling_points=[],
         promotion_id=name, product_id=name,
@@ -107,25 +107,20 @@ gates = {p.full_name: rules.four_gates(p) for p in [
 ]}
 
 b1 = selection_plan.select_plan(
-    [mk("十五点", 15, "1w~2w"), mk("十四点", 14)],
+    [mk("十五点", 15, "1w~3w"), mk("十四点", 14)],
     gates, min_sales=25000, min_commission=15,
 )
-check("Plan B1：佣金严卡 15%，销售额放宽至 1w",
-      b1.plan == "B1" and [p.title for p in b1.products] == ["十五点"]
-      and "Plan B1" in b1.notice and "10000" in b1.notice,
-      b1.notice)
+check("Plan B 同池保留跨线证据但不夸为达标",
+      b1.plan == "B" and [p.title for p in b1.products] == ["十五点"]
+      and "跨门槛" in b1.products[0].selection_reasons[0], b1.notice)
 
 b2 = selection_plan.select_plan(
     [mk("十三点五", 13.5), mk("十二点", 12), mk("九点五", 9.5)],
-    gates, min_sales=25000, min_commission=15,
+    gates, min_sales=25000, min_commission=15, commission_source="meeting_baseline",
 )
-check("Plan B2：选低于 15% 但最接近 15% 的商品（最多 3 款）",
-      b2.plan == "B2" and b2.products[0].title == "十三点五"
-      and len(b2.products) <= 3
-      and "13.5" in b2.notice and "Plan B2" in b2.notice,
-      b2.notice + " / " + str([p.title for p in b2.products]))
-check("Plan B2：低于 10% 佣金坚决淘汰",
-      all(p.title != "九点五" for p in b2.products), str(b2.as_dict()))
+check("Plan B 仅会议基线可放宽五个百分点",
+      b2.plan == "B" and [p.title for p in b2.products] == ["十三点五", "十二点"], b2.notice)
+check("Plan B 逐条标明放宽原因", all(p.selection_reasons for p in b2.products))
 
 # 首轮 50 条只请求一次；Plan A 池空、弹性池保留 13.5% 品。
 conn2 = sqlite3.connect(":memory:")
@@ -138,7 +133,8 @@ rows = []
 for i in range(50):
     rows.append({
         "商品的标题": f"同池品{i}", "商品 ID": f"p{i}", "product_id": f"p{i}",
-        "蝉选佣金比例": "13.5" if i < 20 else "9",
+        "商品公开佣金率": "13.5" if i < 20 else "9",
+        "蝉选佣金比例": "25",
         "周期内销售额": "10w~20w", "周期内销量": "1000~2000",
         "周期内的视频销售额": "2w~3w", "周期内视频销量": "100~200",
     })
@@ -155,26 +151,21 @@ client._post = fake_post
 client._precise_category_id = lambda *a: "cat3"
 client._category_id = lambda *a: "cat3"
 fetch_params = {"precise": "", "category": "美妆护肤", "price_range": "39-159元",
-                "rank": "video", "period": "week"}
-strict = client._fetch_live({"api_key": "fake"}, fetch_params, 1.0, conn2)
-flex = parse_candidates(json.dumps(fetch_params["_flex_candidates"], ensure_ascii=False))
-b2_from_first_fetch = selection_plan.select_plan(flex, min_sales=25000, min_commission=15)
+                "rank": "video", "period": "week", "selection_v2": True}
+initial = client._fetch_live({"api_key": "fake"}, fetch_params, 1.0, conn2)
+flex = parse_candidates(json.dumps(initial + fetch_params["_flex_candidates"], ensure_ascii=False))
+b2_from_first_fetch = selection_plan.select_plan(flex, min_sales=25000, min_commission=15,
+                                                 commission_source="meeting_baseline")
 check("Plan A 归零时 0 积分复用首轮 50 条",
-      not strict and len(flex) == 20 and len(post_calls) == 1
-      and b2_from_first_fetch.plan == "B2"
-      and b2_from_first_fetch.products[0].commission_rate == "13.5%",
-      f"strict={len(strict)} flex={len(flex)} calls={len(post_calls)} {b2_from_first_fetch.notice}")
+      len(flex) == 50 and len(post_calls) == 1 and b2_from_first_fetch.plan == "B"
+      and all(p.public_commission_rate == "13.5%" for p in b2_from_first_fetch.products), b2_from_first_fetch.notice)
+check("同批请求不前推非同口径价格及佣金", all(k not in post_calls[0][1] for k in ("price", "mulit_commission_rate")))
 
-# ---------------------------------------------------------------- ③ 硬底线淘汰
-floor_pool = [mk("九点五", 9.5), mk("低销", 15, "8000~9000"),
-              mk("无视频", 15, "10w~20w", "0")]
+floor_pool = [mk("九点五", 9.5), mk("低销", 15, "8000~9000")]
 floor_decision = selection_plan.select_plan(floor_pool, gates, min_sales=25000, min_commission=15)
-check("低佣/低销/无视频在 B/C 中仍被淘汰",
-      floor_decision.exhausted and not floor_decision.products
-      and floor_decision.as_dict()["rejection_distribution"] == {
-          "commission_below_minimum": 1, "sales_below_minimum": 1, "video_no_orders": 1}
-      and len(floor_decision.as_dict()["suggestions"]) == 3,
-      str(floor_decision.as_dict()))
+check("显式佣金底线和未授权的销售降幅在 B 中不放宽",
+      floor_decision.exhausted and floor_decision.as_dict()["rejection_distribution"] == {
+          "commission_below_minimum": 1, "sales_below_minimum": 1}, str(floor_decision.as_dict()))
 
 # ---------------------------------------------------------------- ④ Plan C
 inp = SimpleNamespace(
@@ -184,62 +175,16 @@ inp = SimpleNamespace(
 )
 
 
-class StubClient:
-    def __init__(self):
-        self.calls = []
-
-    def get_candidates(self, **kwargs):
-        self.calls.append(kwargs)
-        return cm.ChanmamaResult(products=[mk("大类高佣", 16)], source="plan_c_stub")
-
-
-stub = StubClient()
-plan_c_result = cm.resolve_plan_c(inp, conn2, client=stub, allow_live=True)
-check("Plan C 仅一次回退一级大类 8",
-      len(stub.calls) == 1
-      and stub.calls[0]["category_id_override"] == "8"
-      and stub.calls[0]["relaxed_gate"] is True
-      and stub.calls[0]["precise"] == ""
-      and stub.calls[0]["cache_suffix"] == "plan_c",
-      str(stub.calls))
-c_decision = selection_plan.select_plan(
-    plan_c_result.products, min_sales=25000, min_commission=15, prefix="C"
-)
-check("Plan C 重拉后按 A→B 重筛",
-      c_decision.plan == "C_A" and "Plan A" in c_decision.notice
-      and plan_c_result.products[0].title == "大类高佣",
-      c_decision.notice)
+cm._write_cache(conn2, "offline_reference", [mk("大类高佣", 16)], 60)
+plan_c_result = cm.resolve_plan_c(inp, conn2, allow_live=True)
+check("Plan C 即便传入 allow_live 也只读缓存", plan_c_result.from_cache and len(post_calls) == 1)
+c_decision = selection_plan.select_plan(plan_c_result.products, min_sales=25000, min_commission=15,
+                                        prefix="C", cross_level=True)
+check("Plan C 标注跨级参考且不可伪装成达标",
+      c_decision.plan == "C" and "跨级缓存参考备选" in c_decision.notice
+      and c_decision.products[0].selection_status == "reference", c_decision.notice)
 exhausted_c = selection_plan.select_plan([], prefix="C")
-check("Plan C 触底给明确放宽建议",
-      exhausted_c.exhausted and "无可用快照" in exhausted_c.suggestion)
-
-# Plan C 真实客户端参数：佣金查参降到 10-，排序仍为 duration_aweme_amount。
-c_params = {"precise": "", "category": "美妆护肤", "price_range": "39-159元",
-            "rank": "video", "period": "week", "relaxed_gate": True,
-            "category_id_override": "8"}
-c_calls = []
-client2 = cm.ChanmamaClient(conn2)
-
-
-def fake_post_c(cfg, api, query, timeout, connection=None):
-    c_calls.append((api, dict(query)))
-    return {"code": 0, "data": {"data": {"list": [{
-        "商品的标题": "大类13点5", "商品 ID": "c1", "product_id": "c1",
-        "蝉选佣金比例": "13.5", "周期内销售额": "1w~2w",
-        "周期内销量": "100~200", "周期内的视频销售额": "5000~1w",
-        "周期内视频销量": "50~100",
-    }]}}}
-
-
-client2._post = fake_post_c
-client2._precise_category_id = lambda *a: ""
-client2._category_id = lambda *a: "8"
-client2._fetch_live({"api_key": "fake"}, c_params, 1.0, conn2)
-q = c_calls[-1][1]
-check("Plan C 接口查参 10- + 视频销售额倒序 + 大类 8",
-      q["mulit_commission_rate"] == "10-" and q["sort"] == "duration_aweme_amount"
-      and q["multi_category_id"] == "8" and "most_volume" not in q,
-      str(q))
+check("Plan C 触底给明确放宽建议", exhausted_c.exhausted and "无可用快照" in exhausted_c.suggestion)
 
 # 看板顶部必须展示选品决策（Plan B/C 触发时尤其不能藏在日志里）。
 from app.board.render import render_board

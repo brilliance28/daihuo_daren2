@@ -9,6 +9,7 @@
   从大模型步骤续跑，绝不二次调用蝉妈妈扣分。
 """
 import json
+from contextlib import closing
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -58,6 +59,11 @@ def create_run(
 ):
     if body.selection_mode == confirmation.TWO_STAGE and body.query_scope != "selection":
         raise deps.api_error(422, "INVALID_SELECTION_SCOPE", "两阶段模式仅支持选品任务")
+    if body.parent_run_id is not None:
+        with closing(connect()) as conn:
+            parent = conn.execute("SELECT 1 FROM runs WHERE id=? AND user_id=?", (body.parent_run_id, user["id"])).fetchone()
+        if not parent:
+            raise deps.api_error(404, "PARENT_RUN_NOT_FOUND", "上一轮选品不存在或不属于当前用户")
     _guard_low_credit(body)
     run_id = start_run(user["id"], body)
     return {"run_id": run_id, "status": "running", "resumed": False}

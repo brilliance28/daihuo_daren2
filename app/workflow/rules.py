@@ -29,6 +29,22 @@ A_WORDS = ["最好", "最强", "第一", "唯一", "顶级", "100%", "百分百"
            "永久", "根治", "千万别", "绝对不要", "全网最低", "天花板"]
 
 
+def interval_bounds(value):
+    """Parse endpoints, never estimate a point value from a range."""
+    token = r"(\d+(?:\.\d+)?)([w万k千]?)"
+    text = re.sub(r"\s+", "", str(value if value is not None else "").lower().replace(",", "")).removesuffix("件").removesuffix("元")
+    match = re.fullmatch(token + r"(?:(?:[~～–—-]" + token + r")(\+)?|(\+))?", text)
+    if not match:
+        return None
+    a, au, b, bu, open_tail, plus = match.groups()
+    scale = {"w": 10000, "万": 10000, "k": 1000, "千": 1000, "": 1}
+    low = float(a) * scale[au or bu or ""]
+    high = float(b) * scale[bu or ""] if b else low
+    if not (0 <= low <= high < float("inf")):
+        return None
+    return low, float("inf") if open_tail or plus else high
+
+
 def interval_lower(value: object) -> float | None:
     """取区间下限用于阈值比较。只比较，不做区间数学运算。"""
     s = str(value or "").strip().lower().replace(",", "")
@@ -62,6 +78,8 @@ def competition_level(author_count: object) -> str:
         n = int(float(author_count))
     except (TypeError, ValueError):
         return "待核验"
+    if n <= 0:
+        return "待核验"
     if n < 10:
         return "空位"
     if n <= 50:
@@ -75,16 +93,15 @@ def _hits(text: str, words: list[str]) -> list[str]:
 
 def author_gate(p: Product) -> dict:
     """达人号销售额 ≥2.5 万。渠道未标注时用商品近 7 天销售额下限近似，并注明。"""
-    value = p.author_channel_sales_7d or p.sales_amount_7d
-    lower = interval_lower(value)
+    value = p.author_channel_sales_7d
+    bounds = interval_bounds(value)
+    lower = bounds[0] if bounds else None
     channel_raw = str(p.channel or "")
-    channel_note = (
-        "达人号渠道已标注" if channel_raw.startswith("达人号") and "未标注" not in channel_raw
-        else "渠道未标注，以商品近7天销售额区间下限作近似判断"
-    )
-    if lower is None:
-        return {"pass": None, "value": value, "lower": None,
-                "text": f"达人号销售额 {value or '暂无'}：口径缺失，待核验（{channel_note}）"}
+    channel_known = channel_raw.startswith("达人号") and "未标注" not in channel_raw
+    if not channel_known or lower is None or (lower < AUTHOR_SALES_THRESHOLD <= bounds[1]):
+        return {"pass": None, "value": value, "lower": lower,
+                "text": f"达人号销售额 {value or '暂无'}：渠道未核实、区间跨线或数据缺失，待核验"}
+    channel_note = "达人号渠道已标注"
     ok = lower >= AUTHOR_SALES_THRESHOLD
     return {
         "pass": ok,
@@ -107,8 +124,12 @@ def four_gates(p: Product) -> dict:
     a_hit = _hits(text, A_WORDS)
 
     # 能赚
-    comm = _commission_num(p.commission_rate)
-    lower = interval_lower(p.sales_amount_7d)
+    from app.workflow.qualification import _commission_baseline
+    comm = _commission_baseline(p)
+    if comm is None and not (p.is_live or p.data_source or p.search_commission_status):
+        comm = _commission_num(p.commission_rate)  # legacy display for explicit demo fixtures
+    bounds = interval_bounds(p.sales_amount_7d)
+    lower = bounds[0] if bounds else None
     try:
         authors = int(float(p.author_count_7d))
     except (TypeError, ValueError):
@@ -202,6 +223,44 @@ def commission_conflicts(p: Product) -> list[str]:
         out.append(f"高佣陷阱：佣金 {rate:g}% 但近7天销售额区间 {p.sales_amount_7d}，先看能不能卖，不直接推第 1")
     out.extend([f"达人号门槛：{author_gate(p)['text']}"])
     return out
+
+
+def benchmark_creator_tracks(samples=None):
+    import json
+    from app.config import settings
+
+    if samples is None:
+        try:
+            samples = json.loads(settings.benchmark_creator_samples_json)
+        except (ValueError, TypeError):
+            samples = []
+        if not isinstance(samples, list):
+            samples = []
+
+    cutoffs = settings.benchmark_fan_cutoffs
+    if len(cutoffs) != 3 or tuple(sorted(set(cutoffs))) != cutoffs or cutoffs[0] <= 0:
+        raise ValueError("对标达人粉丝分档必须为三个递增正整数")
+    rows = [{"tier": name, "fans_min": lo, "fans_max_exclusive": hi, "samples": []}
+            for name, lo, hi in zip(("起步", "潜力", "中腰部", "头部"), (0, *cutoffs), (*cutoffs, None))]
+    # The caller must supply independent, provenance-bearing author rows, not product rows.
+    by_id = {}
+    for item in samples:
+        if not isinstance(item, dict):
+            continue
+        identifier = item.get("author_id")
+        source = item.get("source")
+        fans = item.get("fan_count")
+        if not identifier or not isinstance(source, str) or not source.strip() or type(fans) is not int or fans < 0:
+            continue
+        identity = (str(item.get("platform") or "douyin"), str(identifier))
+        clean = {"author_id": str(identifier), "name": str(item.get("name") or ""), "source": source, "fan_count": fans}
+        by_id.setdefault(identity, []).append(clean)
+    for identity, records in sorted(by_id.items()):
+        if len({r["fan_count"] for r in records}) != 1:
+            continue
+        item = min(records, key=lambda r: (r["source"], r["name"]))
+        rows[sum(item["fan_count"] >= boundary for boundary in cutoffs)]["samples"].append(item)
+    return rows
 
 
 def talent_tiers(products: list[Product], gates: dict[str, dict]) -> list[dict]:

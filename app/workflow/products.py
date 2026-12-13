@@ -60,6 +60,11 @@ class Product:
     # public_commission_amount = 公开佣金单件金额（元），严禁当率用；
     # confirmed_commission_rate = 与 commission_rate 同值（已核实口径）。
     # 双佣金模型：公开常规率与单件公开佣金金额始终分离；活动率只作辅助展示。
+    search_commission_status: str = ""
+    author_count_evidence: dict = field(default_factory=dict)
+    selection_status: str = ""
+    selection_reasons: list = field(default_factory=list)
+    selection_evidence: dict = field(default_factory=dict)
     chanxuan_commission_rate: str = ""
     public_commission_rate: str = ""
     public_commission_amount: str = ""
@@ -254,9 +259,8 @@ def public_dict(p: "Product") -> dict:
     d["detail_url"] = _detail_url(p)
     d["manual_checklist"] = _manual_checklist(p)
     public_rate = _percent_value(p.public_commission_rate)
-    if public_rate is None and p.public_commission_rate in (None, ""):
-        public_rate = _percent_value(p.confirmed_commission_rate or p.commission_rate)
-    active = _percent_value(p.activity_commission_rate)
+    active = _percent_value(p.activity_commission_rate or p.chanxuan_commission_rate)
+    d.update(commission_gap_percentage_points=None, commission_gap_risk_level="", commission_gap_risk_notice="")
     if public_rate is not None and active is not None:
         gap = active - public_rate
         d["commission_gap_percentage_points"] = round(gap, 2)
@@ -311,6 +315,7 @@ _EXTRA_FIELDS = (
     "source_note", "field_meta", "detail_url", "manual_checklist", "daily_price", "total_stock",
     "high_commission_expiry", "high_commission_days_remaining", "rank", "single_product_audience",
     "product_score", "merchant_score", "logistics_score", "actual_price", "listed_price",
+    "search_commission_status", "author_count_evidence", "selection_status", "selection_reasons", "selection_evidence",
     "stat_period", "period_sales_amount", "period_sales_volume", "order_profile_status", "channel_metrics", "commerce_authors",
 )
 
@@ -408,11 +413,14 @@ def parse_candidates(text: str, reference_brand: str = "") -> list[Product]:
             extra["product_link"] = _link
         detail = item.get("detail_url")
         extra["detail_url"] = (str(detail).strip() if isinstance(detail, str) and detail.strip().startswith(("http://", "https://")) else "") or (extra.get("product_link", "").strip() if isinstance(extra.get("product_link"), str) and extra.get("product_link", "").strip().startswith(("http://", "https://")) else "")
+        raw_count = item.get("author_count_7d")
+        if str(raw_count or "").strip() in {"", "0", "0.0"} or extra.get("author_count_evidence", {}).get("status") == "unverified":
+            extra["author_count_7d"] = None
         supplied_meta = item.get("field_meta") if isinstance(item.get("field_meta"), dict) else {}
         raw_fields = {
             "price": item.get("price"), "commission_rate": item.get("commission_rate"),
             "sales_growth": item.get("sales_growth"), "sales_amount_7d": item.get("sales_amount_7d"),
-            "sales_volume_7d": item.get("sales_volume_7d"), "author_count_7d": item.get("author_count_7d"),
+            "sales_volume_7d": item.get("sales_volume_7d"), "author_count_7d": extra.get("author_count_7d"),
             "shop_score": item.get("shop_score"), "good_rate": item.get("good_rate"),
             "coupon_activity": item.get("coupon_activity"), "daily_price": item.get("daily_price"),
             "total_stock": item.get("total_stock"), "high_commission_expiry": item.get("high_commission_expiry"),
@@ -430,6 +438,10 @@ def parse_candidates(text: str, reference_brand: str = "") -> list[Product]:
             if status not in FIELD_STATUS_ENUM:
                 status = "returned" if not _is_missing(raw_value) else "not_returned"
                 source = source or (_FIELD_SOURCE_KEYS.get(field_name, "chanmama_api") if status == "returned" else "none")
+            if field_name == "author_count_7d" and raw_value is None:
+                evidence = extra.get("author_count_evidence") or {}
+                status = "unverified" if evidence.get("status") == "unverified" else "not_returned"
+                val = None
             if status in ("not_returned", "unverified"):
                 val = None
             extra["field_meta"][field_name] = {"value": val, "status": status, "source": source or "none"}
