@@ -103,6 +103,26 @@ _PRICE_PLACEHOLDER_RE = re.compile(
     re.IGNORECASE,
 )
 _MASK = "\x00KEEP{}\x00"
+_TECH_MASK = "\x00TECH{}\x00"
+_TECHNICAL_PERCENT_BLOCK = re.compile(
+    r"(?ims)(?:剪映工程轨道与参数|剪映工程轨道|轨道与参数).*?(?=\n\s*(?:#{1,4}\s|口播文案|纯口播台词|字幕文案|花字文案|标题文案|脚本正文)|\Z)"
+)
+
+
+def _protect_track_parameters(text: str) -> tuple[str, list[str]]:
+    """Mask percentages only inside the editing-track technical section."""
+    blocks = []
+    def replace_block(match):
+        block = match.group(0)
+        protected = re.sub(r"\d+(?:\.\d+)?%", lambda m: _TECH_MASK.format(len(blocks)) if not blocks.append(m.group(0)) else "", block)
+        return protected
+    return _TECHNICAL_PERCENT_BLOCK.sub(replace_block, text), blocks
+
+
+def _restore_track_parameters(text: str, values: list[str]) -> str:
+    for i, value in enumerate(values):
+        text = text.replace(_TECH_MASK.format(i + 1), value)
+    return text
 
 
 def _mask_protected(text: str, protect: list[str] | None) -> tuple[str, list[str]]:
@@ -181,7 +201,8 @@ def sanitize_text(text: str, protect: list[str] | None = None,
     """改写一段文本，返回 (新文本, [{from,to}])。"""
     if not text:
         return text, []
-    masked, keep = _mask_protected(text, protect)
+    track_masked, track_values = _protect_track_parameters(str(text))
+    masked, keep = _mask_protected(track_masked, protect)
     fixes: list[dict] = []
     for a, b in _SAFE_REWRITE:
         if a in masked:
@@ -217,7 +238,7 @@ def sanitize_text(text: str, protect: list[str] | None = None,
             continue
         seen.add(k)
         uniq.append(f)
-    return masked, uniq
+    return _restore_track_parameters(masked, track_values), uniq
 
 
 def sanitize_outputs(outputs: dict, extras: dict, protect: list[str] | None = None,

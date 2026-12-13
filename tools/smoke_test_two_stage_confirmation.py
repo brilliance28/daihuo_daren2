@@ -280,7 +280,7 @@ class TwoStageSmoke(unittest.TestCase):
         # 看板 HTML 断言基于真实 board.html.j2 实际渲染的文本/占位
         self.assertIn("珀莱雅水感舒缓修护精华液", board)
         self.assertIn("129.5", board)
-        self.assertIn("verified_external", board)
+        self.assertIn("已人工核实", board)
         self.assertIn("TEST-FILING-01", board)
         self.assertIn("请核实活动适用性与到期日", board)
         result = json.loads(row["result_json"])

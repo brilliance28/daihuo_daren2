@@ -342,15 +342,22 @@ check("05 素材模板列 A/B/C", all(m["tpl"] == "A、B、C" for m in sh["mater
 check("05 素材内容不带尾冒号",
       all(not m["content"].endswith(("：", ":")) for m in sh["material_rows"]),
       str(sh["material_rows"][0]))
+check("05 素材注释无孤立分割线", "---" not in sh["material_note"])
 check("05 必拍镜头 3 个", len(sh["must_shoot"]) == 3, str([m["name"] for m in sh["must_shoot"]]))
 check("05 必拍名称", [m["name"] for m in sh["must_shoot"]] == ["质地特写", "上脸展示", "使用前后对比"])
 check("05 8 变量锁定 8 条", len(sh["lock_vars"]) == 8, str(len(sh["lock_vars"])))
 check("05 锁定含白平衡/妆前状态",
       {"白平衡", "妆前状态"} <= {v["name"] for v in sh["lock_vars"]})
 check("05 红线句已提取", "不得加滤镜" in sh["red_line"], sh["red_line"])
+check("05 锁定表标题不被误提为红线", "8 变量锁定表" not in sh["red_line"])
 check("05 红线不重复进镜头描述",
       all("不得加滤镜" not in d for m in sh["must_shoot"] for d in m["desc"]))
 check("05 逐镜表正好 5 行", len(sh["shots"]) == 5, str([s["no"] for s in sh["shots"]]))
+check("05 fallback 不重复画面列", all(not s.get("action") or s.get("action") != s.get("scene") for s in sh["shots"] if s.get("fallback")))
+alt_shots = P.parse_shooting("【5 镜逐镜拍摄执行表】\n镜头1\n- 镜号：1\n- 时间段：0-3s\n- 景别：近景\n- 画面动作：拿起产品\n- 拍摄避坑：避免反光")["shots"]
+check("05 表格字段别名分列及避坑解析",
+      len(alt_shots) == 1 and alt_shots[0]["scene"] == "近景" and alt_shots[0]["action"] == "拿起产品" and alt_shots[0]["pit"] == "避免反光",
+      str(alt_shots))
 check("05 时间码齐全",
       [s["time"] for s in sh["shots"]] == ["0-3s", "3-15s", "15-35s", "35-50s", "50-58s"],
       str([s["time"] for s in sh["shots"]]))
@@ -450,6 +457,15 @@ check("09 措辞闸记录原词", any(x["from"] == "最美成品帧" for x in lo
 safe_name = SZ.sanitize_text("Perfect Diary【鱼摆摆联名】最美眼影棒", [PRIMARY.full_name])[0]
 check("09 措辞闸保护商品名", "【鱼摆摆联名】" in safe_name)
 check("09 措辞闸不误伤最近/最后", SZ.sanitize_text("最近最后最终")[0] == "最近最后最终")
+track_fixed, _ = SZ.sanitize_text("## 剪映工程轨道与参数\n主视频轨：口播 100%，BGM 20%-30%\n\n## 口播文案\n效果 100%")
+check("09 剪映轨道百分比保留且普通文案红线仍净化",
+      "口播 100%，BGM 20%-30%" in track_fixed and "效果 " in track_fixed and "效果 100%" not in track_fixed,
+      track_fixed)
+
+from app.workflow.admission import evaluate_admission
+missing_scores = Product(title="缺评分", good_rate="0.0", shop_score=0.0)
+score_check = next(c for c in evaluate_admission(missing_scores, mode="sample")["checks"] if c["item"] == "好评率 / 体验分")
+check("02 缺失 0 分不误判偏低且无百分号", score_check["value"] == "好评率 暂无 / 体验分 暂无" and score_check["status"] != "偏低", score_check)
 
 outputs = {
     "script_final": SCRIPT,

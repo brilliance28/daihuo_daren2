@@ -248,7 +248,7 @@ def _download_image_uri(url: str, *, product_image: bool = False) -> str:
             ctype = (resp.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
             if 0 < len(resp.content) <= 800 * 1024 and ctype.startswith("image/"):
                 return f"data:{ctype};base64," + base64.b64encode(resp.content).decode("ascii")
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError, RuntimeError):
             continue
     return ""
 

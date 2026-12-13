@@ -408,7 +408,7 @@ def parse_shooting(text: str, script_segments: list[dict] | None = None) -> dict
                 continue
             result["shots"].append({
                 "no": f"镜头{i}", "time": seg["label"], "scene": seg.get("shot", ""),
-                "action": seg.get("shot", ""), "tpl": "A、B、C",
+                "action": "", "tpl": "A、B、C",
                 "line": seg.get("line", ""), "pit": "", "fallback": True,
             })
     result["shots"].sort(key=lambda s: _SEG_ORDER.get(s.get("time", ""), 99))
@@ -453,7 +453,7 @@ def _material_note(body: str) -> str:
     lines = []
     for line in body.split("\n"):
         s = line.strip()
-        if not s or _MATERIAL_ROW.match(_strip_md(re.sub(r"^[-*]\s+", "", s))):
+        if not s or s in ("---", "***", "___") or _is_table_rule(s):
             continue
         if s.startswith("|") or _is_table_rule(s):
             continue
@@ -494,7 +494,9 @@ def _must_shoot(body: str) -> list[dict]:
             for line in sub["body"].split("\n"):
                 s = line.strip()
                 plain = _strip_md(re.sub(r"^[-*]\s+", "", s))
-                if not plain:
+                if not plain or plain in ("---", "***", "___"):
+                    continue
+                if re.match(r"^(?:8\s*变量锁定表|8\s*变量锁定核查表)", plain):
                     continue
                 if "覆盖位置" in plain:
                     cover = re.sub(r"^.*?覆盖位置[：:]\s*", "", plain)
@@ -522,6 +524,8 @@ def _must_shoot(body: str) -> list[dict]:
         for line in lines[1:]:
             s = line.strip()
             plain = _strip_md(re.sub(r"^[-*]\s+", "", s))
+            if not plain or plain in ("---", "***", "___"):
+                continue
             # 红线句由 red_line 单独渲染，不在镜头描述里重复一遍
             if ("不得" in plain or "禁止" in plain) and len(plain) >= 8:
                 continue
@@ -569,6 +573,10 @@ def _lock_vars(body: str) -> list[dict]:
 def _red_line(body: str) -> str:
     for line in body.split("\n"):
         s = _strip_md(re.sub(r"^[-*]\s+", "", line.strip()))
+        if not s or s in ("---", "***", "___") or _is_table_rule(s):
+            continue
+        if re.match(r"^(?:8\s*变量锁定表|8\s*变量锁定核查表)", s):
+            continue
         if ("不得" in s or "禁止" in s) and len(s) >= 8:
             return s
     return ""
@@ -595,11 +603,11 @@ def _shots_from_body(body: str) -> list[dict]:
         shots.append({
             "no": fields.get("镜号") or f"镜头{m.group(1)}",
             "time": fields.get("时间段") or (time_m.group(0) if time_m else ""),
-            "scene": fields.get("景别与机位", ""),
-            "action": fields.get("画面动作细节") or fields.get("画面动作", ""),
+            "scene": fields.get("景别与机位") or fields.get("景别") or "",
+            "action": fields.get("画面动作细节") or fields.get("画面动作") or fields.get("画面") or "",
             "tpl": fields.get("服务模板", ""),
             "line": fields.get("对应口播要点") or fields.get("对应口播", ""),
-            "pit": fields.get("拍摄避坑提示") or fields.get("避坑", ""),
+            "pit": fields.get("拍摄避坑提示") or fields.get("拍摄避坑") or fields.get("避坑提示") or fields.get("避坑", ""),
         })
     # 同一镜号有重复时，保留信息更全的一条（通常是带时间段的那条）
     uniq: dict[str, dict] = {}
@@ -647,11 +655,11 @@ def _prep_groups(body: str) -> list[dict]:
 
 # ---------------------------------------------------------------- 拍摄兜底
 _KV_LINE = re.compile(
-    r"(景别与机位|画面动作细节|画面动作|对应口播要点|对应口播|服务模板|拍摄避坑提示|避坑)"
+    r"(景别与机位|景别|画面动作细节|画面动作|画面|对应口播要点|对应口播|服务模板|拍摄避坑提示|拍摄避坑|避坑提示|避坑)"
     r"\s*[：:]"
 )
-_SHOT_KEYS = {"景别与机位", "画面动作细节", "画面动作", "对应口播要点", "对应口播",
-              "服务模板", "拍摄避坑提示", "避坑", "镜号", "时间段"}
+_SHOT_KEYS = {"景别与机位", "景别", "画面动作细节", "画面动作", "画面", "对应口播要点", "对应口播",
+              "服务模板", "拍摄避坑提示", "拍摄避坑", "避坑提示", "避坑", "镜号", "时间段"}
 
 
 def _compact_fallback(text: str, result: dict) -> None:
@@ -722,11 +730,11 @@ def _compact_fallback(text: str, result: dict) -> None:
             result["shots"].append({
                 "no": fields.get("镜号") and f"镜头{fields['镜号']}" or f"镜头{m.group(1)}",
                 "time": time_val,
-                "scene": fields.get("景别与机位", ""),
-                "action": fields.get("画面动作细节") or fields.get("画面动作", ""),
+                "scene": fields.get("景别与机位") or fields.get("景别") or "",
+                "action": fields.get("画面动作细节") or fields.get("画面动作") or fields.get("画面") or "",
                 "tpl": fields.get("服务模板", ""),
                 "line": fields.get("对应口播要点") or fields.get("对应口播", ""),
-                "pit": fields.get("拍摄避坑提示") or fields.get("避坑", ""),
+                "pit": fields.get("拍摄避坑提示") or fields.get("拍摄避坑") or fields.get("避坑提示") or fields.get("避坑", ""),
                 "fallback": True,
             })
         # 保险：同一镜号若既有带时间段的条目、又有解析残留的无时间段条目，丢掉后者

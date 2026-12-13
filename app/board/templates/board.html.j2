@@ -505,7 +505,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
         {% if c.manual_checklist %}
         <div class="checklist note"><strong>人工核对清单</strong><ul class="clean">
           {% for check in c.manual_checklist %}
-          <li>{{ check.item }}：{{ check.status }}{% if check.value is not none %} · {{ check.value }}{% endif %} · 来源 {{ check.source }}</li>
+          <li>{{ check.item }}：{{ check.status_label }}{% if check.value is not none %} · {{ check.value }}{% endif %} · 来源 {{ check.source_label }}</li>
           {% endfor %}
         </ul></div>
         {% else %}

@@ -206,7 +206,7 @@ def _product_card(p, rank_label: str, is_primary: bool) -> dict:
         "link": _url(getattr(p, "detail_url", "") or p.product_link),
         "cm_link": "",
         "field_meta": published.get("field_meta", {}),
-        "manual_checklist": published.get("manual_checklist", []),
+        "manual_checklist": _checklist_view(published.get("manual_checklist", [])),
         "commission_risk_notice": published.get("commission_gap_risk_notice", ""),
         "commission_risk_level": published.get("commission_gap_risk_level", ""),
         "activity_commission_source": p.activity_commission_source or "",
@@ -222,6 +222,21 @@ def _product_card(p, rank_label: str, is_primary: bool) -> dict:
             "author": _int(p.author_count_7d),
         },
     }
+
+
+def _checklist_view(items: list) -> list[dict]:
+    """Prepare Chinese-only labels for checklist presentation without changing data contracts."""
+    statuses = {"not_returned": "接口未返回", "unverified": "待人工核实",
+                "returned": "已返回", "verified_external": "已人工核实"}
+    sources = {"none": "暂无来源", "chanmama_api": "蝉妈妈接口", "detail_page": "商品详情页",
+               "manual_verify": "人工核实", "mixed": "多来源"}
+    out = []
+    for item in items or []:
+        row = dict(item)
+        row["status_label"] = statuses.get(str(row.get("status") or ""), str(row.get("status") or "待核实"))
+        row["source_label"] = sources.get(str(row.get("source") or "none"), str(row.get("source") or "暂无来源"))
+        out.append(row)
+    return out
 
 
 def _chart_rows(primary, backups) -> dict:

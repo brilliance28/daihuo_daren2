@@ -36,6 +36,8 @@ def _truthy(value: object) -> bool:
 
 def _num(value: object):
     try:
+        if value is None or not str(value).strip() or str(value).strip().lower() in ("暂无", "未返回", "—", "-"):
+            return None
         return float(str(value).replace("%", "").strip())
     except (TypeError, ValueError):
         return None
@@ -166,9 +168,16 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
     # 6 好评率 / 体验分
     good = _num(_field(p, "good_rate", ""))
     score = _num(_field(p, "shop_score", ""))
+    # 0 / 0.0 为接口缺值占位，不作为有效评分；其余数值按真实数据判定。
+    if good == 0:
+        good = None
+    if score == 0:
+        score = None
     low = (good is not None and good < 95) or (score is not None and score < 4.5)
+    good_text = f"{good:g}%" if good is not None else "暂无"
+    score_text = f"{score:g}" if score is not None else "暂无"
     checks.append({
-        "item": "好评率 / 体验分", "value": f"好评率 {good if good is not None else '暂无'}% / 体验分 {score if score is not None else '暂无'}",
+        "item": "好评率 / 体验分", "value": f"好评率 {good_text} / 体验分 {score_text}",
         "status": "偏低" if low else "通过",
         "action": "模板 B 测评答疑型必做，正面回应差评集中问题" if low else "常规执行",
     })
