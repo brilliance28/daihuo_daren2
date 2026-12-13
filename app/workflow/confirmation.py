@@ -185,7 +185,7 @@ def claim_confirmation(run_id, user_id, candidate_id, fields):
                 minimum = max(0, minimum - min(5, settings.selection_plan_b_commission_pp))
             admission = evaluate_admission(product, checkpoint["mode"], checkpoint["gate_mode"],
                                            basic_info_verified=basic_verified, selection_v2=True, min_commission=minimum)
-        if admission["blocked"] or any(gate[key]["status"] == "❌" for key in ("compliance", "sell", "deliver")):
+        if admission["blocked"] or any(gate[key]["status"] == "❌" for key in ("compliance", "deliver")):
             raise ConfirmationError(409, "SELECTION_ADMISSION_BLOCKED", "商品未通过本轮准入复核，请改选或重新核实")
         chosen["product"] = product.as_dict()
         inputs = json.loads(row["inputs_json"])

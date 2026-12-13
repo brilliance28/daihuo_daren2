@@ -493,6 +493,7 @@ def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache
             efficacy=values["efficacy"], category_scope=scope, period=period, metric=metric,
             commission_source=conditions["min_commission"]["source"], demo=demo,
             cross_level=cross_level, allow_cross_period=bool(prefix), min_other_sales=other_threshold,
+            allow_pending_commission=inp.selection_mode == confirmation.TWO_STAGE,
         )
         return outcome, gates
 

@@ -131,11 +131,18 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
     #   - 采用 confirmed/commission_rate ≥ 15% 判通过；
     #   - 未核实（未参加蝉选、无任何率）→ 待核实，进商家清单，不阻断；
     #   - 公开佣金金额与蝉选率的差异不再算冲突（单位不同，无比较意义）。
+    v2_nonblocking_notes: list[str] = []
     if selection_v2:
         from app.workflow import qualification
+        allow_pending = str(_field(p, "selection_status", "") or "") == "pending_verification"
         v2_reasons = qualification.rejection_details(
-            p, None, min_commission, demo=mode == "sample")
+            p, None, min_commission, demo=mode == "sample",
+            allow_pending_commission=allow_pending)
         v2_reasons = {k: v for k, v in v2_reasons.items() if k.startswith(("commission", "search_commission", "compliance"))}
+        if (allow_pending and "commission_missing" in v2_reasons
+                and "search_commission_missing" not in v2_reasons
+                and "commission_below_minimum" not in v2_reasons):
+            v2_nonblocking_notes.append(v2_reasons.pop("commission_missing"))
         conf_rate = qualification._commission_baseline(p)
         if conf_rate is None and mode == "sample" and not p.data_source and not p.search_commission_status:
             conf_rate = qualification._rate(p.commission_rate)
@@ -212,6 +219,8 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
     # 只有“已核实为空”才阻断；接口没拉到属于无法核实，只提示进商家清单。
     # 佣金阻断条件（2026-12-06）：仅当已核实佣金率 <15% 时阻断；未核实不阻断。
     commission_block = too_low
+    if v2_nonblocking_notes:
+        restrictions.extend(v2_nonblocking_notes)
     if v2_reasons:
         restrictions.extend(v2_reasons.values())
     blocked = bool(v2_reasons) or strict and (

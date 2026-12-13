@@ -12,6 +12,7 @@ from app.workflow import qualification as q, rules, run
 from app.workflow.inputs import RunInput, merge_run_input, resolve_selection_conditions
 from app.workflow.parse_request import extract_by_rules
 from app.workflow.products import Product
+from app.chanmama.product_details import basic_fields
 from app.workflow.selection_plan import select_plan
 
 
@@ -28,6 +29,71 @@ class SelectionV2Smoke(unittest.TestCase):
         scope = use_profile("beauty")
         scope.__enter__()
         self.addCleanup(scope.__exit__, None, None, None)
+
+    def test_search_real_schema_pending_gate_and_product_id(self):
+        keys = ["商品 ID", "商品的标题", "商品公开佣金", "蝉选佣金比例", "抖音商品地址",
+                "所属店铺名称", "店铺的体验评分", "好评率", "备案号（仅美妆）", "商品属性标签",
+                "周期内销售额", "周期内销量", "关联带货达人数", "关联的带货达人数",
+                "关联带货视频数", "关联带货直播数", "周期内的视频销售额", "分类信息",
+                "商品分类", "类目ID", "所属品牌名称", "优惠券", "活动机制", "jx_status",
+                "jx_cos_ratio", "activity_cos_ratio_trans", "总库存", "日常价", "高佣活动到期时间",
+                "高佣活动剩余天数", "榜单排名", "商品主图", "商品图片", "主图", "商品链接",
+                "商品地址", "详情页地址"]
+        self.assertEqual(len(keys), 37)
+        raw = {key: "" for key in keys}
+        raw.update({"商品 ID": "promotion_id_32_chars_1234567890", "商品的标题": "日常保湿乳液",
+                    "商品公开佣金": "6.50", "蝉选佣金比例": "30.00",
+                    "抖音商品地址": "https://shop.example/item?id=3632234840075719990",
+                    "分类信息": {"一级分类": "美妆", "二级分类": "面部护肤", "三级分类": "乳液"},
+                    "周期内销售额": "3w~5w"})
+        row = cm._raw_to_candidate(raw, 7, "", "", "")
+        self.assertEqual(row["promotion_id"], raw["商品 ID"])
+        self.assertEqual(row["product_id"], "3632234840075719990")
+        self.assertEqual(row["field_meta"]["product_id"]["source"], "url_query:id")
+        self.assertEqual(row["public_commission_amount"], "6.5")
+        self.assertEqual(row["public_commission_rate"], "")
+        zero = cm._raw_to_candidate(dict(raw, **{"蝉选佣金比例": "0.00"}), 7, "", "", "")
+        zero_product = Product(**{key: value for key, value in zero.items() if key in Product.__dataclass_fields__})
+        self.assertIn("search_commission_missing", q.rejection_details(zero_product, min_sales=0))
+        candidate = Product(**{key: value for key, value in row.items() if key in Product.__dataclass_fields__})
+        pending = select_plan([candidate], min_sales=0, min_commission=25, allow_pending_commission=True)
+        self.assertFalse(pending.exhausted)
+        self.assertEqual(pending.plan, "PENDING")
+        self.assertEqual(pending.products[0].selection_status, "pending_verification")
+        self.assertEqual(pending.products[0].selection_evidence["public_commission_rate"], None)
+        self.assertIn("常规公开佣金率未返回", " ".join(pending.products[0].selection_reasons))
+        from app.workflow.products import _manual_checklist
+        checklist_items = {x["item"] for x in _manual_checklist(pending.products[0])}
+        self.assertIn("常规公开佣金率", checklist_items)
+        self.assertIn("实际到手价及优惠条件", checklist_items)
+        priced_only_missing_pub = Product(**{key: value for key, value in row.items() if key in Product.__dataclass_fields__})
+        priced_only_missing_pub.actual_price = 99.0
+        priced_only_missing_pub.field_meta = dict(priced_only_missing_pub.field_meta or {}, actual_price={"value": 99.0, "status": "returned", "source": "test"})
+        no_plan_a = select_plan([priced_only_missing_pub], min_sales=0, min_commission=25, allow_pending_commission=True)
+        self.assertEqual(no_plan_a.plan, "PENDING")
+        self.assertEqual(no_plan_a.products[0].selection_status, "pending_verification")
+        self.assertTrue(select_plan([candidate], min_sales=0, min_commission=31,
+                                    allow_pending_commission=True).exhausted)
+        self.assertTrue(select_plan([candidate], min_sales=0, min_commission=25).exhausted)
+        details = {"商品": {"公开佣金": "2.50", "备案号（仅美妆）": "备案-1",
+                            "店铺的体验评分": "4.9", "抖音商品地址": raw["抖音商品地址"]},
+                   "其他信息": {"好评率": "98%", "服务保障": ["假一赔四"]},
+                   "蝉选信息": {"蝉选佣金": "30.00"}}
+        mapped = basic_fields(details)
+        self.assertEqual(mapped["listed_price"], None) if "listed_price" in mapped else None
+        self.assertEqual(mapped["filing_no"], "备案-1")
+        self.assertEqual(mapped["shop_score"], "4.9")
+        self.assertEqual(mapped["good_rate"], "98%")
+        self.assertEqual(mapped["service_guarantees"], ["假一赔四"])
+        self.assertEqual(mapped["cmm_commission"], "30.00")
+        self.assertEqual(mapped["open_commission"], "2.50")
+        raw_cache = Product("旧缓存", detail_url="https://shop.example/item?id=3632234840075719990")
+        details_map = basic_fields({
+            "商品": {"公开佣金": "2.50", "备案号（仅美妆）": "备案-1",
+                     "店铺的体验评分": "4.9", "抖音商品地址": raw["抖音商品地址"]},
+            "其他信息": {"好评率": "98%", "服务保障": ["假一赔四"]},
+            "蝉选信息": {"蝉选佣金": "30.00"}})
+        self.assertEqual(details_map["open_commission"], "2.50")
 
     def test_commission_and_counts(self):
         raw = {"商品的标题": "普通乳液", "商品公开佣金率": "20%", "商品公开佣金": "12.5",

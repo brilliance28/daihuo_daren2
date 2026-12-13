@@ -89,3 +89,11 @@
 
 ## 4. 任务 4A：剪映工程包一键导出
 > （待 `V2.1-4A` 完工后由后端任务自动补齐）
+
+### V2.1-4A 已交付：下载剪映工程包
+
+- `GET /api/runs/{run_id}/jianying-pack`（路由相对路径 `/runs/{run_id}/jianying-pack`）。路径 `run_id` 为整数；可选查询参数 `plan=A|B|C|all`，区分大小写，省略为 `A`。无请求体。沿用 Bearer 登录和改密要求，仅记录所有者或管理员可下载。
+- `200 application/zip`：响应体为 ZIP 二进制，`Content-Disposition: attachment` 提供 ASCII 回退名和 RFC 5987 中文 `filename*`，`X-Content-Type-Options: nosniff`。单方案为对应 `A/`、`B/` 或 `C/`，`all` 同时含三个目录；不依赖看板 HTML。
+- 每目录含 `draft_content.json`（1080×1920、30fps、58,000,000 微秒，主视频占位、口播、花字、音效标记四轨）、`draft_meta_info.json`（草稿 ID、名称、创建/修改时间、时长、画幅、帧率）、`subtitles.srt`（UTF-8 终稿口播）、`timeline_manifest.json`（`plan`、`primary`、`segments`、`shots`、`frames`、`material_rows`、`material_note`、`jianying`、`export`、`fallbacks`、`missing_lines` 等）、`README.md`（替换和核对指引）。不包含实际媒体，不承诺所有客户端版本直接打开。
+- 分段边界为 0/3/15/35/50/58 秒，`start`、`duration` 单位为微秒。剪辑清单缺项生成占位骨架；缺少可识别的终稿台词时保留时间槽，SRT 跳过该段（全部缺失时为空），不借用变体。无有效正价显示「待核对（接口未返回）」。
+- 错误：`401` 未登录或会话无效；`403 MUST_CHANGE_PASSWORD` 需先改密；`404 RUN_NOT_FOUND` 记录不存在或不可见；`404 JIANYING_PACK_NOT_AVAILABLE` 两阶段运行状态不是 `success`；`422` 路径或查询参数校验失败。

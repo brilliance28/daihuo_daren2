@@ -6,9 +6,10 @@ import sqlite3
 import urllib.parse
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app import deps
+from app.export.jianying_zip import Plan, build_jianying_zip
 from app.workflow.confirmation import AWAITING, TWO_STAGE
 
 router = APIRouter()
@@ -169,6 +170,40 @@ def snapshot_run(
         return save_run_snapshot(run_id, conn=conn)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/runs/{run_id}/jianying-pack", response_class=Response,
+            responses={200: {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}})
+def download_jianying_pack(
+    run_id: int,
+    plan: Plan = "A",
+    user: dict = Depends(deps.require_password_changed),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    """只读单次运行结果，下载指定方案的剪映工程骨架包。"""
+    row = visible_run(conn, run_id, user)
+    if _is_two_stage(row) and row["status"] != "success":
+        raise deps.api_error(404, "JIANYING_PACK_NOT_AVAILABLE", "本次运行还没有通过终检的剪映工程包")
+    result = json.loads(row["result_json"] or "{}")
+    if not isinstance(result, dict):
+        result = {}
+    selection = result.get("selection")
+    primary = selection.get("primary") if isinstance(selection, dict) else None
+    primary = primary if isinstance(primary, dict) else {}
+    name = re.sub(r"\s+", " ", str(primary.get("title") or primary.get("full_name") or "")).strip()
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", name)[:24].strip(" ._、，,") or f"run-{run_id}"
+    filename = f"剪映工程包-{name}-{datetime.now():%Y%m%d}.zip"
+    return Response(
+        content=build_jianying_zip(result, plan, created_at=row["created_at"]),
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="jianying-run-{run_id}-{plan}.zip"; '
+                f"filename*=UTF-8''{urllib.parse.quote(filename, safe='')}"
+            ),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/runs/{run_id}/board")

@@ -215,6 +215,8 @@ def _manual_checklist(product: "Product") -> list:
         ("商品/商家/物流体验分及拆分项", "shop_score", "product_link"),
     )
     metadata = _field_metadata(product)
+    if "commission_missing" in product.selection_reasons or any("常规公开佣金率未返回" in str(reason) for reason in product.selection_reasons):
+        values = (*values, ("常规公开佣金率", "public_commission_rate", "product_link"))
     actual_price_meta = metadata.get("actual_price", {"value": None, "status": "not_returned", "source": "none"})
     price_value = actual_price_meta.get("value")
     price_status = actual_price_meta.get("status", "unverified")
@@ -240,6 +242,12 @@ def _manual_checklist(product: "Product") -> list:
                            and not _is_missing(metadata.get(k, {}).get("value")) for k in score_keys)
             if not complete:
                 value, status, source = None, "unverified", "none"
+        elif item == "常规公开佣金率":
+            meta = metadata.get("public_commission_rate", {})
+            value, status, source = meta.get("value"), meta.get("status"), meta.get("source")
+            if status in ("not_returned", "unverified") or _is_missing(value):
+                value, status = None, "unverified"
+                source = "none" if source in (None, "none") else source
         if status not in FIELD_STATUS_ENUM:
             status = "unverified"
             value = None

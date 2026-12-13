@@ -86,7 +86,8 @@ def rejection_details(product: Product, min_sales: float = DEFAULT_MIN_SALES,
                       gate: dict | None = None, price_range: dict | None = None,
                       category: str | None = None, efficacy: str | None = None,
                       category_scope: taxonomy.BeautySelection | None = None, *,
-                      period="week", metric="amount", demo=False, min_other_sales=None) -> dict[str, str]:
+                      period="week", metric="amount", demo=False, min_other_sales=None,
+                      allow_pending_commission=False) -> dict[str, str]:
     reasons = {}
     compliance = compliance_category(product)
     if compliance == "compliance_manual_review":
@@ -142,6 +143,11 @@ def rejection_details(product: Product, min_sales: float = DEFAULT_MIN_SALES,
         rate = _rate(product.commission_rate)
     if rate is None:
         reasons["commission_missing"] = "常规公开佣金率缺失或口径未核实"
+        search_rate = _rate(product.chanxuan_commission_rate)
+        if (allow_pending_commission and search_rate is not None and search_rate > 0
+                and product.search_commission_status == "returned"
+                and min_commission is not None and search_rate < min_commission):
+            reasons["commission_below_minimum"] = f"蝉选佣金比例参考值 {search_rate:g}% 低于显式 {min_commission:g}% 门槛"
     elif min_commission is not None and rate < min_commission:
         reasons["commission_below_minimum"] = f"已核实佣金率 {rate:g}% 低于 {min_commission:g}%"
     gate = gate or rules.four_gates(product)

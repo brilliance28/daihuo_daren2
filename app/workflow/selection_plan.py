@@ -106,12 +106,14 @@ def finalize_diagnostics(outcome, decisions):
 def select_plan(pool, gates=None, min_sales=q.DEFAULT_MIN_SALES, min_commission=q.DEFAULT_MIN_COMMISSION,
                 stage="newbie", prefix="", price_range=None, category=None, efficacy=None, category_scope=None,
                 *, period="week", metric="amount", commission_source="user_override", demo=False,
-                cross_level=False, allow_cross_period=False, min_other_sales=None):
+                cross_level=False, allow_cross_period=False, min_other_sales=None,
+                allow_pending_commission=False):
     chosen, rejected, manual = [], [], []
     for p in pool:
         gate = (gates or {}).get(p.full_name) or rules.four_gates(p)
         why = q.rejection_details(p, min_sales, min_commission, gate, price_range, category, efficacy,
-                                  category_scope, period=period, metric=metric, demo=demo, min_other_sales=min_other_sales)
+                                  category_scope, period=period, metric=metric, demo=demo, min_other_sales=min_other_sales,
+                                  allow_pending_commission=allow_pending_commission)
         identity = p.product_id or p.promotion_id or p.full_name
         strict = "compliance_manual_review" in why
         items = _price_items(p, demo)
@@ -123,6 +125,14 @@ def select_plan(pool, gates=None, min_sales=q.DEFAULT_MIN_SALES, min_commission=
             rejected.append({"id": identity, "title": p.full_name, "codes": list(dict.fromkeys([
                 *why, *(["manual_verification_required"] if items else [])]))})
         blockers = set(why) - {"price_missing"}
+        commission_is_pending = (
+            allow_pending_commission
+            and "commission_missing" in why
+            and "search_commission_missing" not in why
+            and "commission_below_minimum" not in why
+            and p.search_commission_status == "returned"
+            and (q._rate(p.chanxuan_commission_rate) or 0) > 0
+        )
         allowed = _relaxations(p, why, min_sales, min_commission, price_range, commission_source, period, metric)
         if min_other_sales is not None:
             other = "amount" if metric == "volume" else "volume"
@@ -134,17 +144,22 @@ def select_plan(pool, gates=None, min_sales=q.DEFAULT_MIN_SALES, min_commission=
                             and q.metric_range(p, p.stat_period, metric) is not None)
         if period_reference:
             blockers.remove("sales_missing")
+        if commission_is_pending and "commission_missing" in blockers:
+            blockers.remove("commission_missing")
         if blockers - allowed.keys():
             continue
         reasons = [allowed[k][1] for k in sorted(blockers, key=lambda k: allowed[k][0])]
+        commission_pending_notice = "待核验：常规公开佣金率未返回，挂车前须核实常规公开佣金率"
         if items or "price_missing" in why:
             reasons.append("待核验：" + "、".join(x["item"] for x in items or [{"item": "实际到手价"}]))
+        if commission_is_pending:
+            reasons.append(commission_pending_notice)
         if cross_level:
             reasons.append("跨级缓存参考备选（Plan C），不符合原类目")
         if period_reference:
             reasons.append("跨周期缓存参考，不能认定满足本轮销量/销售额门槛")
         price_is_missing = "price_missing" in why
-        needs_check = bool(items or price_is_missing or any(k.startswith("sales_crosses_minimum") for k in blockers))
+        needs_check = bool(items or price_is_missing or commission_is_pending or any(k.startswith("sales_crosses_minimum") for k in blockers))
         status = ("reference" if cross_level or period_reference else
                   "pending_verification" if needs_check else "relaxed" if blockers else "qualified")
         level = (2 if cross_level or period_reference else 1 if blockers else 0,
@@ -156,7 +171,8 @@ def select_plan(pool, gates=None, min_sales=q.DEFAULT_MIN_SALES, min_commission=
                     "sales_metric": metric if bounds else None}
         key = (*level, rate is None, -rate if rate is not None else 0, lower is None,
                -lower if lower is not None else 0, p.full_name, identity)
-        chosen.append((key, replace(p, selection_status=status, selection_reasons=reasons, selection_evidence=evidence)))
+        chosen_reasons = list(dict.fromkeys([*(p.selection_reasons or []), *reasons]))
+        chosen.append((key, replace(p, selection_status=status, selection_reasons=chosen_reasons, selection_evidence=evidence)))
     chosen.sort(key=lambda x: x[0])
     if chosen:
         first = chosen[0][0]

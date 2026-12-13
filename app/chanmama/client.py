@@ -38,6 +38,7 @@ import httpx
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from urllib.parse import parse_qs, urlparse
 
 from app.db.base import connect
 from app.chanmama.rankings import product_query_options
@@ -968,6 +969,19 @@ def _search_evidence(raw):
                     "status": "unverified" if conflict else ("returned" if count else "not_returned")})
 
 
+def _product_id_from_url(*values):
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            candidate = parse_qs(urlparse(value.strip()).query).get("id", [""])[0]
+        except (TypeError, ValueError):
+            continue
+        if candidate.isdigit():
+            return candidate
+    return ""
+
+
 def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
                       window: str, brand: str) -> dict:
     """把一条已通过硬清洗的原始报文映射为统一候选字典。
@@ -998,6 +1012,12 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
     public_rate = f"{public_ratio:g}%" if public_ratio is not None else ""
     promotion_id = str(raw.get("promotion_id") or raw.get("商品 ID") or "").strip()
     product_id = str(raw.get("product_id") or "").strip()
+    product_id_source = "chanmama_api" if product_id else "none"
+    if not product_id:
+        product_id = _product_id_from_url(raw.get("抖音商品地址"), raw.get("product_link"), raw.get("detail_url"))
+        product_id_source = "url_query:id" if product_id else "none"
+    detail_url = next((str(raw.get(k)).strip() for k in ("detail_url", "商品详情链接", "商品详情页", "抖音商品地址", "product_link")
+                       if isinstance(raw.get(k), str) and raw.get(k).strip().startswith(("http://", "https://"))), "")
     return {
         "title": str(raw.get("商品的标题") or "").strip(),
         "brand": str(raw.get("所属品牌名称") or "").strip() or brand,
@@ -1056,7 +1076,7 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
             "promotion_id": {"value": promotion_id or None, "status": "returned" if promotion_id else "not_returned",
                              "source": "chanmama_api" if promotion_id else "none"},
             "product_id": {"value": product_id or None, "status": "returned" if product_id else "not_returned",
-                           "source": "chanmama_api" if product_id else "none"},
+                           "source": product_id_source},
             "price": {"value": None, "status": "not_returned", "source": "none"},
             "commission_rate": {"value": cmm_rate or None,
                                  "status": "returned" if cmm_rate else "not_returned",
@@ -1085,8 +1105,7 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
                 }.items()
             },
         },
-        "detail_url": next((str(raw.get(k)).strip() for k in ("detail_url", "商品详情链接", "商品详情页", "抖音商品地址")
-                             if isinstance(raw.get(k), str) and raw.get(k).strip().startswith(("http://", "https://"))), ""),
+        "detail_url": detail_url,
     }
 
 
@@ -1966,8 +1985,26 @@ def _fetch_basic_info(promotion_id, conn, client, post_fn, use_cache, allow_live
         "main_image": image,
         "product_link": link,
     }
+    if _amount(info.get("公开佣金")) is not None:
+        out["public_commission_amount"] = _amount(info.get("公开佣金"))
+    if link and not data.get("product_id"):
+        extracted_id = _product_id_from_url(link)
+        if extracted_id:
+            out["product_id"] = extracted_id
+            out["field_meta"] = {"product_id": {"value": extracted_id, "status": "returned", "source": "url_query:id"}}
     mapped = basic_fields(data)
     out.update(mapped)
+    out.setdefault("open_commission", _amount(info.get("公开佣金")))
+    out.setdefault("open_commission_unit", "元" if _amount(info.get("公开佣金")) else "")
+    out.setdefault("cmm_commission", _pct(chanxuan.get("蝉选佣金")))
+    out.setdefault("service_guarantees", list(other.get("服务保障") or []))
+    out.setdefault("product_link", link)
+    if "product_id" not in data and link:
+        extracted_id = _product_id_from_url(link)
+        if extracted_id:
+            out["product_id"] = extracted_id
+            out["field_meta"] = {**out.get("field_meta", {}),
+                                 "product_id": {"value": extracted_id, "status": "returned", "source": "url_query:id"}}
     if out.get("activity_cos_ratio_trans") is not None:
         out["activity_commission_rate"] = _normalize_high_commission_rate(out["activity_cos_ratio_trans"])
         out["activity_commission_source"] = "chanmama_api:activity_cos_ratio_trans"

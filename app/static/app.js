@@ -485,8 +485,27 @@
     }
   }
 
+  function formatPriceRangeValue(val) {
+    if (val === null || val === undefined || val === "") return "";
+    if (typeof val === "object") {
+      const hasMin = val.min !== null && val.min !== undefined && Number.isFinite(Number(val.min));
+      const hasMax = val.max !== null && val.max !== undefined && Number.isFinite(Number(val.max));
+      if (hasMin && hasMax) return `${Number(val.min)}-${Number(val.max)}元`;
+      if (val.target !== null && val.target !== undefined && Number.isFinite(Number(val.target))) {
+        return `${Number(val.target)}元`;
+      }
+      if (typeof val.raw === "string" && val.raw.trim()) return val.raw.trim();
+      if (typeof val.label === "string" && val.label.trim()) return val.label.trim();
+      return "";
+    }
+    return String(val).trim();
+  }
+
   function formatSlotDisplay(key, val) {
     if (val === null || val === undefined || val === "") return "—";
+    if (key === "price_range") {
+      return formatPriceRangeValue(val) || "—";
+    }
     if (key === "min_commission") {
       const s = String(val).trim();
       return s.endsWith("%") ? s : s + "%";
@@ -774,6 +793,8 @@
         if (def.key === "category") {
           const val = item.value;
           formEl.value = (val && def.options && def.options.includes(val)) ? val : "美妆全类";
+        } else if (def.key === "price_range" && item.value !== null && item.value !== undefined) {
+          formEl.value = formatPriceRangeValue(item.value);
         } else if (item.value !== null && item.value !== undefined) {
           formEl.value = String(item.value);
         } else if (!rawInput) {
@@ -2103,6 +2124,63 @@
     });
   }
 
+  async function downloadJianyingPack(notice) {
+    const btn = $("downloadJianyingBtn");
+    if (!btn || btn.disabled) return;
+    const runId = currentRunId;
+    if (!runId || !canOpenBoard(currentRun)) {
+      notice.innerHTML = renderNoticeHtml("warn", "请先打开已通过终检的全案执行看板，再导出剪映工程包。");
+      return;
+    }
+
+    const label = btn.querySelector("span");
+    const original = label.textContent;
+    btn.disabled = true;
+    label.textContent = "打包中…";
+    try {
+      notice.innerHTML = renderNoticeHtml("info", "正在打包 A/B/C 三套剪映工程，请稍候。");
+      const res = await fetch(`/api/runs/${runId}/jianying-pack?plan=all`, {
+        headers: token ? { Authorization: "Bearer " + token } : {},
+      });
+      if (res.status === 401) {
+        fallbackToAuth("expired", "会话已失效，请重新登录。");
+        return;
+      }
+      if (!res.ok) {
+        const error = await res.json().catch(() => null);
+        if (currentRunId !== runId) return;
+        const message = error?.detail?.code === "JIANYING_PACK_NOT_AVAILABLE"
+          ? "本次运行尚未通过终检，暂时无法导出剪映工程包。"
+          : res.status === 404 ? "运行记录不存在或无权访问，请重新打开看板。"
+          : res.status === 403 ? "暂无导出权限，请先确认已修改初始密码。"
+          : `剪映工程包导出失败（${res.status}），请稍后重试。`;
+        notice.innerHTML = renderNoticeHtml("err", message);
+        return;
+      }
+      let fname = `jianying-run-${runId}-all.zip`;
+      const cd = res.headers.get("Content-Disposition") || "";
+      const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
+      if (m) {
+        try { fname = decodeURIComponent(m[1]); } catch (_e) { /* 保留回退名 */ }
+      }
+      const blob = await res.blob();
+      if (currentRunId !== runId) return;
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fname;
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      a.click();
+      notice.innerHTML = renderNoticeHtml("ok", "已发起 A/B/C 三套剪映工程包下载，解压后请查看各方案的 README.md。");
+    } catch (_e) {
+      if (currentRunId === runId) {
+        notice.innerHTML = renderNoticeHtml("err", "剪映工程包下载失败，请检查网络或浏览器下载设置后重试。");
+      }
+    } finally {
+      label.textContent = original;
+      btn.disabled = false;
+    }
+  }
+
   function handleReservedAction(action) {
     const notice = $("closedLoopNotice");
     if (!notice) return;
@@ -2126,10 +2204,7 @@
         `<b>合规核对（当前展示后端终检结果）</b>：${summary}<br><span class="subtle">独立人工复核抽屉即将开放，前端不改写后端终检判定。</span>`
       );
     } else if (action === "jianying_export") {
-      notice.innerHTML = renderNoticeHtml(
-        "info",
-        "<b>剪映工程 ZIP 导出（即将开放）</b>：待后端 4A 剪映工程包接口上线后启用一键导出，当前不生成伪造文件。"
-      );
+      return downloadJianyingPack(notice);
     } else if (action === "retro_fill") {
       jumpToBoardRetroFill();
     }

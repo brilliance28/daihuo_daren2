@@ -7,6 +7,7 @@ import math
 import re
 import time
 from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
 
 from app.chanmama import permissions as perm
 
@@ -43,7 +44,9 @@ def basic_fields(data):
         "category_id": ("类目ID", "分类ID", "category_id"),
         "category": ("商品分类", "商品类目", "类目"),
         "filing_no": ("备案号（仅美妆）", "备案号"),
+        "open_commission": ("公开佣金",),
         "shop_score": ("店铺的体验评分", "店铺体验分"), "good_rate": ("好评率",),
+        "service_guarantees": ("服务保障",), "cmm_commission": ("蝉选佣金",),
         "product_score": ("商品体验分",), "merchant_score": ("商家体验分",),
         "logistics_score": ("物流体验分",), "coupon_activity": ("商品的优惠券列表", "优惠券"),
         "total_stock": ("总库存", "商品总库存", "库存"), "jx_status": ("jx_status",),
@@ -145,7 +148,25 @@ def _fetch(conn, api, query, parse, ttl, *, allow_live, days=None, client=None):
             return None
 
 
+def _product_id_from_url(*values):
+    for value in values:
+        if not isinstance(value, str) or not value.strip():
+            continue
+        try:
+            candidate = parse_qs(urlparse(value.strip()).query).get("id", [""])[0]
+        except (TypeError, ValueError):
+            continue
+        if candidate.isdigit():
+            return candidate
+    return ""
+
+
 def enrich_primary(conn, product, *, allow_live, order_enabled, channel_enabled, authors_enabled):
+    if not product.product_id:
+        product_id = _product_id_from_url(product.detail_url, product.product_link)
+        if product_id:
+            product.product_id = product_id
+            product.field_meta["product_id"] = {"value": product_id, "status": "returned", "source": "url_query:id"}
     end = datetime.now(timezone(timedelta(hours=8))).date() - timedelta(days=1)
     dates = {"start_date": str(end - timedelta(days=29)), "end_date": str(end)}
     if order_enabled and product.product_id:
