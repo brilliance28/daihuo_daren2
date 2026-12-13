@@ -12,6 +12,8 @@ import time
 
 from app.observability import capture
 
+SNAPSHOT_SCHEMA = 2
+OFFICIAL_PRODUCT_RANK = "product_top_selling_product_rank_period"
 OFFICIAL_VIDEO_PRODUCT_RANK = "product_top_selling_video_product_rank_period"
 _CACHE_PREFIX = "chanmama_permission_snapshot_"
 
@@ -39,7 +41,8 @@ def store_snapshot(conn, api_key: str, payload: dict) -> dict:
     rights = payload.get("rights") or {}
     if not isinstance(rights, dict):
         rights = {}
-    normalized = {str(k): bool(v) for k, v in rights.items()}
+    normalized = {str(k): v for k, v in rights.items()}
+    enabled_count = sum(v is not False for v in normalized.values())
     score = payload.get("remaining_ai_score")
     decimal = payload.get("remaining_ai_score_decimal")
     from app.chanmama.client import credit_total_from_fields
@@ -47,9 +50,10 @@ def store_snapshot(conn, api_key: str, payload: dict) -> dict:
     total = credit_total_from_fields(score, decimal)
     digest = key_hash(api_key)
     snapshot = {
+        "schema_version": SNAPSHOT_SCHEMA,
         "key_hash": digest,
         "rights": normalized,
-        "module_count": len(normalized),
+        "module_count": enabled_count,
         "group_id": payload.get("group_id"),
         "version": payload.get("version"),
         "remaining_total": total,
@@ -73,11 +77,52 @@ def load_snapshot(conn, api_key: str) -> dict | None:
         snapshot = json.loads(row["value"])
     except Exception:
         return None
-    if snapshot.get("key_hash") != digest:
-        conn.execute("DELETE FROM settings WHERE key = ?", (_cache_key(digest),))
-        conn.commit()
+    if (not isinstance(snapshot, dict) or snapshot.get("key_hash") != digest
+            or snapshot.get("schema_version") != SNAPSHOT_SCHEMA
+            or not isinstance(snapshot.get("rights"), dict)):
         return None
     return snapshot
+
+
+def has_cached_snapshot(conn, api_key):
+    return conn.execute("SELECT 1 FROM settings WHERE key = ?", (_cache_key(key_hash(api_key)),)).fetchone() is not None
+
+
+def current_snapshot(conn, api_key, *, allow_live=False, refresh_fn=None):
+    """旧快照不能反推空对象；只在明确的实时路径里刷新。"""
+    if not api_key:
+        return {}
+    snapshot = load_snapshot(conn, api_key)
+    if snapshot is not None or not allow_live:
+        return snapshot or {}
+    from app.chanmama.client import _lock_for, permission_check
+
+    with _lock_for(_cache_key(key_hash(api_key))):
+        snapshot = load_snapshot(conn, api_key)
+        if snapshot is None:
+            if refresh_fn is not None:
+                refresh_fn(conn)
+            else:
+                permission_check(conn, single_attempt=True)
+            snapshot = load_snapshot(conn, api_key)
+        return snapshot or {}
+
+
+def allowed(snapshot, api):
+    rights = snapshot.get("rights", {})
+    return api in rights and rights[api] is not False
+
+
+def permits(snapshot, api, *, days=None, category_level=None):
+    if not allowed(snapshot, api):
+        return False
+    rule = snapshot["rights"][api]
+    if not isinstance(rule, dict):
+        return True
+    period = str(rule.get("period", "")).strip()
+    level = next((str(rule[k]).strip() for k in ("category_level", "categoryLevel", "类目等级") if k in rule), "")
+    return not ((days is not None and period.isdecimal() and days > int(period))
+                or (category_level is not None and level.isdecimal() and category_level > int(level)))
 
 
 def capabilities(conn, api_key: str = "") -> set[str]:
@@ -89,7 +134,7 @@ def capabilities(conn, api_key: str = "") -> set[str]:
         except Exception:
             return set()
     snapshot = load_snapshot(conn, api_key) or {}
-    return {k for k, enabled in (snapshot.get("rights") or {}).items() if enabled}
+    return {k for k in snapshot.get("rights", {}) if allowed(snapshot, k)}
 
 
 def refresh(conn, cfg: dict, payload: dict) -> dict:

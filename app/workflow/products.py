@@ -98,6 +98,13 @@ class Product:
     product_score: object = None
     merchant_score: object = None
     logistics_score: object = None
+    listed_price: object = None
+    stat_period: str = ""
+    period_sales_amount: object = None
+    period_sales_volume: object = None
+    order_profile_status: str = "not_returned"
+    channel_metrics: dict = field(default_factory=dict)
+    commerce_authors: list = field(default_factory=list)
 
     @property
     def full_name(self) -> str:
@@ -303,7 +310,8 @@ _EXTRA_FIELDS = (
     "product_link", "main_image", "data_source", "is_live", "snapshot_at", "stat_window",
     "source_note", "field_meta", "detail_url", "manual_checklist", "daily_price", "total_stock",
     "high_commission_expiry", "high_commission_days_remaining", "rank", "single_product_audience",
-    "product_score", "merchant_score", "logistics_score", "actual_price",
+    "product_score", "merchant_score", "logistics_score", "actual_price", "listed_price",
+    "stat_period", "period_sales_amount", "period_sales_volume", "order_profile_status", "channel_metrics", "commerce_authors",
 )
 
 
@@ -387,10 +395,7 @@ def parse_candidates(text: str, reference_brand: str = "") -> list[Product]:
                 growth = "+" + growth
         brand = str(item.get("brand") or item.get("所属品牌名称") or "").strip() or reference_brand
         extra = {k: item.get(k) for k in _EXTRA_FIELDS if item.get(k) is not None}
-        if not extra.get("promotion_id") and extra.get("product_id"):
-            extra["promotion_id"] = extra["product_id"]
-        if not extra.get("product_id") and extra.get("promotion_id"):
-            extra["product_id"] = extra["promotion_id"]
+        # Promotion and product identifiers have different upstream contracts.
         # 已核实口径与采用口径同源（蝉选佣金率），保持一致
         extra.setdefault("confirmed_commission_rate", str(item.get("commission_rate") or "").strip())
         # 图片/链接的字段名各接口不一致，统一在这里挑一遍；取不到就留空，

@@ -34,7 +34,14 @@ def _pick(raw: dict, fields: tuple[str, ...]) -> dict:
 def analysis_payload(selection: dict) -> str:
     """独立于看板序列化：只保留前三个商品及分析所需标量。"""
     bundle = _pick(selection, ("plan", "plan_notice", "data_source", "opportunities", "risks", "commission_conflicts"))
-    bundle["primary"] = _pick(selection.get("primary") or {}, _PRODUCT_FIELDS)
+    primary = selection.get("primary") or {}
+    bundle["primary"] = _pick(primary, _PRODUCT_FIELDS)
+    if isinstance(primary, dict) and primary.get("order_profile_status") == "returned":
+        profile = primary.get("single_product_audience")
+        if isinstance(profile, dict):
+            encoded = json.dumps(profile, ensure_ascii=False, separators=(",", ":"))
+            if len(encoded) <= 6000:
+                bundle["primary"]["single_product_audience"] = profile
     backups = selection.get("backups")
     bundle["backups"] = [_pick(p, _PRODUCT_FIELDS) for p in backups[:2] if isinstance(p, dict)] if isinstance(backups, list) else []
     bundle["admission"] = _pick(selection.get("admission") or {}, ("status", "summary", "restrictions"))

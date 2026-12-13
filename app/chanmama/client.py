@@ -496,9 +496,11 @@ def _pool_note(row: dict, reuse: bool, extra: str = "") -> str:
 
 def _write_cache(conn: sqlite3.Connection, key: str, products: list[Product],
                  ttl_min: int) -> None:
-    now = time.time()
-    # 保存完整结构化字段，缓存命中后四关判定与实时结果完全一致
-    payload = json.dumps([asdict(p) for p in products], ensure_ascii=False)
+    write_json_cache(conn, key, [asdict(p) for p in products], time.time(), ttl_min)
+
+
+def write_json_cache(conn, key, value, now, ttl_min):
+    payload = json.dumps(value, ensure_ascii=False, allow_nan=False)
     conn.execute(
         "INSERT INTO chanmama_cache (cache_key, payload_json, fetched_at, expires_at)"
         " VALUES (?, ?, ?, ?)"
@@ -828,7 +830,7 @@ def _request_with_retry(sender, url: str, *, max_retries: int = DEFAULT_MAX_RETR
             time.sleep(min(0.5 * (2 ** attempt), 1.5))
 
 
-def permission_check(conn: sqlite3.Connection | None = None) -> dict:
+def permission_check(conn: sqlite3.Connection | None = None, *, single_attempt=False) -> dict:
     """连通性测试：GET /v1/cmm/api/permission/list?intent=...（不消耗数据查询积分）。"""
     own = conn is None
     conn = conn or connect()
@@ -836,6 +838,7 @@ def permission_check(conn: sqlite3.Connection | None = None) -> dict:
         cfg = _live_config(conn)
         resp = _request_with_retry(
             httpx.get, cfg["base_url"] + PERMISSION_PATH,
+            max_retries=0 if single_attempt else DEFAULT_MAX_RETRIES,
             params={"intent": "验证美妆商品/品类数据查询权限，用于工作台连通性测试"},
             headers={"Authorization": "Bearer " + normalize_api_key(cfg["api_key"])},
             timeout=30,
@@ -862,8 +865,8 @@ def permission_check(conn: sqlite3.Connection | None = None) -> dict:
             "group_id": payload.get("group_id"),
             "version": payload.get("version"),
             "module_count": snapshot.get("module_count", len(rights)),
-            "modules": sorted(list(rights.keys()))[:30],
-            "capabilities": sorted(k for k, v in (rights or {}).items() if v),
+            "modules": sorted(k for k in snapshot["rights"] if perm.allowed(snapshot, k))[:30],
+            "capabilities": sorted(k for k in snapshot["rights"] if perm.allowed(snapshot, k)),
             "permission_cached": True,
             "key_source": cfg["key_source"],
             "key_masked": stored_key_masked(conn),
@@ -969,8 +972,8 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
     public_rate = cmm_rate if raw.get("_commission_source") == "公开佣金" else ""
     if (public_rate is None or str(public_rate).strip() == "") and raw.get("商品公开佣金率") is not None:
         public_rate = raw.get("商品公开佣金率")
-    promotion_id = str(raw.get("商品 ID") or raw.get("promotion_id") or raw.get("product_id") or "")
-    product_id = str(raw.get("product_id") or raw.get("商品 ID") or raw.get("promotion_id") or "")
+    promotion_id = str(raw.get("promotion_id") or raw.get("商品 ID") or "").strip()
+    product_id = str(raw.get("product_id") or "").strip()
     return {
         "title": str(raw.get("商品的标题") or "").strip(),
         "brand": str(raw.get("所属品牌名称") or "").strip() or brand,
@@ -1023,6 +1026,10 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
         "stat_window": window,
         "source_note": "实时模式本次真实拉取；到手价未由接口返回，显示待核对。",
         "field_meta": {
+            "promotion_id": {"value": promotion_id or None, "status": "returned" if promotion_id else "not_returned",
+                             "source": "chanmama_api" if promotion_id else "none"},
+            "product_id": {"value": product_id or None, "status": "returned" if product_id else "not_returned",
+                           "source": "chanmama_api" if product_id else "none"},
             "price": {"value": None, "status": "not_returned", "source": "none"},
             "commission_rate": {"value": cmm_rate or None,
                                  "status": "returned" if cmm_rate else "not_returned",
@@ -1051,6 +1058,12 @@ def _raw_to_candidate(raw: dict, day_type: int, fetched_at: str,
     }
 
 
+DETAIL_SINGLE_ATTEMPT_APIS = frozenset({
+    "product_basic_info", "product_order_profile", "product_key_metrics_live_video_author_sales_data_period_total",
+    "product_related_commerce_author_list", "product_top_selling_product_rank_period",
+})
+
+
 class ChanmamaClient:
     """实时接口客户端：配置检查 + 缓存 + 节流 + 重试。
 
@@ -1073,7 +1086,7 @@ class ChanmamaClient:
                        precise: str = "", price_defaulted: bool = False,
                        relaxed_gate: bool = False,
                        category_id_override: str = "",
-                       cache_suffix: str = "") -> ChanmamaResult:
+                       cache_suffix: str = "", promotion_window: str = "") -> ChanmamaResult:
         # 未提价格 → 按类目默认档（彩妆 39-199 / 护肤 59-299）或后台“不限”。
         # 缓存 key 用“用户原文价格”（或该类目默认档），保证历史缓存仍能精确命中；
         # 请求参数用归一化后的价格。
@@ -1099,17 +1112,8 @@ class ChanmamaClient:
             key = cache_key(key, "", "", "", "", cache_suffix)
         flex_key = "flex_" + key
         rank_note = product_query_options(rank, period)["note"]
-        if rank == "video" and not (allow_stale or reuse_cache):
-            try:
-                from app.chanmama.permissions import OFFICIAL_VIDEO_PRODUCT_RANK, capabilities
-                has_official = OFFICIAL_VIDEO_PRODUCT_RANK in capabilities(_c0)
-            except Exception:
-                has_official = False
-            rank_note = (
-                "官方视频商品榜（product_top_selling_video_product_rank_period，按周期视频销量降序）"
-                if has_official else
-                "当前 Key 未开通官方视频商品榜，已自动降级为自定义搜索（sort=duration_aweme_amount + 本地视频出单保底）；非官方榜单原值"
-            )
+        if rank == "video":
+            rank_note += "；若当前权限不含官方视频商品榜，则使用上述自定义搜索口径"
         static_extra = []
         if price_basis:
             static_extra.append(price_basis)
@@ -1145,6 +1149,19 @@ class ChanmamaClient:
                     )
                 cfg = _live_config(conn)
                 ttl_min = cache_ttl_minutes(conn)
+                from app.chanmama import permissions as perm
+                from app.chanmama.rankings import PRODUCT_LONG_PERIODS
+
+                api_key = cfg["api_key"]
+                snapshot = perm.current_snapshot(
+                    conn, api_key, allow_live=(self._fetch_fn is None and (
+                        rank == "sales" or perm.has_cached_snapshot(conn, api_key))))
+                if self._fetch_fn is None and rank == "sales" and perm.allowed(snapshot, perm.OFFICIAL_PRODUCT_RANK):
+                    return self._official_product_page(
+                        conn, cfg, snapshot, category, category_id_override, precise, period,
+                        promotion_window, ttl_min, force_refresh)
+                if rank == "sales" and period in PRODUCT_LONG_PERIODS:
+                    raise ChanmamaError("该周期需要官方商品热销榜权限，不能用短周期商品库数据替代")
                 min_interval = float(
                     _setting(conn, "chanmama_min_interval_s", str(DEFAULT_MIN_INTERVAL_S))
                 )
@@ -1249,6 +1266,67 @@ class ChanmamaClient:
                 if own:
                     conn.close()
 
+    def _official_product_page(self, conn, cfg, snapshot, category, category_id_override,
+                               precise, period, promotion_window, ttl_min, force_refresh):
+        from app.chanmama.permissions import OFFICIAL_PRODUCT_RANK, permits
+        from app.chanmama.rankings import official_product_query
+        from app.chanmama.product_details import response_data
+
+        now = datetime.now(timezone(timedelta(hours=8)))
+        profile = get_profile()
+        leaf = profile.subcategory_ids.get(precise, "")
+        cid = category_id_override or leaf or profile.category_ids.get(category) or category
+        level = 3 if leaf or (category_id_override and category_id_override != BEAUTY_ROOT_ID) else (
+            1 if str(cid) == BEAUTY_ROOT_ID else 2)
+        try:
+            query, start, end = official_product_query(period, now.date(), category_id=cid,
+                                                       promotion_window=promotion_window)
+        except ValueError as exc:
+            raise ChanmamaError(str(exc)) from exc
+        if not permits(snapshot, OFFICIAL_PRODUCT_RANK, days=(end - start).days + 1, category_level=level):
+            raise ChanmamaError("官方商品热销榜周期或类目超过当前 Key 的权限范围")
+        key = "rank_pool_" + hashlib.sha256(json.dumps(query, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        label = f"官方商品热销榜｜{start} 至 {end}（按销量排序）"
+        with _lock_for(key):
+            cached = _read_cache(conn, key)
+            hit = bool(cached and cached['fresh'] and not force_refresh)
+            if hit:
+                products = parse_candidates(json.dumps(cached['payload'], ensure_ascii=False))
+            else:
+                data = response_data(self._post(cfg, OFFICIAL_PRODUCT_RANK, query, DEFAULT_TIMEOUT_S, conn))
+                rows = data.get("list") if data else None
+                if not isinstance(rows, list):
+                    raise ChanmamaError("官方商品热销榜未返回榜单列表")
+                window = f"官方榜单 {start} 至 {end}"
+                days = (end - start).days + 1
+                normalized = []
+                for index, raw in enumerate(rows[:50], 1):
+                    if not isinstance(raw, dict):
+                        continue
+                    raw = dict(raw)
+                    raw.setdefault("商品的标题", raw.get("商品标题") or raw.get("title") or raw.get("商品名称"))
+                    if not clean(raw.get("商品的标题")):
+                        continue
+                    rate, source, note = _pick_commission(raw)
+                    row = _raw_to_candidate(dict(raw, _adopted_commission=rate,
+                                                 _commission_source=source, _commission_source_note=note),
+                                            days, now.isoformat(), window, "")
+                    row.update(rank=raw.get("榜单排名") or index, source_note=label,
+                               stat_period=period or "week", period_sales_amount=row["sales_amount_7d"],
+                               period_sales_volume=row["sales_volume_7d"])
+                    if days != 7:
+                        for name in ("sales_amount_7d", "sales_volume_7d", "author_count_7d", "video_count_7d",
+                                     "live_count_7d", "author_channel_sales_7d"):
+                            row[name] = None
+                            row["field_meta"].pop(name, None)
+                    normalized.append(row)
+                products = parse_candidates(json.dumps(normalized, ensure_ascii=False)) if normalized else []
+                if products:
+                    _write_cache(conn, key, products, ttl_min)
+            return ChanmamaResult(products=products, source="chanmama_cache" if hit else "chanmama",
+                                  from_cache=hit, fetched_at=cached["fetched_at"] if hit else time.time(),
+                                  note=label + ("｜复用整页本地商品池" if hit else "｜整页归一化入池"))
+
     def _fetch_with_retry(self, conn, cfg, max_retries, timeout_s, params):
         last_err: Exception | None = None
         for attempt in range(max_retries + 1):
@@ -1294,6 +1372,7 @@ class ChanmamaClient:
         try:
             resp = _request_with_retry(
                 httpx.post, cfg["base_url"] + EXECUTE_PATH,
+                max_retries=0 if api in DETAIL_SINGLE_ATTEMPT_APIS else DEFAULT_MAX_RETRIES,
                 json={"api": api, "query": query},
                 headers={
                     "Content-Type": "application/json; charset=utf-8",
@@ -1351,8 +1430,11 @@ class ChanmamaClient:
             setattr(err, "api_code", result.get("code"))
             raise _mark_logged(err)
         _record_credit(conn, result, api)
-        observability.capture(api, query, result)
-        self._dump_raw(conn, api, query, result)
+        if api in DETAIL_SINGLE_ATTEMPT_APIS:
+            observability.capture(api, {}, {"code": 0, "schema_summary_only": True})
+        else:
+            observability.capture(api, query, result)
+            self._dump_raw(conn, api, query, result)
         return result
 
     def _dump_raw(self, conn: sqlite3.Connection | None, api: str,
@@ -1721,20 +1803,8 @@ class ChanmamaClient:
         start = (datetime.now(timezone(timedelta(hours=8))) - timedelta(days=7)).strftime("%Y-%m-%d")
         window = f"近{day_type}天（T+1，统计窗口 {start} 至 {end}；区间近似值，带+为截断上限）"
 
-        def _log_id_fallback(raw: dict) -> None:
-            promotion_id = str(raw.get("商品 ID") or raw.get("promotion_id") or raw.get("product_id") or "")
-            product_id = str(raw.get("product_id") or raw.get("商品 ID") or raw.get("promotion_id") or "")
-            if promotion_id and not raw.get("promotion_id"):
-                _log_call(conn, "product:id_fallback", "ok", 0,
-                          f"promotion_id 由 {('product_id' if raw.get('product_id') else '商品 ID')} 兼容兜底")
-            if product_id and not raw.get("product_id"):
-                _log_call(conn, "product:id_fallback", "ok", 0,
-                          f"product_id 由 {('product_id' if raw.get('product_id') else '商品 ID')} 兼容兜底")
-
-        out: list[dict] = []
-        for raw in raw_list[:MAX_CANDIDATES]:
-            _log_id_fallback(raw)
-            out.append(_raw_to_candidate(raw, day_type, fetched_at, window, params.get("brand", "")))
+        out = [_raw_to_candidate(raw, day_type, fetched_at, window, params.get("brand", ""))
+               for raw in raw_list[:MAX_CANDIDATES]]
         # Plan B 弹性池：与首轮 50 条同源同次取数，0 积分复用。
         params["_flex_candidates"] = (
             [] if relaxed else [
@@ -1753,6 +1823,13 @@ def fetch_basic_info(promotion_id: str, conn: sqlite3.Connection,
                      client: ChanmamaClient | None = None,
                      post_fn=None, use_cache: bool = True,
                      allow_live: bool = True) -> dict:
+    if not allow_live:
+        return _fetch_basic_info(promotion_id, conn, client, post_fn, use_cache, False)
+    with _lock_for(basic_info_cache_key(promotion_id)):
+        return _fetch_basic_info(promotion_id, conn, client, post_fn, use_cache, True)
+
+
+def _fetch_basic_info(promotion_id, conn, client, post_fn, use_cache, allow_live):
     """拉单个商品的基础信息（备案号/好评率/优惠券/主图/商品地址等）。
 
     这些字段不在 product_library_custom_search_product 的返回里，
@@ -1791,12 +1868,13 @@ def fetch_basic_info(promotion_id: str, conn: sqlite3.Connection,
         return {}
     if isinstance(res, dict) and res.get("code") == 40400:
         return {"success": True, "message": "成功但没有匹配商品", "data": {}}
-    data = (res.get("data") or {}).get("data") or {}
-    if not isinstance(data, dict):
+    from app.chanmama.product_details import basic_fields, basic_summary, response_data
+
+    data = response_data(res)
+    if not data:
         return {}
-    info = data.get("商品") or {}
-    other = data.get("其他信息") or {}
-    chanxuan = data.get("蝉选信息") or {}
+    info, other, chanxuan = (data.get(name) if isinstance(data.get(name), dict) else {}
+                             for name in ("商品", "其他信息", "蝉选信息"))
 
     def _first_url(mapping: dict, keys) -> str:
         """字段名各版本不统一，按候选名逐个找，只认 http(s)。"""
@@ -1832,20 +1910,20 @@ def fetch_basic_info(promotion_id: str, conn: sqlite3.Connection,
         "main_image": image,
         "product_link": link,
     }
-    if use_cache and any(v not in (None, "", []) for v in out.values()):
+    mapped = basic_fields(data)
+    out.update(mapped)
+    if out.get("activity_cos_ratio_trans") is not None:
+        out["activity_commission_rate"] = _normalize_high_commission_rate(out["activity_cos_ratio_trans"])
+        out["activity_commission_source"] = "chanmama_api:activity_cos_ratio_trans"
+    if out.get("jx_status") is not None:
+        out["is_chanxuan_high_commission"] = str(out["jx_status"]).strip() == "2"
+    out["_schema_summary"] = basic_summary(data, mapped)
+    if use_cache:
         try:
             ttl_min = int(_setting(conn, "basic_info_cache_ttl_min", "360"))
-        except Exception:
+        except (TypeError, ValueError):
             ttl_min = 360
-        now = time.time()
-        conn.execute(
-            "INSERT INTO chanmama_cache (cache_key, payload_json, fetched_at, expires_at)"
-            " VALUES (?, ?, ?, ?)"
-            " ON CONFLICT(cache_key) DO UPDATE SET payload_json=excluded.payload_json,"
-            " fetched_at=excluded.fetched_at, expires_at=excluded.expires_at",
-            (key, json.dumps(out, ensure_ascii=False), now, now + ttl_min * 60),
-        )
-        conn.commit()
+        write_json_cache(conn, key, out, time.time(), ttl_min)
     return out
 
 
@@ -1944,6 +2022,7 @@ def resolve_candidates(mode: str, inp, conn: sqlite3.Connection | None = None,
             efficacy=inp.filter_efficacy, brand="", force_refresh=force_refresh,
             rank=rank, period=period, allow_stale=replay, reuse_cache=reuse, precise=precise,
             price_defaulted=not str(raw_price or "").strip(),
+            promotion_window=getattr(inp, "promotion_window", ""),
         )
     # sample 模式
     from app.workflow.products import parse_candidates as _parse

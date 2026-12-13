@@ -10,6 +10,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 from app.chanmama import client as cm
+from app.chanmama.product_details import apply_basic
 from app.db.base import connect
 from app.industry_profiles import use_profile
 from app.workflow import rules
@@ -130,17 +131,7 @@ def _apply_local_basic(conn, product, mode):
     if setting and setting[0] == "off":
         return product, False
     basic = cm.fetch_basic_info(product.promotion_id, conn, allow_live=False)
-    if not basic or basic.get("success") is True and not basic.get("data"):
-        return product, False
-    meta = dict(product.field_meta)
-    patch = {}
-    for key in ("filing_no", "good_rate", "coupon_activity", "service_guarantees",
-                "shop_score", "main_image", "product_link"):
-        if (getattr(product, key) in (None, "", []) and basic.get(key) not in (None, "", [])
-                and meta.get(key, {}).get("status") not in {"returned", "verified_external"}):
-            patch[key] = basic[key]
-            meta[key] = {"value": basic[key], "status": "returned", "source": "chanmama_api"}
-    return replace(product, **patch, field_meta=meta), True
+    return product, apply_basic(product, basic, fill_only=True)
 
 
 def _known_price(product):

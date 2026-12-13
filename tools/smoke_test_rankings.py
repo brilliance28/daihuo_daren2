@@ -175,6 +175,9 @@ def fake_product_post(cfg, api, query, timeout_s, conn=None):
     raise AssertionError("不应调用：" + api)
 
 
+# This case verifies the explicitly unentitled (search-ordering) route.
+from app.chanmama.permissions import store_snapshot
+store_snapshot(conn, cm._live_config(conn)["api_key"], {"rights": {"product_library_custom_search_product": {}}})
 c = cm.ChanmamaClient(conn)
 c._post = fake_product_post
 result = c.get_candidates(category="美妆护肤", sales_period="近7日销量高增长",

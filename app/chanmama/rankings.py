@@ -18,6 +18,8 @@
 from __future__ import annotations
 
 import re
+from calendar import monthrange
+from datetime import date, timedelta
 from dataclasses import dataclass
 
 # ---------------------------------------------------------------- 商品榜
@@ -182,6 +184,49 @@ PERIODS = {
     "week": ("周榜", 7, "7", 7),
     "month": ("月榜", 30, "30", 30),
 }
+PRODUCT_LONG_PERIODS = {"season": ("季榜", 3), "half_year": ("半年榜", 6), "year": ("年榜", 12),
+                        "big_promotion": ("大促榜", 0)}
+PRODUCT_LONG_ALIASES = {"季度榜": "season", "季榜": "season", "半年榜": "half_year",
+                        "年榜": "year", "大促榜": "big_promotion"}
+
+
+def official_product_query(period, today, *, category_id="", promotion_window=""):
+    """Build one page for the last completed natural period (Asia/Shanghai)."""
+    period = period or "week"
+    end = today - timedelta(days=1)
+    query = {"day_type": period, "page": 1}
+    if category_id:
+        query["category_id"] = category_id
+    if period == "big_promotion":
+        if not re.fullmatch(r"[0-9]{8}-[0-9]{8}", promotion_window):
+            raise ValueError("大促榜必须指定蝉妈妈公布的大促窗口")
+        start, end = (date.fromisoformat(part) for part in promotion_window.split("-"))
+        query.update(day_type="week", day=promotion_window, big_promotion=1)
+    elif period == "day":
+        start = end
+        query["day"] = end.isoformat()
+    elif period == "week":
+        end -= timedelta(days=(end.weekday() + 1) % 7)
+        start = end - timedelta(days=6)
+        query["day"] = f"{start:%Y%m%d}-{end:%Y%m%d}"
+    elif period == "month" or period in PRODUCT_LONG_PERIODS:
+        width = 1 if period == "month" else PRODUCT_LONG_PERIODS[period][1]
+        # Last period ending before today, including a period ending yesterday.
+        end = today.replace(day=1) - timedelta(days=1)
+        if end.month % width:
+            month = end.month - end.month % width
+            year = end.year if month else end.year - 1
+            month = month or 12
+            end = date(year, month, monthrange(year, month)[1])
+        start = date(end.year, end.month - width + 1, 1)
+        query["day"] = f"{end:%Y%m}" if width == 1 else f"{start:%Y%m}-{end:%Y%m}"
+    else:
+        raise ValueError("不支持的官方商品榜周期")
+    if not start <= end < today:
+        raise ValueError("榜单周期无效或尚未结束")
+    return query, start, end
+
+
 PERIOD_ALIASES = {
     "日榜": "day", "昨日": "day", "昨天": "day", "今日": "day", "单日": "day",
     "周榜": "week", "一周": "week", "近7天": "week", "近7日": "week", "7天": "week",
@@ -211,7 +256,7 @@ def detect_video_rank(text: str) -> str:
 
 
 def detect_period(text: str) -> str:
-    return _detect(text, PERIOD_ALIASES)
+    return _detect(text, {**PERIOD_ALIASES, **PRODUCT_LONG_ALIASES})
 
 
 def rank_key(raw: object, aliases: dict[str, str], valid: dict) -> str:
@@ -244,8 +289,10 @@ def period_key(raw: object) -> str:
     s = str(raw or "").strip()
     if not s or s in ("auto", "自动", "默认"):
         return ""
-    if s in PERIODS:
+    if s in PERIODS or s in PRODUCT_LONG_PERIODS:
         return s
+    if detected := _detect(s, PRODUCT_LONG_ALIASES):
+        return detected
     low = s.lower()
     for key in PERIODS:
         if key in low:
@@ -265,6 +312,8 @@ def video_label(key: str) -> str:
 
 
 def period_label(key: str) -> str:
+    if key in PRODUCT_LONG_PERIODS:
+        return PRODUCT_LONG_PERIODS[key][0]
     return PERIODS.get(key or "", ("自动", "", "", 0))[0]
 
 

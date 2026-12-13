@@ -344,6 +344,49 @@ class TwoStageSmoke(unittest.TestCase):
         self.assertNotIn(rid, run.TASKS)
         self.assertEqual(self.calls, [])
 
+    def test_realtime_confirmation_only_enriches_locked_primary(self):
+        self.decimal = True  # fixture model must not quote the unrelated seed prices
+        from app.chanmama import permissions as perm, product_details as details
+        with closing(base.connect()) as db, db:
+            db.execute("INSERT INTO settings VALUES ('data_source_mode','chanmama')")
+            perm.store_snapshot(db, "fixture-key", {"rights": {details.ORDER: {}}})
+        self.patch(cm, "credit_snapshot", lambda *args, **kwargs: None)
+        self.patch(cm, "_live_config", lambda conn: {"api_key": "fixture-key"})
+
+        def live_candidates(*args, **kwargs):
+            result = self.candidate_source(*args, **kwargs)
+            result.source = "chanmama"
+            for p in result.products:
+                p.product_id = "order-" + p.promotion_id
+            return result
+
+        queries = []
+
+        def fake_post(client, cfg, api, query, *args):
+            queries.append((api, query))
+            data = ({"商品": {"备案号": "API-FILING"}} if api == "product_basic_info" else
+                    {"成交画像": {"买家性别": {"女": "80%"}}})
+            return {"code": 0, "data": {"data": data}}
+
+        self.patch(cm, "resolve_candidates", live_candidates)
+        self.patch(cm.ChanmamaClient, "_post", fake_post)
+        for attempt in range(2):
+            inp = RunInput(selection_mode="two_stage", filter_price_range="50-150元", selection_scenario="短视频")
+            rid = workflow.create_run(inp, OWNER)["run_id"]
+            self.idle(rid)
+            self.assertEqual(self.row(rid)["status"], confirmation.AWAITING, self.row(rid)["error"])
+            self.assertEqual(len(queries), attempt * 2)
+            chosen = self.read(rid)["result"]["selection"]["candidates"][1]
+            self.confirm(rid, chosen["candidate_id"], verified_fields={"filing_no": "MANUAL-FILING", "actual_price": 129.5})
+            self.idle(rid)
+            row = self.row(rid)
+            self.assertEqual(row["status"], "success", row["error"])
+            primary = json.loads(row["result_json"])["outputs"]["selection"]["primary"]
+            self.assertEqual(primary["filing_no"], "MANUAL-FILING")
+            self.assertEqual(primary["order_profile_status"], "returned")
+        self.assertEqual(queries, [("product_basic_info", {"promotion_id": "fixture-two"}),
+                                   (details.ORDER, {"product_id": "order-fixture-two"})])
+
     def test_no_candidate_does_not_pause(self):
         self.patch(cm, "resolve_candidates", lambda *args, **kwargs: cm.ChanmamaResult())
         rid = workflow.create_run(RunInput(selection_mode="two_stage"), OWNER)["run_id"]

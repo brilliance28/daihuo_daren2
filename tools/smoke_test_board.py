@@ -250,9 +250,9 @@ run_src = (ROOT / "app" / "workflow" / "run.py").read_text(encoding="utf-8")
 check("run.py 不再用 9 字段白名单拼 selection",
       '"commission_rate": sel.primary.commission_rate,' not in run_src, "")
 check("run.py 使用 product_public 序列化", "product_public(sel.primary)" in run_src, "")
-check("基础信息补拉覆盖备选（主推+备选）",
-      "enumerate([sel.primary, *sel.backups])" in run_src
-      and "allow_live=allow_live and index < basic_cap" in run_src
+check("基础信息补拉：两阶段只补主推，旧流程仍可按设置补备选",
+      "detail_products = [sel.primary] if confirmed else [sel.primary, *sel.backups]" in run_src
+      and "(confirmed_live if confirmed else allow_live) and index < basic_cap" in run_src
       and "basic_info_limit(conn)" in run_src, "")
 
 

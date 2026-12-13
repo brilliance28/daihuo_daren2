@@ -52,6 +52,9 @@ class Settings:
     # 数据源默认：sample（测试样例模式）
     data_source_mode: str = os.environ.get("DATA_SOURCE_MODE", "sample")
     chanmama_cache_ttl_min: int = int(os.environ.get("CHANMAMA_CACHE_TTL_MIN", "60"))
+    chanmama_order_profile: bool = os.environ.get("CHANMAMA_ORDER_PROFILE", "on").lower() == "on"
+    chanmama_channel_metrics: bool = os.environ.get("CHANMAMA_CHANNEL_METRICS", "off").lower() == "on"
+    chanmama_commerce_authors: bool = os.environ.get("CHANMAMA_COMMERCE_AUTHORS", "off").lower() == "on"
     # LLM 调用默认超时与重试（步骤 ② 的工作流共用）
     llm_timeout_s: float = 180.0
     llm_max_retries: int = 2

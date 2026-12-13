@@ -170,6 +170,7 @@ class RunInput(BaseModel):
     audience_stage: str = "newbie"
     video_rank: str = ""
     rank_period: str = ""
+    promotion_window: str = ""  # 蝉妈妈已公布的大促窗口 YYYYMMDD-YYYYMMDD
     ranking_keyword: str = ""
     # 省积分护栏②：勾选后即使缓存过期也只读上次落盘的真实数据，
     # 只重跑大模型与看板渲染，0 蝉妈妈积分。

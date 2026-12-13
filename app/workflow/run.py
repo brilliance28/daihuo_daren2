@@ -19,7 +19,9 @@ from contextlib import closing
 from dataclasses import replace
 from types import SimpleNamespace
 
+from app.chanmama import product_details
 from app.chanmama import videos as cm_videos
+from app.config import settings
 from app.db.base import connect
 from app.industry_profiles import get_profile, use_profile
 from app.llm import client as llm_client
@@ -445,6 +447,13 @@ def _screen_candidates(conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache
         return products
 
     pool = combined_pool(source)
+    official_trend = (inp.query_scope == "trend" and rank_ctx["product_rank"] == "sales"
+                      and any(p.stat_period for p in pool))
+    if official_trend:
+        pool = [p for p in pool if p.stat_period == (rank_ctx["period"] or "week")]
+        if pool:
+            decision = plan_select.PlanDecision("OFFICIAL_RANK", source.note, products=pool, pool_size=len(pool))
+            return source, decision, pool, {}, {}, str(inp.audience_stage or "newbie")
     category_scope = taxonomy.selection_for(inp) if get_profile().name == "beauty" else None
 
     def numeric_setting(key, default):
@@ -569,7 +578,9 @@ async def execute_run(
             # 避免用户以为“重试一定不扣分”。
             resume_from = None
         replay_no_spend = mode == "replay" or reuse_cache or pull is not None
-        if mode == "chanmama" and not confirmed:
+        confirmed_live = (bool(confirmed and confirmed.get("allow_primary_live")) and mode == "chanmama"
+                          and not resume_from and get_setting(conn, "data_source_mode", "sample") == "chanmama")
+        if mode == "chanmama" and (not confirmed or confirmed_live):
             from app.chanmama import client as cm_ledger
 
             cm_ledger.ledger_begin(conn, run_id, snapshot=not replay_no_spend)
@@ -587,10 +598,8 @@ async def execute_run(
             rank_ctx["notice"] += "｜大盘趋势速览：商品销量榜口径，不强行包装拍摄主推。"
         if not confirmed and not replay_no_spend and mode == "chanmama" and rank_ctx.get("product_rank") == "video":
             from app.chanmama.permissions import OFFICIAL_VIDEO_PRODUCT_RANK, capabilities
-            if OFFICIAL_VIDEO_PRODUCT_RANK in capabilities(conn):
-                rank_ctx["notice"] += "｜当前 Key 已开通官方视频商品榜，按官方周期接口取数。"
-            else:
-                rank_ctx["notice"] += "｜当前 Key 未开通官方视频商品榜，已自动降级为自定义搜索（口径不同，以本说明为准）。"
+            if OFFICIAL_VIDEO_PRODUCT_RANK not in capabilities(conn):
+                rank_ctx["notice"] += "｜当前 Key 未列出官方视频商品榜权限；自定义搜索不等同官方榜。"
         if confirmed:
             candidates = [Product(**row["product"]) for row in confirmed["candidates"]]
             primary_index = next(i for i, row in enumerate(confirmed["candidates"])
@@ -610,13 +619,15 @@ async def execute_run(
             ranked = [(p, gates_map.get(p.full_name) or biz_rules.four_gates(p)) for p in candidates]
             decision_data = decision.as_dict()
         inp.effective_selection_conditions = effective_conditions
-        if two_stage and not confirmed:
+        if two_stage and not confirmed and inp.query_scope != "trend":
             if mode == "chanmama" and pull is None:
                 save_pull_snapshot(conn, run_id, mode, pool, None)
             gate_mode = get_setting(conn, "admission_gate_mode", "strict") or "strict"
             pending_checkpoint = confirmation.checkpoint_for(
                 candidates, decision_data, effective_conditions, stage=stage, mode=mode,
                 profile=profile.name, gate_mode=gate_mode, rank_context=rank_ctx,
+                allow_primary_live=(mode == "chanmama" and not replay_no_spend and not resume_from
+                                    and chanmama_result.source in {"chanmama", "chanmama_cache"}),
                 data_source={key: getattr(chanmama_result, key) for key in ("source", "note", "from_cache", "fetched_at")},
             )
             return {"run_id": run_id, "status": confirmation.AWAITING}
@@ -635,8 +646,8 @@ async def execute_run(
             import html as _html
             trend_products = [product_public(p) for p in candidates]
             rows_html = "".join(
-                f"<tr><td>{i}</td><td>{_html.escape(p.full_name)}</td><td>{_html.escape(str(p.sales_volume_7d or '接口未返回'))}</td>"
-                f"<td>{_html.escape(str(p.sales_amount_7d or '接口未返回'))}</td><td>{_html.escape(str(p.commission_rate or '待核实'))}</td></tr>"
+                f"<tr><td>{i}</td><td>{_html.escape(p.full_name)}</td><td>{_html.escape(str(p.period_sales_volume or p.sales_volume_7d or '接口未返回'))}</td>"
+                f"<td>{_html.escape(str(p.period_sales_amount or p.sales_amount_7d or '接口未返回'))}</td><td>{_html.escape(str(p.commission_rate or '待核实'))}</td></tr>"
                 for i, p in enumerate(candidates, 1)
             )
             trend_html = (
@@ -644,7 +655,7 @@ async def execute_run(
                 "<style>body{font:14px system-ui;margin:32px;color:#18181b}table{border-collapse:collapse;width:100%}"
                 "th,td{border:1px solid #ddd;padding:10px;text-align:left}h1{font-size:24px}</style>"
                 "<h1>大盘趋势速览 · 商品销量榜</h1><p>仅输出达标商品销量榜，不生成拍摄主推或脚本。数据来源："
-                + _html.escape(chanmama_result.note) + "</p><table><thead><tr><th>排名</th><th>商品</th><th>近7天销量</th><th>近7天销售额</th><th>已核实佣金</th></tr></thead><tbody>"
+                + _html.escape(chanmama_result.note) + "</p><table><thead><tr><th>排名</th><th>商品</th><th>统计期销量</th><th>统计期销售额</th><th>已核实佣金</th></tr></thead><tbody>"
                 + rows_html + "</tbody></table></html>"
             )
             trend_result = {
@@ -749,35 +760,26 @@ async def execute_run(
         # 复用缓存 / 断点续跑时只读缓存，绝不偷偷发真实请求
         allow_live = not (reuse_cache or pull is not None)
         basic_map: dict = {}
-        if not confirmed and mode == "chanmama" and backfill_on:
-            for index, p in enumerate([sel.primary, *sel.backups]):
+        if mode == "chanmama" and backfill_on:
+            detail_products = [sel.primary] if confirmed else [sel.primary, *sel.backups]
+            for index, p in enumerate(detail_products):
                 if not p.promotion_id:
                     continue
                 try:
                     basic = (pull or {}).get("basic", {}).get(p.promotion_id) or {}
                     if not basic:
                         basic = cm.fetch_basic_info(
-                            p.promotion_id, conn, allow_live=allow_live and index < basic_cap
+                            p.promotion_id, conn, allow_live=(confirmed_live if confirmed else allow_live) and index < basic_cap
                         )
                 except Exception:
                     basic = {}
-                if not basic:
+                if not product_details.apply_basic(p, basic, fill_only=bool(confirmed)):
                     continue
                 basic_map[p.promotion_id] = basic
-                # 先同步候选主表，再回填 selection 的深拷贝对象；同 promotion_id 单源真值。
                 for source in candidates:
-                    if source.promotion_id == p.promotion_id:
-                        for k in ("filing_no", "good_rate", "coupon_activity",
-                                  "open_commission", "cmm_commission", "service_guarantees",
-                                  "shop_score", "main_image", "product_link"):
-                            if basic.get(k) not in (None, ""):
-                                setattr(source, k, basic[k])
+                    if source.promotion_id == p.promotion_id and not confirmed:
+                        product_details.apply_basic(source, basic)
                         merge_product_facts(p, source)
-                for k in ("filing_no", "good_rate", "coupon_activity",
-                          "open_commission", "cmm_commission", "service_guarantees",
-                          "shop_score", "main_image", "product_link"):
-                    if basic.get(k) not in (None, ""):
-                        setattr(p, k, basic[k])
                 # 佣金口径同步：基础信息若返回蝉选佣金率，补齐采用口径（此前采用口径为空）
                 if basic.get("cmm_commission") and not p.commission_rate:
                     p.chanxuan_commission_rate = basic["cmm_commission"]
@@ -792,18 +794,27 @@ async def execute_run(
         # 回填后重算已补拉商品的四关：ranked/gates_map 是回填前算的，直接用会
         # 在看板上自相矛盾（准入闸显示 97.85/4.9，四关显示“评分 0/好评率 None”）。
         if basic_map:
-            ranked = [
-                (p, biz_rules.four_gates(p) if p.promotion_id in basic_map else g)
-                for p, g in ranked
-            ]
+            if confirmed:
+                ranked = [(sel.primary, biz_rules.four_gates(sel.primary))
+                          if p is candidates[primary_index] else (p, g) for p, g in ranked]
+            else:
+                ranked = [(p, biz_rules.four_gates(p) if p.promotion_id in basic_map else g)
+                          for p, g in ranked]
             gates_map = {p.full_name: g for p, g in ranked}
             primary_gate = gates_map.get(sel.primary.full_name) or primary_gate
-        admission = confirmed["admission"] if confirmed else evaluate_admission(
+        admission = confirmed["admission"] if confirmed and not basic_verified else evaluate_admission(
             sel.primary, mode, gate_mode, basic_info_verified=basic_verified,
         )
         if admission["blocked"]:
             raise AdmissionBlocked(block_message(admission, sel.primary.full_name))
         admission_facts = format_admission_facts(admission)
+        if mode == "chanmama" and sel.primary:
+            product_details.enrich_primary(
+                conn, sel.primary, allow_live=confirmed_live if confirmed else (allow_live and not resume_from),
+                order_enabled=get_setting(conn, "chanmama_order_profile", "on" if settings.chanmama_order_profile else "off") == "on",
+                channel_enabled=get_setting(conn, "chanmama_channel_metrics", "on" if settings.chanmama_channel_metrics else "off") == "on",
+                authors_enabled=get_setting(conn, "chanmama_commerce_authors", "on" if settings.chanmama_commerce_authors else "off") == "on",
+            )
         # v2.1 复现核验：默认关闭，开关开启也仅主推1品合计最多2次。
         from app.workflow.reproducibility import check_primary as check_reproducibility
         reproducibility = check_reproducibility(conn, sel.primary) if mode == "chanmama" and allow_live else {
