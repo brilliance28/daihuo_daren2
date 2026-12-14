@@ -389,6 +389,48 @@ class TwoStageSmoke(unittest.TestCase):
         self.assertEqual(queries, [("product_basic_info", {"promotion_id": "fixture-two"}),
                                    (details.ORDER, {"product_id": "3632234840075719990"})])
 
+    def test_empty_phase_one_snapshot_fetches_primary_details(self):
+        self.decimal = True
+        with closing(base.connect()) as db, db:
+            db.executemany("INSERT OR REPLACE INTO settings VALUES (?,?)", [
+                ("data_source_mode", "chanmama"), ("basic_info_backfill", "on"),
+                ("chanmama_order_profile", "off"), ("chanmama_channel_metrics", "off"),
+                ("chanmama_commerce_authors", "off")])
+        self.patch(cm, "credit_snapshot", lambda *a, **kw: None)
+        self.patch(cm, "_live_config", lambda conn: {"api_key": "fixture"})
+        def candidates(*args, **kw):
+            result = self.candidate_source(*args, **kw)
+            result.source = "chanmama"
+            for p in result.products:
+                p.main_image, p.good_rate, p.shop_score = "", None, None
+            return result
+        self.patch(cm, "resolve_candidates", candidates)
+        image = "https://example.invalid/offline.jpg"
+        body = {"商品": {"商品主图": image, "备案号": "TEST-FILING"},
+                "其他信息": {"好评率": "97.85%", "店铺的体验评分": 4.9, "商品体验分": 4.8}}
+        with patch.object(cm.ChanmamaClient, "_post", return_value={"code": 0, "data": {"data": body}}) as post, \
+                patch.object(cm, "fetch_basic_info", wraps=cm.fetch_basic_info) as fetch:
+            rid = workflow.create_run(RunInput(selection_mode="two_stage", selection_scenario="短视频"), OWNER)["run_id"]
+            self.idle(rid)
+            self.assertEqual(self.row(rid)["status"], confirmation.AWAITING)
+            with closing(base.connect()) as db, db:
+                self.assertEqual(run.load_pull_snapshot(db, rid)["basic"], {})
+                db.execute("UPDATE run_pulls SET basic_json='null' WHERE run_id=?", (rid,))
+                self.assertEqual(run.load_pull_snapshot(db, rid)["basic"], {})
+            post.assert_not_called()
+            chosen = self.read(rid)["result"]["selection"]["candidates"][1]
+            self.confirm(rid, chosen["candidate_id"], verified_fields={"actual_price": 69.9})
+            self.idle(rid)
+            row = self.row(rid)
+            self.assertEqual(row["status"], "success", row["error"])
+            self.assertEqual([c.args[0] for c in fetch.call_args_list if c.kwargs.get("allow_live")], ["fixture-two"])
+            post.assert_called_once()
+            self.assertEqual(post.call_args.args[1:3], ("product_basic_info", {"promotion_id": "fixture-two"}))
+            p = json.loads(row["result_json"])["selection"]["primary"]
+            self.assertEqual((p["main_image"], p["good_rate"], p["shop_score"], p["product_score"]),
+                             (image, "97.85%", 4.9, 4.8))
+            self.assertEqual(p["actual_price"], 69.9)
+
     def test_no_candidate_does_not_pause(self):
         self.patch(cm, "resolve_candidates", lambda *args, **kwargs: cm.ChanmamaResult())
         rid = workflow.create_run(RunInput(selection_mode="two_stage"), OWNER)["run_id"]

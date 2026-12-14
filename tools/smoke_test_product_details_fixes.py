@@ -223,6 +223,24 @@ class DetailFixes(unittest.TestCase):
             self.assertEqual(self.post.call_args.args[2]["product_id"], NATIVE)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM chanmama_cache").fetchone()[0], 0)
 
+    def test_snapshot_guards_and_sanitized_warnings(self):
+        from app.workflow import run
+        for snapshot in (None, {"basic": None}, {"basic": ["invalid"]}, {"basic": {NATIVE: "invalid"}}):
+            with patch.object(cm, "fetch_basic_info", return_value={"main_image": IMAGE}) as fetch:
+                self.assertEqual(run._basic_for_product(self.db, snapshot, NATIVE, allow_live=True)["main_image"], IMAGE)
+                fetch.assert_called_once_with(NATIVE, self.db, allow_live=True)
+        with patch.object(cm, "fetch_basic_info", side_effect=ValueError("PRIVATE_MARKER")) as fetch:
+            snapshot = {"basic": {NATIVE: {"main_image": IMAGE}}}
+            self.assertEqual(run._basic_for_product(self.db, snapshot, NATIVE, allow_live=False)["main_image"], IMAGE)
+            fetch.assert_not_called()
+            with self.assertLogs(run.__name__, level="WARNING") as log:
+                self.assertEqual(run._basic_for_product(self.db, None, NATIVE, allow_live=False), {})
+            self.assertEqual(log.records[0].getMessage(), "product_basic_info: ValueError")
+        self.post.side_effect = RuntimeError("PRIVATE_MARKER")
+        with self.assertLogs(cm.__name__, level="WARNING") as log:
+            self.assertEqual(cm.fetch_basic_info(NATIVE, self.db), {})
+        self.assertEqual(log.records[0].getMessage(), "product_basic_info: RuntimeError")
+
     def test_offline_e2e_validators(self):
         from tools.live_verify_e2e import verify_pack, verify_board, CheckFailed
         from tools.smoke_test_jianying_export import fixture
@@ -249,6 +267,104 @@ class DetailFixes(unittest.TestCase):
         for name, brand, expected in [(title, "美雀琳", title), ("限量ABC精华", "abc", "限量ABC精华"),
                                       ("珀莱雅水感精华", "珀莱雅", "珀莱雅水感精华"), ("水感精华", "珀莱雅", "珀莱雅水感精华")]:
             self.assertEqual(Product(name, brand=brand).full_name, expected)
+
+
+class GateDiagnostics(unittest.TestCase):
+    def setUp(self):
+        from app.db import base
+        from tools import live_verify_e2e as e2e
+        self.e2e = e2e
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.row_factory = sqlite3.Row
+        base.ensure_schema(self.db)
+        self.enterContext(patch.object(cm.httpx, "get", side_effect=AssertionError("offline")))
+        self.sender = self.enterContext(patch.object(cm.httpx, "post", side_effect=AssertionError("offline")))
+        self.report = {"run_id": 7, "stages": [{}, {}]}
+
+    def test_real_transport_mocked_no_basic_credit_and_strict_delta(self):
+        api = ("product_basic_info", details.ORDER, details.CHANNEL, details.AUTHORS)
+        cfg = {"api_key": "offline", "base_url": "https://example.invalid"}
+        permissions.store_snapshot(self.db, "offline", {"rights": {k: {} for k in api}})
+        self.enterContext(patch.object(cm, "_live_config", return_value=cfg))
+        self.enterContext(patch.object(cm, "credit_snapshot", side_effect=[{"total": x} for x in (100, 96, 95)]))
+        ledger = self.e2e.Ledger(self.db, self.report)
+        ledger.run_id = 7
+        self.db.execute("INSERT INTO credits_log(run_id,source,remaining_total) VALUES (7,'baseline',100)")
+        self.db.commit()
+        bodies = [BASIC, {"成交画像": PROFILE}, {"销售数据": SALES},
+                  {"达人列表": AUTHORS, "带货达人分布": {"达人粉丝量级分布": ["1万以下"]}}]
+        self.sender.side_effect = [cm.httpx.Response(200, json={**envelope(data), **balance}) for data, balance in zip(
+            bodies, [{}, {"remaining_ai_score_decimal": 98}, {"remaining_ai_score_decimal": 97}, {"remaining_ai_score_decimal": 96}])]
+        p = Product("离线商品", promotion_id=NATIVE, product_link=LINK)
+        with self.e2e._single_attempt(cm, self.report) as evidence, patch.object(cm, "current_run_id", return_value=7):
+            with ledger.stage("details", details=api) as entry:
+                details.apply_basic(p, cm.fetch_basic_info(NATIVE, self.db), fill_only=True)
+                details.enrich_primary(self.db, p, allow_live=True, order_enabled=True, channel_enabled=True, authors_enabled=True)
+            self.e2e._verify_details(self.report, evidence, public_dict(p))
+            self.assertIs(entry["reconciled"], True)
+            self.assertEqual(self.report["details"][api[0]]["credit_rows"], 0)
+            self.assertEqual(self.sender.call_count, 4)
+            self.assertNotIn(NATIVE, json.dumps(self.report))
+            with self.assertRaises(self.e2e.CheckFailed):
+                self.e2e._verify_details(self.report, evidence, dict(public_dict(p), commerce_authors=[]))
+            self.report["details"][api[0]]["attempts"] = 0
+            with self.assertRaises(self.e2e.CheckFailed):
+                self.e2e._verify_details(self.report, evidence, public_dict(p))
+        with self.assertRaises(self.e2e.CheckFailed):
+            with ledger.stage("missing debit") as last:
+                pass
+        self.assertIs(last["reconciled"], False)
+
+    def test_failure_snapshot_and_early_html(self):
+        from tempfile import TemporaryDirectory
+        out = Path(self.enterContext(TemporaryDirectory()))
+        data = json.dumps({"issues": ["主图缺失 token=PRIVATE"], "dashboard_html": "<html>sample</html>"})
+        self.db.execute("INSERT INTO runs(id,user_id,status,error,result_json) VALUES(7,1,'validation_failed',?,?)",
+                        ("ConnectError Authorization: Bearer PRIVATE", data))
+        self.db.execute("INSERT INTO run_steps(run_id,step,status,error) VALUES(7,'analyze','failed','API_KEY=PRIVATE')")
+        cm._log_call(self.db, "old", "ok", 1)
+        with self.assertRaises(self.e2e.CheckFailed):
+            with self.e2e._capture_run(self.db, self.report, out):
+                cm._log_call(self.db, "product_basic_info", "error", 23, json.dumps({"query": {"id": "PRIVATE"},
+                             "response": {"code": 40400, "body": "PRIVATE"}, "message": "资源不存在"}))
+                self.e2e.finished(self.db, 7, "success", save_board=out / "before-edit.html")
+        text = (out / "report.json").read_text(encoding="utf-8")
+        report = json.loads(text)
+        self.assertNotIn("PRIVATE", text)
+        self.assertIn("ConnectError", report["run"]["error"])
+        self.assertEqual(report["run_steps"][0]["step"], "analyze")
+        self.assertIn("主图缺失", report["issues"][0])
+        self.assertEqual(len(report["chanmama_calls"]), 1)
+        self.assertIn("40400", report["chanmama_calls"][0]["error"])
+        self.assertEqual((out / "before-edit.html").read_text(encoding="utf-8"), "<html>sample</html>")
+
+    def test_isolated_retry_settings_and_no_retry_transport(self):
+        from tempfile import TemporaryDirectory
+        from types import SimpleNamespace
+        from app.config import settings
+        from app.db import base
+        from app.workflow import run
+        root = Path(self.enterContext(TemporaryDirectory()))
+        db = root / "clone.db"
+        (root / ".fernet.key").touch()
+        self.enterContext(patch.multiple(settings, db_path=db, fernet_key_file=root / "test-key"))
+        self.enterContext(patch.object(run, "get_model_chain", return_value=[SimpleNamespace(provider="offline", model="test", base_url="offline")]))
+        with sqlite3.connect(db) as c:
+            base.ensure_schema(c)
+            c.execute("INSERT INTO api_keys(label,provider,max_retries) VALUES('offline','offline',0)")
+        c.close()
+        self.e2e.prepare(db, root / "source.db")
+        with sqlite3.connect(db) as c:
+            self.assertEqual(c.execute("SELECT max_retries FROM api_keys").fetchone()[0], 2)
+            self.assertEqual(c.execute("SELECT value FROM settings WHERE key='chanmama_max_retries'").fetchone()[0], "0")
+        c.close()
+        original = cm._request_with_retry
+        self.sender.side_effect = cm.httpx.ConnectError("offline")
+        with self.e2e._single_attempt(cm, self.report), self.assertRaises(cm.httpx.ConnectError):
+            cm._request_with_retry(cm.httpx.post, "https://example.invalid", max_retries=3, json={"api": "test"})
+        self.sender.assert_called_once()
+        self.assertIs(cm._request_with_retry, original)
 
 
 if __name__ == "__main__":

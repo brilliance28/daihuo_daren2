@@ -11,6 +11,8 @@ import re
 import sqlite3
 import sys
 import tempfile
+import time
+from unittest.mock import patch
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -115,10 +117,10 @@ def prepare(db, source):
         base.ensure_schema(conn)
         overrides = {"data_source_mode": "chanmama", "chanmama_basic_info_limit": "1", "basic_info_backfill": "on",
                      "chanmama_order_profile": "on", "chanmama_channel_metrics": "on", "chanmama_commerce_authors": "on",
-                     "debug_dump_raw": "0", "failover_enabled": "0"}
+                     "debug_dump_raw": "0", "failover_enabled": "0", "chanmama_max_retries": "0"}
         conn.executemany("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", overrides.items())
         conn.execute("DELETE FROM chanmama_cache")  # isolated clone only: no inherited search or detail hits
-        conn.execute("UPDATE api_keys SET max_retries=0 WHERE provider <> 'chanmama'")
+        conn.execute("UPDATE api_keys SET max_retries=2 WHERE provider <> 'chanmama'")
         owner = conn.execute("INSERT INTO users(username,password_hash,role) VALUES (?,?,'staff')",
                              ("e2e-" + uuid4().hex, "disabled")).lastrowid
         token = deps.issue_session(conn, owner)
@@ -126,6 +128,162 @@ def prepare(db, source):
         model = run.get_model_chain(conn)[0]
         require(model.provider != "mock" and model.model and model.base_url, "没有可用的真实模型配置")
     return owner, token
+
+
+def _safe_error(value):
+    """Never export raw request/response JSON, credentials, paths or model output."""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    if text.startswith(('{', '[')):
+        try:
+            detail = json.loads(text)
+            response = detail.get("response") or {}
+            codes = [detail.get("http_status"), response.get("code") if isinstance(response, dict) else None]
+            text = " ".join([str(detail.get("message") or "")] + [f"code={n}" for n in codes if type(n) is int])
+        except (ValueError, AttributeError):
+            return "[结构化错误已隐藏]"
+    text = re.sub(r"(?i)(?:authorization|bearer|api[ _-]?key|token|cookie|password|secret|密钥|令牌|密码|鉴权|请求体|响应体|报文|原文).*", "[已隐藏]", text, flags=re.S)
+    text = re.sub(r"(?i)(?:https?://|data:|[a-z]:[\\/]|/\w+/)\S+|\S+@\S+|\d{7,}", "[已隐藏]", text)
+    text = re.sub(r"\b(?:CONNECTION_ERROR|MODEL_REQUEST_FAILED|TIMEOUT|HTTP_\d{3}|ConnectError|ReadTimeout)\b|[a-zA-Z0-9_+=./-]{12,}",
+                  lambda m: m[0] if m[0] in {"CONNECTION_ERROR", "MODEL_REQUEST_FAILED", "TIMEOUT", "ConnectError", "ReadTimeout"} or re.fullmatch(r"HTTP_\d{3}", m[0]) else "[已隐藏]", text)
+    return " ".join(text.split())[:360]
+
+
+def _diagnostics(conn, report, first_call):
+    rid = report.get("run_id")
+    row = conn.execute("SELECT status,error,duration_ms,result_json FROM runs WHERE id=?", (rid,)).fetchone()
+    if row:
+        report["run"] = dict(status=row["status"], error=_safe_error(row["error"]), duration_ms=row["duration_ms"])
+        try:
+            issues = json.loads(row["result_json"] or "{}").get("issues") or []
+            report["issues"] = [_safe_error(item) for item in issues]
+        except (ValueError, AttributeError):
+            report["issues_error"] = "result_json 无法解析"
+    report["run_steps"] = [{**dict(r), "error": _safe_error(r["error"])} for r in conn.execute(
+        "SELECT step,status,duration_ms,tokens,error FROM run_steps WHERE run_id=? ORDER BY id", (rid,))]
+    # No run_id on this table. The clone is private and its historical rows predate first_call.
+    report["chanmama_calls"] = [dict(endpoint=r["endpoint"] if re.fullmatch(r"[a-z_:]+", r["endpoint"]) else "gateway",
+                                     status=r["status"], duration_ms=r["duration_ms"], error=_safe_error(r["error"]))
+        for r in conn.execute("SELECT endpoint,status,duration_ms,error FROM chanmama_calls WHERE id>? ORDER BY id", (first_call,))]
+
+
+@contextmanager
+def _capture_run(conn, report, out):
+    first = conn.execute("SELECT COALESCE(MAX(id),0) FROM chanmama_calls").fetchone()[0]
+    try:
+        yield
+    finally:
+        failed = sys.exc_info()[0] is not None
+        try:
+            _diagnostics(conn, report, first)
+            report["artifacts"] = sorted(p.name for p in out.iterdir() if p.is_file())
+            (out / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception as exc:
+            report["diagnostics_error"] = type(exc).__name__
+            if not failed:
+                raise CheckFailed("诊断快照保存失败") from exc
+
+
+@contextmanager
+def _single_attempt(cm, report):
+    # The application does not log every successful detail request. Observe the real
+    # transport in this standalone process, not a ledger row or a cache lookup.
+    from app.chanmama import product_details as details
+    from app.board import render
+    render_board = render.render_board
+    send = cm._request_with_retry
+    fetch = cm.fetch_basic_info
+    apply = details.apply_basic
+    evidence = {}
+    trace = report["basic_info_trace"] = {"fetch_count": 0, "status": "not_called", "applied": False}
+    requests = report["request_trace"] = []
+
+    def once(sender, url, **kwargs):
+        kwargs["max_retries"] = 0
+        api = (kwargs.get("json") or {}).get("api")
+        if not api:
+            return send(sender, url, **kwargs)
+        item = {"endpoint": api, "stage": len(report["stages"]), "ok": False}
+        requests.append(item)
+        start = time.perf_counter()
+        try:
+            response = send(sender, url, **kwargs)
+            item["http_status"] = response.status_code
+            try:
+                body = response.json()
+            except ValueError:
+                return response
+            if isinstance(body, dict):
+                code = body.get("code")
+                item["code"] = code if type(code) is int else None
+                item["ok"] = response.status_code == 200 and code == 0
+                if item["ok"] and item["stage"] == 3 and api in cm.DETAIL_SINGLE_ATTEMPT_APIS:
+                    evidence[api] = body  # memory only; never serialize the gateway payload
+            return response
+        except Exception as exc:
+            item["error"] = type(exc).__name__
+            raise
+        finally:
+            item["duration_ms"] = round((time.perf_counter() - start) * 1000)
+
+    def basic(*args, **kwargs):
+        if len(report["stages"]) != 3:
+            return fetch(*args, **kwargs)
+        trace.update(fetch_count=trace["fetch_count"] + 1, allow_live=kwargs.get("allow_live", True))
+        try:
+            result = fetch(*args, **kwargs)
+        except Exception as exc:
+            trace.update(status="exception", error=type(exc).__name__)
+            raise
+        fields = [key for key in ("main_image", "good_rate", "shop_score", "filing_no", "product_link") if result.get(key)]
+        trace.update(status="cache" if result.get("_from_cache") else "returned" if fields else "empty", fields=fields)
+        evidence["basic_fields"] = result
+        return result
+
+    def applied(product, basic, **kwargs):
+        ok = apply(product, basic, **kwargs)
+        if len(report["stages"]) == 3 and basic is evidence.get("basic_fields"):
+            trace["applied"] = bool(ok)
+            trace["written_fields"] = [k for k in trace.get("fields", []) if
+                (product.field_meta.get(k) or {}).get("source") == "chanmama_api:product_basic_info"]
+        return ok
+
+    def rendered(result, selection):
+        if len(report["stages"]) == 3:
+            evidence["display_image"] = render._url(selection.primary.main_image)
+        return render_board(result, selection)
+
+    with patch.object(cm, "_request_with_retry", once), patch.object(cm, "fetch_basic_info", basic), \
+            patch.object(details, "apply_basic", applied), patch.object(render, "render_board", rendered):
+        yield evidence
+
+
+def _verify_details(report, evidence, primary):
+    from app.chanmama import product_details as details
+    trace = report["basic_info_trace"]
+    def payload(api):
+        return details.response_data(evidence.get(api)) or {}
+    basic = evidence.get("basic_fields", {})
+    profile = details._profile(payload(details.ORDER))
+    metrics = details._metrics(payload(details.CHANNEL))
+    authors = details._authors(payload(details.AUTHORS))
+    checks = {
+        "product_basic_info": trace["fetch_count"] == 1 and trace.get("allow_live") and trace["status"] == "returned"
+            and trace["applied"] and bool(payload("product_basic_info"))
+            and any(basic.get(k) and basic[k] == primary.get(k) for k in ("main_image", "good_rate", "shop_score")),
+        details.ORDER: bool(profile) and primary.get("single_product_audience") == profile,
+        details.CHANNEL: bool(metrics) and (primary.get("channel_metrics") or {}).get("metrics") == metrics,
+        details.AUTHORS: bool(authors.get("rows")) and primary.get("commerce_authors") == authors["rows"]
+            and primary.get("commerce_author_summary") == authors.get("summary"),
+    }
+    failed = []
+    for api, matches in checks.items():
+        item = report["details"][api]
+        item["matched"] = bool(matches)
+        if not (item["attempts"] == item["successes"] == 1 and not item["errors"] and matches):
+            failed.append(api)
+    require(not failed, "缺少本轮详情请求或有效回填：" + ", ".join(failed))
 
 
 class Ledger:
@@ -144,36 +302,60 @@ class Ledger:
         return Decimal(str(snap["total"]))
 
     @contextmanager
-    def stage(self, name):
-        entry = {"stage": name, "ok": False}
+    def stage(self, name, *, details=()):
+        entry = {"stage": name, "ok": False, "reconciled": False}
         self.report["stages"].append(entry)
         start = self.conn.execute("SELECT COALESCE(MAX(id),0) FROM credits_log").fetchone()[0]
+        call_start = self.conn.execute("SELECT COALESCE(MAX(id),0) FROM chanmama_calls").fetchone()[0]
         try:
             yield entry
         finally:
-            rows = self.conn.execute("SELECT source,delta FROM credits_log WHERE id>? AND run_id=? AND source<>'baseline' ORDER BY id",
-                                     (start, self.run_id)).fetchall()
-            entry["calls"] = [dict(row) for row in rows]
-            if self.run_id:
-                self.report["ledger"] = self.cm.ledger_summary(self.conn, self.run_id)
-            after = self.read()
-            delta = self.balance - after
-            entry.update(balance=str(after), delta=str(delta))
-            self.balance = after
-            complete = all(row["delta"] is not None for row in rows)
-            entry["reconciled"] = complete and sum(Decimal(str(row["delta"])) for row in rows) == delta
-            print(name, "余额:", after, "阶段扣分:", delta, "接口明细:", entry["calls"], "对账:", entry["reconciled"])
-        require(entry["reconciled"], "账户余额与本轮接口账本不一致，停止并人工核查")
+            failed = sys.exc_info()[0] is not None
+            try:
+                self._settle(entry, start, details, call_start)
+            except Exception as exc:
+                entry["settlement_error"] = type(exc).__name__
+                if not failed:
+                    raise
+        require(entry["reconciled"] is True, "账户余额与本轮接口账本不一致，停止并人工核查")
         entry["ok"] = True
 
+    def _settle(self, entry, start, details, call_start):
+        rows = self.conn.execute("SELECT source,delta FROM credits_log WHERE id>? AND run_id=? AND source<>'baseline' ORDER BY id",
+                                 (start, self.run_id)).fetchall()
+        entry["calls"] = [dict(row) for row in rows]
+        if details:
+            self.report["details"] = {}
+            for api in details:
+                sent = [r for r in self.report["request_trace"] if r["stage"] == 3 and r["endpoint"] == api]
+                deltas = [row["delta"] for row in rows if row["source"] == api]
+                errors = self.conn.execute("SELECT COUNT(*) FROM chanmama_calls WHERE id>? AND endpoint=? AND status='error'",
+                                           (call_start, api)).fetchone()[0]
+                self.report["details"][api] = dict(attempts=len(sent), successes=sum(r["ok"] for r in sent),
+                                                  errors=errors, credit_rows=len(deltas), deltas=deltas)
+        if self.run_id:
+            self.report["ledger"] = self.cm.ledger_summary(self.conn, self.run_id)
+        after = self.read()
+        delta = self.balance - after
+        entry.update(balance=str(after), delta=str(delta))
+        self.balance = after
+        self.report["spent"] = str(Decimal(self.report["initial_balance"]) - after)
+        complete = all(row["delta"] is not None for row in rows)
+        entry["reconciled"] = complete and sum(Decimal(str(row["delta"])) for row in rows) == delta
+        print(entry["stage"], "余额:", after, "阶段扣分:", delta, "接口明细:", entry["calls"], "对账:", entry["reconciled"])
 
-def finished(conn, rid, expected):
+
+def finished(conn, rid, expected, *, save_board=None):
     from app.workflow import run
     with run._TASKS_LOCK:
         worker = run.TASKS.get(rid)
     if worker:
         worker.join()  # never remove a database while a worker can still write to it
     row = conn.execute("SELECT status,result_json,selection_checkpoint_json FROM runs WHERE id=?", (rid,)).fetchone()
+    if row and save_board is not None:
+        html = json.loads(row["result_json"] or "{}").get("dashboard_html")
+        if isinstance(html, str) and html.strip():
+            save_board.write_text(html, encoding="utf-8")
     require(row and row["status"] == expected, "工作流未达到目标状态：" + (row["status"] if row else "missing"))
     return row
 
@@ -204,7 +386,7 @@ class Images(HTMLParser):
             self.sources.append(dict(attrs)["src"])
 
 
-def verify_board(result, entry, cid):
+def verify_board(result, entry, cid, *, display_image=None):
     from app.board.render import _product_card, _MISSING
     from app.workflow.products import Product
     selection = result["selection"]
@@ -222,7 +404,7 @@ def verify_board(result, entry, cid):
         "locked_candidate": selection["confirmed_candidate_id"] == cid,
         "price": actual.get("value") == PRICE == p.actual_price and actual.get("status") == "verified_external"
                  and values["到手价"] == f"{PRICE} 元" and str(PRICE) in html,
-        "primary_image": bool(p.main_image and card["img"] and card["img"] in images),
+        "primary_image": bool(card["img"] and (display_image or card["img"]) in images),
         "shop_score": bool(p.shop_score and float(p.shop_score) > 0),
         "good_rate": bool(p.good_rate and float(str(p.good_rate).rstrip("%％")) > 0),
         "earn": bool(earn and "佣金率缺失或异常" not in earn),
@@ -304,7 +486,7 @@ def verify(args, work, db, out, report):
     from app.chanmama import client as cm, permissions, product_details as details
     from app.workflow import confirmation, run, router as workflow
     from app.workflow.inputs import RunInput
-    with closing(connect()) as conn:
+    with closing(connect()) as conn, _capture_run(conn, report, out), _single_attempt(cm, report) as evidence:
         ledger = Ledger(conn, report)
         rights = permissions.current_snapshot(conn, cm.resolve_key(conn)[0])
         needed = ("product_basic_info", details.ORDER, details.CHANNEL, details.AUTHORS)
@@ -327,14 +509,19 @@ def verify(args, work, db, out, report):
             chosen = next(x["product"] for x in confirmed["candidates"] if x["candidate_id"] == cid)
             require(chosen["field_meta"]["actual_price"]["value"] == PRICE, "锁价失败")
             entry["simulated_price"] = PRICE
-        with ledger.stage("3 主推详情与全案") as entry:
+        with ledger.stage("3 主推详情与全案", details=needed) as entry:
             run.start_confirmed_run(rid, owner, inputs, confirmed)
-            result = json.loads(finished(conn, rid, "success")["result_json"])
-            require(result["selection"]["primary"]["promotion_id"] == chosen["promotion_id"], "主推商品漂移")
-            images = verify_board(result, entry, cid)
-            (out / "before-edit.html").write_text(result["dashboard_html"], encoding="utf-8")
-        calls = [row["source"] for row in entry["calls"]]
-        require(all(calls.count(api) == 1 for api in needed), "主推四项接口未各完成一次记账")
+            row = finished(conn, rid, "success", save_board=out / "before-edit.html")
+            result = json.loads(row["result_json"])
+            primary = result["selection"]["primary"]
+            require(primary["promotion_id"] == chosen["promotion_id"], "主推商品漂移")
+            images = verify_board(result, entry, cid, display_image=evidence.get("display_image"))
+        try:
+            _verify_details(report, evidence, primary)
+        except CheckFailed:
+            entry["ok"] = False
+            raise
+        evidence.clear()
         with ledger.stage("4 局部改稿及剪映导出") as entry:
             edit_and_export(conn, token, rid, result, cid, images, out, entry)
         report["spent"] = str(Decimal(report["initial_balance"]) - ledger.balance)
@@ -361,7 +548,8 @@ def main(argv=None):
             verify(args, work, db, out, report)
         return 0
     except Exception as exc:
-        report["error"] = str(exc) if isinstance(exc, CheckFailed) else type(exc).__name__
+        report["ok"] = False
+        report["error"] = _safe_error(exc) if isinstance(exc, CheckFailed) else type(exc).__name__
         print("FAIL:", report["error"], file=sys.stderr)
         return 1
     finally:

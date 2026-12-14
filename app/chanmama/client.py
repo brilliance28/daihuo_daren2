@@ -27,6 +27,7 @@ key 加锁，整个“读配置 → 读缓存 → 调接口 → 写缓存”都�
 import calendar
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -1957,7 +1958,8 @@ def _fetch_basic_info(promotion_id, conn, client, post_fn, use_cache, allow_live
                        DEFAULT_TIMEOUT_S, conn)
         else:
             res = post(cfg, "product_basic_info", {"promotion_id": pid}, DEFAULT_TIMEOUT_S)
-    except Exception:
+    except Exception as exc:
+        logging.getLogger(__name__).warning("product_basic_info: %s", type(exc).__name__)
         return {}
     if isinstance(res, dict) and res.get("code") == 40400:
         return {"success": True, "message": "成功但没有匹配商品", "data": {}}

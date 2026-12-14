@@ -11,6 +11,7 @@
 """
 import asyncio
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -380,6 +381,20 @@ def load_pull_snapshot(conn: sqlite3.Connection, run_id: int) -> dict | None:
         "basic": basic if isinstance(basic, dict) else {},
         "created_at": row["created_at"],
     }
+
+
+def _basic_for_product(conn, pull, promotion_id, *, allow_live):
+    from app.chanmama import client as cm
+
+    snapshots = pull.get("basic") if isinstance(pull, dict) else None
+    saved = snapshots.get(promotion_id) if isinstance(snapshots, dict) else None
+    if isinstance(saved, dict) and saved:
+        return saved
+    try:
+        return cm.fetch_basic_info(promotion_id, conn, allow_live=allow_live)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("product_basic_info: %s", type(exc).__name__)
+        return {}
 
 
 def _video_result_from_pull(pull: dict):
@@ -816,14 +831,10 @@ async def execute_run(
             for index, p in enumerate(detail_products):
                 if not p.promotion_id:
                     continue
-                try:
-                    basic = (pull or {}).get("basic", {}).get(p.promotion_id) or {}
-                    if not basic:
-                        basic = cm.fetch_basic_info(
-                            p.promotion_id, conn, allow_live=(confirmed_live if confirmed else allow_live) and index < basic_cap
-                        )
-                except Exception:
-                    basic = {}
+                basic = _basic_for_product(
+                    conn, pull, p.promotion_id,
+                    allow_live=(confirmed_live if confirmed else allow_live) and index < basic_cap,
+                )
                 if not product_details.apply_basic(p, basic, fill_only=bool(confirmed)):
                     continue
                 basic_map[p.promotion_id] = basic
