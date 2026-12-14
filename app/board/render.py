@@ -181,19 +181,31 @@ def _download_name(primary) -> str:
     return f"带货全案看板-{name}-{date}.html"
 
 
+def _rate_text(*values):
+    for value in values:
+        raw = str(value).strip().replace("％", "%").removesuffix("%").strip()
+        if re.fullmatch(r"\d+(?:\.\d+)?", raw) and 0 <= float(raw) <= 100:
+            return raw + "%"
+    return _MISSING
+
+
 def _product_card(p, rank_label: str, is_primary: bool) -> dict:
+    from app.workflow.qualification import actual_price
+
+    price = actual_price(p) or p.price
+    price_text = str(price).removesuffix(".0")
     published = product_public_dict(p)
     points = [str(x).strip() for x in (p.selling_points or []) if str(x).strip()][:4]
     metrics = [
-        {"k": "常规佣金率", "v": p.public_commission_rate or p.commission_rate or _MISSING, "tab": True},
-        {"k": "活动/蝉选高佣率", "v": (f"{p.activity_commission_rate:g}%" if isinstance(p.activity_commission_rate, (int, float)) else (p.activity_commission_rate or _MISSING)), "tab": True},
+        {"k": "常规佣金率", "v": _rate_text(p.public_commission_rate), "tab": True},
+        {"k": "活动/蝉选高佣率", "v": _rate_text(p.activity_commission_rate, p.chanxuan_commission_rate, p.cmm_commission), "tab": True},
         {"k": "公开佣金金额", "v": (f"¥{p.public_commission_amount}" if p.public_commission_amount not in (None, "") else _MISSING), "tab": True},
         {"k": "蝉选高佣标识", "v": ("是" if p.is_chanxuan_high_commission is True else ("否" if p.is_chanxuan_high_commission is False else _MISSING)), "tab": True},
         {"k": "佣金落差风险", "v": published.get("commission_gap_risk_notice") or "双佣金不足，未计算", "tab": True},
         {"k": "近7日销量", "v": p.sales_volume_7d or _MISSING, "tab": True},
         {"k": "关联达人", "v": (f"{_int(p.author_count_7d)} 位" if _int(p.author_count_7d) else _MISSING), "tab": True},
         # 到手价有真值就显示真值；缺失才降级成状态标签，绝不补 0、不估算
-        {"k": "到手价", "v": f"{p.price} 元", "tab": True} if p.price else
+        {"k": "到手价", "v": f"{price_text} 元", "tab": True} if price else
         {"k": "到手价", "v": "待核对", "badge": "warn"},
     ]
     return {
@@ -206,6 +218,10 @@ def _product_card(p, rank_label: str, is_primary: bool) -> dict:
         "link": _url(getattr(p, "detail_url", "") or p.product_link),
         "cm_link": "",
         "field_meta": published.get("field_meta", {}),
+        "channel_metrics": published["channel_metrics"],
+        "single_product_audience": published["single_product_audience"],
+        "commerce_authors": published["commerce_authors"],
+        "commerce_author_summary": published["commerce_author_summary"],
         "manual_checklist": _checklist_view(published.get("manual_checklist", [])),
         "commission_risk_notice": published.get("commission_gap_risk_notice", ""),
         "commission_risk_level": published.get("commission_gap_risk_level", ""),

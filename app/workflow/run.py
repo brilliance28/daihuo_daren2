@@ -858,6 +858,11 @@ async def execute_run(
             )
         # 最终主推在补充详情后再判定；同一份结果供四关、分层和看板使用。
         primary_gate = biz_rules.four_gates(sel.primary)
+        distribution = (sel.primary.commerce_author_summary or {}).get("带货达人分布")
+        if isinstance(distribution, dict):
+            available = [k for k in ("达人粉丝量级分布", "达人类型分布") if distribution.get(k)]
+            if available:
+                primary_gate["sell"]["reason"] += "；已获取" + "、".join(available)
         for i, (p, _) in enumerate(ranked):
             if p is sel.primary or (p.full_name == sel.primary.full_name and p.promotion_id == sel.primary.promotion_id):
                 ranked[i] = (sel.primary, primary_gate)
@@ -906,6 +911,7 @@ async def execute_run(
             "tiers": biz_rules.talent_tiers(candidates, gates_map),
             "benchmark_creator_tracks": decision_data.get("benchmark_creator_tracks") or biz_rules.benchmark_creator_tracks(),
             "primary_gate": primary_gate,
+            "commerce_author_summary": sel.primary.commerce_author_summary,
             "video_benchmarks": video_result.videos,
             "video_evidence": video_result.evidence,
             "video_method": video_result.method,

@@ -110,6 +110,7 @@ class Product:
     order_profile_status: str = "not_returned"
     channel_metrics: dict = field(default_factory=dict)
     commerce_authors: list = field(default_factory=list)
+    commerce_author_summary: dict = field(default_factory=dict)
 
     @property
     def full_name(self) -> str:
@@ -267,7 +268,8 @@ def public_dict(p: "Product") -> dict:
     d["detail_url"] = _detail_url(p)
     d["manual_checklist"] = _manual_checklist(p)
     public_rate = _percent_value(p.public_commission_rate)
-    active = _percent_value(p.activity_commission_rate or p.chanxuan_commission_rate)
+    active = next((rate for value in (p.activity_commission_rate, p.chanxuan_commission_rate, p.cmm_commission)
+                   if (rate := _percent_value(value)) is not None), None)
     d.update(commission_gap_percentage_points=None, commission_gap_risk_level="", commission_gap_risk_notice="")
     if public_rate is not None and active is not None:
         gap = active - public_rate
@@ -325,6 +327,7 @@ _EXTRA_FIELDS = (
     "product_score", "merchant_score", "logistics_score", "actual_price", "listed_price",
     "search_commission_status", "author_count_evidence", "selection_status", "selection_reasons", "selection_evidence",
     "stat_period", "period_sales_amount", "period_sales_volume", "order_profile_status", "channel_metrics", "commerce_authors",
+    "commerce_author_summary",
 )
 
 

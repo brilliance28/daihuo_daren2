@@ -359,7 +359,7 @@ class TwoStageSmoke(unittest.TestCase):
             result = self.candidate_source(*args, **kwargs)
             result.source = "chanmama"
             for p in result.products:
-                p.product_id = "order-" + p.promotion_id
+                p.product_id = "3632234840075719990" if p.promotion_id == "fixture-two" else "3632234840075719991"
             return result
 
         queries = []
@@ -387,7 +387,7 @@ class TwoStageSmoke(unittest.TestCase):
             self.assertEqual(primary["filing_no"], "MANUAL-FILING")
             self.assertEqual(primary["order_profile_status"], "returned")
         self.assertEqual(queries, [("product_basic_info", {"promotion_id": "fixture-two"}),
-                                   (details.ORDER, {"product_id": "order-fixture-two"})])
+                                   (details.ORDER, {"product_id": "3632234840075719990"})])
 
     def test_no_candidate_does_not_pause(self):
         self.patch(cm, "resolve_candidates", lambda *args, **kwargs: cm.ChanmamaResult())

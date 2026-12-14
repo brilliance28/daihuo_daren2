@@ -137,8 +137,11 @@ def _metrics(data):
 
 
 def _authors(data):
-    rows = data.get("带货达人列表", data.get("list"))
-    return _clean(rows[:10]) if isinstance(rows, list) else []
+    rows = next((data[k] for k in ("达人列表", "带货达人列表", "list")
+                 if isinstance(data.get(k), list) and data[k]), [])
+    summary = {key: _clean(data[key]) for key in ("带货达人分布", "列表汇总", "分页信息")
+               if isinstance(data.get(key), (dict, list))}
+    return {"rows": _clean(rows[:10]), "summary": summary} if rows or summary else {}
 
 
 def _profile(data):
@@ -182,23 +185,25 @@ def _product_id_from_url(*values):
             candidate = parse_qs(urlparse(value.strip()).query).get("id", [""])[0]
         except (TypeError, ValueError):
             continue
-        if candidate.isdigit():
+        if re.fullmatch(r"[0-9]+", candidate) and len(candidate) != 32:
             return candidate
     return ""
 
 
 def enrich_primary(conn, product, *, allow_live, order_enabled, channel_enabled, authors_enabled):
-    if not product.product_id:
-        product_id = _product_id_from_url(product.detail_url, product.product_link)
-        if product_id:
-            product.product_id = product_id
-            product.field_meta["product_id"] = {"value": product_id, "status": "returned", "source": "url_query:id"}
+    # The order endpoint uses a Douyin numeric ID, not the native ID in some snapshots.
+    order_id = str(product.product_id or "").strip()
+    if not re.fullmatch(r"[0-9]+", order_id) or len(order_id) == 32:
+        order_id = _product_id_from_url(product.detail_url, product.product_link)
+        if order_id and not product.product_id:
+            product.product_id = order_id
+            product.field_meta["product_id"] = {"value": order_id, "status": "returned", "source": "url_query:id"}
     end = datetime.now(timezone(timedelta(hours=8))).date() - timedelta(days=1)
     dates = {"start_date": str(end - timedelta(days=29)), "end_date": str(end)}
-    if order_enabled and product.product_id and (
+    if order_enabled and order_id and (
         product.field_meta.get("single_product_audience") or {}
     ).get("status") != "verified_external":
-        profile = _fetch(conn, ORDER, {"product_id": product.product_id}, _profile, 30 * 1440,
+        profile = _fetch(conn, ORDER, {"product_id": order_id}, _profile, 30 * 1440,
                          allow_live=allow_live)
         if profile:
             product.single_product_audience = profile
@@ -210,12 +215,16 @@ def enrich_primary(conn, product, *, allow_live, order_enabled, channel_enabled,
                          allow_live=allow_live, days=30)
         if metrics:
             product.channel_metrics = {"window": dates, "metrics": metrics}
-    if authors_enabled and product.product_id:
-        # product.md: product_id + inclusive dates, page 1 (10 rows). No ID substitution or retry.
-        authors = _fetch(conn, AUTHORS, {"product_id": str(product.product_id).strip(), **dates, "page": 1}, _authors, 1440,
+    promotion_id = str(product.promotion_id or "").strip()
+    if authors_enabled and len(promotion_id) == 32:
+        # Unlike ORDER, this endpoint calls the 32-character promotion ID product_id.
+        authors = _fetch(conn, AUTHORS, {"product_id": promotion_id, **dates, "page": 1}, _authors, 1440,
                          allow_live=allow_live, days=30)
+        if isinstance(authors, list):  # old cache: list only, never invent aggregates
+            authors = {"rows": authors}
         if authors:
-            product.commerce_authors = authors
+            product.commerce_authors = authors.get("rows", [])
+            product.commerce_author_summary = authors.get("summary", {})
 
 
 def apply_basic(product, basic, *, fill_only=False):
@@ -243,6 +252,10 @@ def apply_basic(product, basic, *, fill_only=False):
             if from_url:
                 source = "url_query:id"
             if current and (from_url or old.get("source") != "url_query:id"):
+                continue
+            if current and not str(value).isdigit() and not _product_id_from_url(
+                    product.detail_url, product.product_link, basic.get("product_link")):
+                # Never lose the sole numeric ID needed for ORDER.
                 continue
         elif fill_only and _present(current):
             if key not in ("shop_score", "good_rate") or str(current).strip() not in {"0", "0.0", "0%"}:

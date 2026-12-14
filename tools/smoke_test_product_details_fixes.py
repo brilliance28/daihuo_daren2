@@ -143,14 +143,24 @@ class DetailFixes(unittest.TestCase):
                          {"品牌自营号销售额占比": "20%"})
 
     def test_enrichment_payload_dates_cache_and_gates(self):
+        summary = {"带货达人分布": {"达人粉丝量级分布": [{"量级": "1万~10万", "占比": "58%"}],
+                              "达人类型分布": {"达人号": "85%"}},
+                   "列表汇总": {"销售额": "1万~5万"}, "分页信息": {"总数": 30, "当前页": 1}}
         self.post.side_effect = [envelope({"成交画像": PROFILE}), envelope({"销售数据": SALES, "关联达人数据": COUNTS}),
-                                 envelope({"带货达人列表": AUTHORS})]
+                                 envelope({"达人列表": AUTHORS, **summary})]
         for live in (True, False):
-            p = Product("眼霜", promotion_id="promo", product_id=NATIVE)
+            p = Product("眼霜", promotion_id=NATIVE, product_id="native-not-numeric", detail_url="https://example.invalid/?id=abc", product_link=LINK)
             details.enrich_primary(self.db, p, allow_live=live, order_enabled=True, channel_enabled=True, authors_enabled=True)
             row = public_dict(p)
             self.assertEqual(row["single_product_audience"], PROFILE)
             self.assertEqual(row["commerce_authors"], AUTHORS)
+            self.assertEqual(row["commerce_author_summary"], summary)
+            from app.workflow.products import parse_candidates
+            from app.board.render import _product_card
+            restored = parse_candidates(json.dumps([row]))[0]
+            card = _product_card(restored, "主推", True)
+            for key in ("commerce_author_summary", "commerce_authors", "channel_metrics", "single_product_audience"):
+                self.assertEqual(card[key], row[key])
             self.assertEqual(row["channel_metrics"]["metrics"]["达人号销售额占比"], "61.2%")
             gate = rules.four_gates(p)
             self.assertIn("61.2%", gate["sell"]["reason"])
@@ -159,25 +169,80 @@ class DetailFixes(unittest.TestCase):
             self.assertIsNone(p.author_count_7d)
         self.assertEqual(self.post.call_count, 3)
         queries = {call.args[1]: call.args[2] for call in self.post.call_args_list}
-        self.assertEqual(queries[details.ORDER], {"product_id": NATIVE})
+        self.assertEqual(queries[details.ORDER], {"product_id": "3632234840075719990"})
         window = row["channel_metrics"]["window"]
         end = date.fromisoformat(window["end_date"])
         self.assertEqual(end, datetime.now(timezone(timedelta(hours=8))).date() - timedelta(days=1))
         self.assertEqual(end - date.fromisoformat(window["start_date"]), timedelta(days=29))
-        self.assertEqual(queries[details.CHANNEL], {"promotion_id": "promo", **window})
+        self.assertEqual(queries[details.CHANNEL], {"promotion_id": NATIVE, **window})
         self.assertEqual(queries[details.AUTHORS], {"product_id": NATIVE, **window, "page": 1})
+
+    def test_order_id_guard_and_author_summary_without_rows(self):
+        for bad in (NATIVE, "abc", "1" * 32, ""):
+            p = Product("眼霜", product_id=bad, detail_url="https://example.invalid/?id=abc")
+            details.enrich_primary(self.db, p, allow_live=True, order_enabled=True, channel_enabled=False, authors_enabled=True)
+        self.post.assert_not_called()
+        for key in ("达人列表", "带货达人列表", "list"):
+            self.assertEqual(details._authors({key: AUTHORS})["rows"], AUTHORS)
+        summary = {"带货达人分布": {"达人粉丝量级分布": [{"量级": "1万以下", "占比": "0%"}]}}
+        self.post.return_value = envelope({"达人列表": [], **summary})
+        p = Product("眼霜", promotion_id=NATIVE)
+        details.enrich_primary(self.db, p, allow_live=True, order_enabled=True, channel_enabled=False, authors_enabled=True)
+        self.post.assert_called_once()
+        self.assertEqual(p.commerce_author_summary, summary)
+        self.assertEqual(p.commerce_authors, [])
+
+    def test_card_price_and_rates(self):
+        from app.board.render import _product_card, _MISSING
+        from app.workflow.confirmation import merge_verified
+        p = merge_verified(Product("眼霜", commission_rate="51%", cmm_commission="51"), {"actual_price": 69.9})
+        def metrics():
+            return {v["k"]: v["v"] for v in _product_card(p, "主推", True)["metrics"]}
+        self.assertEqual(p.price, 0)
+        self.assertEqual(metrics()["到手价"], "69.9 元")
+        self.assertEqual(metrics()["常规佣金率"], _MISSING)
+        self.assertEqual(metrics()["活动/蝉选高佣率"], "51%")
+        p.chanxuan_commission_rate = "49％"
+        self.assertEqual(metrics()["活动/蝉选高佣率"], "49%")
+        p.public_commission_rate, p.activity_commission_rate = "15%", 52.5
+        self.assertEqual(metrics()["常规佣金率"], "15%")
+        self.assertEqual(metrics()["活动/蝉选高佣率"], "52.5%")
+        p.field_meta["actual_price"]["status"] = "unverified"
+        p.price = 75
+        self.assertEqual(metrics()["到手价"], "75 元")
 
     def test_40400_no_retry_no_false_success(self):
         error = cm.ChanmamaError("40400 资源不存在")
         error.api_code = 40400
         self.post.side_effect = [{"code": 40400, "msg": "资源不存在"}, error]
         for i in (1, 2):
-            p = Product("眼霜", promotion_id="not-a-product-id", product_link=LINK)
+            p = Product("眼霜", promotion_id=NATIVE, product_link=LINK)
             details.enrich_primary(self.db, p, allow_live=True, order_enabled=False, channel_enabled=False, authors_enabled=True)
             self.assertEqual(self.post.call_count, i)
             self.assertEqual(p.commerce_authors, [])
-            self.assertEqual(self.post.call_args.args[2]["product_id"], "3632234840075719990")
+            self.assertEqual(self.post.call_args.args[2]["product_id"], NATIVE)
         self.assertEqual(self.db.execute("SELECT COUNT(*) FROM chanmama_cache").fetchone()[0], 0)
+
+    def test_offline_e2e_validators(self):
+        from tools.live_verify_e2e import verify_pack, verify_board, CheckFailed
+        from tools.smoke_test_jianying_export import fixture
+        from app.export.jianying_zip import build_jianying_zip
+        from app.workflow.confirmation import merge_verified
+        from app.board.render import render_board
+        from app.workflow.steps.select import Selection
+        data = fixture()
+        verify_pack(build_jianying_zip(data, "all"))
+        p = Product("测试眼霜", main_image=IMAGE, cmm_commission="51%", shop_score=4.9, good_rate="98%",
+                    channel_metrics={"metrics": SALES}, single_product_audience=PROFILE, order_profile_status="returned",
+                    commerce_authors=AUTHORS, commerce_author_summary={"带货达人分布": {"达人粉丝量级分布": ["1万以下"]}})
+        p = merge_verified(p, {"actual_price": 69.9})
+        data["selection"] = {"primary": public_dict(p), "confirmed_candidate_id": "offline"}
+        data["extras"] = {"primary_gate": rules.four_gates(p), "commerce_author_summary": p.commerce_author_summary}
+        data.update(render_board(data, Selection(p, [])))
+        self.assertIn(IMAGE, verify_board(data, {}, "offline"))
+        data["selection"]["primary"]["actual_price"] = 70
+        with self.assertRaises(CheckFailed):
+            verify_board(data, {}, "offline")
 
     def test_full_name(self):
         title = "双十二返场福利【14天抗皱紧致】美雀琳眼部抗皱植萃精华油"

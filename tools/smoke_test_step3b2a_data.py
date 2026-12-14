@@ -90,7 +90,7 @@ class Contracts(unittest.TestCase):
 
     def test_id_separation_basic_profile_channels_and_optional_call_budget(self):
         perm.store_snapshot(self.db, KEY, {"rights": {api: {} for api in (details.ORDER, details.CHANNEL, details.AUTHORS)}})
-        product, missing = parse_candidates('[{"title":"both","product_id":"pid","promotion_id":"promo"},'
+        product, missing = parse_candidates('[{"title":"both","product_id":"3632234840075719990","promotion_id":"FfxtFKtx2dGKZwPbMtC5X9Zbf2mG4dnt"},'
                                             '{"title":"only promo","promotion_id":"solo"}]')
         self.assertFalse(missing.product_id)
         raw = cm._raw_to_candidate({"商品的标题": "id only", "product_id": "one"}, 7, "", "", "")
@@ -135,11 +135,11 @@ class Contracts(unittest.TestCase):
             enrich(product)
             self.assertTrue(cm.fetch_basic_info(product.promotion_id, self.db, allow_live=False)["_from_cache"])
         self.assertEqual(len(requests), 4)
-        self.assertEqual(requests[0][1], {"promotion_id": "promo"})
-        self.assertEqual(requests[1][1], {"product_id": "pid"})
-        self.assertEqual(requests[2][1]["promotion_id"], "promo")
+        self.assertEqual(requests[0][1], {"promotion_id": product.promotion_id})
+        self.assertEqual(requests[1][1], {"product_id": "3632234840075719990"})
+        self.assertEqual(requests[2][1]["promotion_id"], product.promotion_id)
         self.assertNotIn("product_id", requests[2][1])
-        self.assertEqual(requests[3][1]["product_id"], "pid")
+        self.assertEqual(requests[3][1]["product_id"], "FfxtFKtx2dGKZwPbMtC5X9Zbf2mG4dnt")
         self.assertNotIn("promotion_id", requests[3][1])
         self.assertEqual(len(product.channel_metrics["metrics"]), 2)
         self.assertEqual(product.single_product_audience, profile)
@@ -147,7 +147,7 @@ class Contracts(unittest.TestCase):
 
     def test_order_null_is_not_fabricated_and_cached(self):
         perm.store_snapshot(self.db, KEY, {"rights": {details.ORDER: {}}})
-        p = Product("only order", product_id="null")
+        p = Product("only order", product_id="3632234840075719991")
         with patch.object(cm.ChanmamaClient, "_post", return_value=envelope({"成交画像": None})) as post:
             for _ in range(2):
                 details.enrich_primary(self.db, p, allow_live=True, order_enabled=True,
