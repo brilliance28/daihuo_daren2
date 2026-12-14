@@ -115,6 +115,18 @@ def author_gate(p: Product) -> dict:
     }
 
 
+def _chanxuan_rate(p: Product):
+    # Only explicit Chanxuan fields, never activity rates or public amounts.
+    for name in ("chanxuan_commission_rate", "cmm_commission"):
+        meta = (p.field_meta or {}).get(name) or {}
+        if meta.get("status") in ("unverified", "not_returned"):
+            continue
+        rate = _commission_num(str(meta.get("value", getattr(p, name))).replace("％", "%"))
+        if rate is not None and rate > 0:
+            return rate
+    return None
+
+
 def four_gates(p: Product) -> dict:
     """四关结论。任一 ❌ 不得占推荐位第一；⚠️/🟡 必须附原因。"""
     text = " ".join([p.title, p.main_efficacy, " ".join(p.selling_points)])
@@ -126,6 +138,7 @@ def four_gates(p: Product) -> dict:
     # 能赚
     from app.workflow.qualification import _commission_baseline
     comm = _commission_baseline(p)
+    public_known = comm is not None
     if comm is None and not (p.is_live or p.data_source or p.search_commission_status):
         comm = _commission_num(p.commission_rate)  # legacy display for explicit demo fixtures
     bounds = interval_bounds(p.sales_amount_7d)
@@ -134,7 +147,16 @@ def four_gates(p: Product) -> dict:
         authors = int(float(p.author_count_7d))
     except (TypeError, ValueError):
         authors = None
-    if comm is None:
+    cx = _chanxuan_rate(p) if comm is None else None
+    if cx is not None:
+        comparison = (f"达到四关 {MIN_COMMISSION:g}% 参考线" if cx >= MIN_COMMISSION
+                      else f"低于四关 {MIN_COMMISSION:g}% 参考线")
+        reason = f"蝉选佣金率 {cx:g}%，{comparison}；常规公开佣金率待核实"
+        if cx >= HIGH_COMMISSION and ((authors is not None and authors < 3)
+                                      or (lower is not None and lower < AUTHOR_SALES_THRESHOLD)):
+            reason += "；高佣陷阱风险：关联达人或近7天销售额偏低"
+        earn = {"status": "🟡", "reason": reason}
+    elif comm is None:
         earn = {"status": "🟡", "reason": "佣金率缺失或异常，待商家确认"}
     elif comm < MIN_COMMISSION:
         earn = {"status": "❌", "reason": f"佣金 {comm:g}% 低于 {MIN_COMMISSION:g}% 下限"}
@@ -144,6 +166,9 @@ def four_gates(p: Product) -> dict:
         earn = {"status": "⚠️", "reason": f"近7天销售额区间 {p.sales_amount_7d} 偏低，佣金虽达标但收益不确定"}
     else:
         earn = {"status": "✅", "reason": f"佣金 {comm:g}%，近7天销售额区间 {p.sales_amount_7d}"}
+
+    if public_known:
+        earn["reason"] = "常规公开口径：" + earn["reason"]
 
     # 能卖
     level = competition_level(p.author_count_7d)
@@ -156,17 +181,32 @@ def four_gates(p: Product) -> dict:
     else:
         sell = {"status": "🟡", "reason": "关联达人数缺失，竞争度待核验"}
 
+    # Period totals are supplementary evidence, never a substitute for the 7-day gate.
+    metrics = (p.channel_metrics or {}).get("metrics") or {}
+    window = (p.channel_metrics or {}).get("window") or {}
+    if metrics and window.get("start_date") and window.get("end_date"):
+        facts = [f"{key} {metrics[key]}" for key in ("达人号销售额", "达人号销售额占比", "商家自营号销售额占比",
+                                                   "品牌自营号销售额占比", "关联带货达人数")
+                 if metrics.get(key) not in (None, "")]
+        if facts:
+            sell["reason"] += f"；渠道参考（{window['start_date']} 至 {window['end_date']}）：" + "，".join(facts)
+    if p.order_profile_status == "returned" and p.single_product_audience:
+        sell["reason"] += "；已获取单品成交画像"
+    if p.commerce_authors:
+        sell["reason"] += f"；带货达人样本 {len(p.commerce_authors)} 条（非总人数）"
+
     # 能交付
     try:
         score = float(p.shop_score)
     except (TypeError, ValueError):
         score = None
+    good_text = str(p.good_rate).strip().replace("％", "%").removesuffix("%").strip()
     try:
-        good = float(p.good_rate)
-    except (TypeError, ValueError):
+        good = float(good_text)
+    except ValueError:
         good = None
     guarantees = p.service_guarantees or []
-    if score is None or score == 0 or good is None:
+    if score is None or score == 0 or good is None or not 0 < good <= 100:
         deliver = {"status": "🟡", "reason": f"店铺评分/好评率接口未返回（评分 {p.shop_score or '待核实'}，好评率 {p.good_rate or '待核实'}，备案号 {p.filing_no or '待核实'}），需人工核验"}
     elif score < SHOP_SCORE_MIN or good < GOOD_RATE_MIN:
         deliver = {"status": "❌", "reason": f"体验评分 {score} 或好评率 {good}% 低于门槛，易造成账号差评"}

@@ -113,7 +113,7 @@ class Product:
 
     @property
     def full_name(self) -> str:
-        if self.brand and not self.title.startswith(self.brand):
+        if self.brand and self.brand.casefold() not in self.title.casefold():
             return self.brand + self.title
         return self.title
 
@@ -525,6 +525,10 @@ def merge_product_facts(target: Product, source: Product) -> Product:
         "product_link", "product_id",
     ):
         value = getattr(source, key, None)
+        if (target.field_meta.get(key) or {}).get("status") == "verified_external":
+            continue
+        if key == "product_id" and target.product_id:
+            continue
         if value not in (None, "", []):
             setattr(target, key, value)
     return target

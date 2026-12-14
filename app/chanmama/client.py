@@ -230,7 +230,7 @@ class CandidateFilterError(ChanmamaError):
 
 
 def _pct(value: object) -> str:
-    s = str(value or "").strip()
+    s = str(value or "").strip().replace("％", "%").removesuffix("%").strip()
     if not s:
         return ""
     try:
@@ -341,14 +341,12 @@ def _amount(value: object) -> str:
     返回 3.00/4.45 等远低于 15 的值），是单件预估佣金金额，不是佣金率。
     严禁把它当率显示或参与 15% 门槛判断。
     """
-    s = str(value or "").strip().rstrip("元").strip()
-    if not s:
-        return ""
+    s = str(value if value is not None else "").strip().rstrip("元").strip()
     try:
         n = float(s)
     except ValueError:
         return ""
-    return f"{n:g}" if n >= 0 else ""
+    return f"{n:g}" if math.isfinite(n) and n >= 0 else ""
 
 
 # 类目接口已验证的关键词（2026-12-04 官方网关实测）：先用"护肤品"命中稳定。
@@ -1890,6 +1888,26 @@ class ChanmamaClient:
         return out
 
 
+def normalize_basic_info(fields: dict) -> dict:
+    """One idempotent format for mapped details, older caches and pull snapshots."""
+    out = dict(fields)
+    if "filing_no" in out:
+        out["filing_no"] = str(out["filing_no"] or "").strip()
+    if "cmm_commission" in out:
+        out["cmm_commission"] = _pct(out["cmm_commission"])
+    if "open_commission" in out or "public_commission_amount" in out:
+        amount = _amount(out.get("open_commission")) or _amount(out.get("public_commission_amount"))
+        out.update(open_commission=amount, public_commission_amount=amount,
+                   open_commission_unit="元" if amount else "")
+    if "coupon_activity" in out:
+        coupon = out["coupon_activity"]
+        out["coupon_activity"] = (json.dumps(coupon, ensure_ascii=False) if coupon and isinstance(coupon, (dict, list))
+                                  else str(coupon or "").strip())
+    if isinstance(out.get("service_guarantees"), str):
+        out["service_guarantees"] = [x.strip() for x in re.split(r"[、,，]", out["service_guarantees"]) if x.strip()]
+    return out
+
+
 def basic_info_cache_key(promotion_id: str) -> str:
     return "basic_" + str(promotion_id or "").strip()
 
@@ -1925,7 +1943,7 @@ def _fetch_basic_info(promotion_id, conn, client, post_fn, use_cache, allow_live
     if use_cache:
         cached = _read_cache(conn, key)
         if cached and cached.get("fresh") and isinstance(cached.get("payload"), dict):
-            out = dict(cached["payload"])
+            out = normalize_basic_info(cached["payload"])
             out["_from_cache"] = True
             return out
     if not allow_live:
@@ -1948,8 +1966,8 @@ def _fetch_basic_info(promotion_id, conn, client, post_fn, use_cache, allow_live
     data = response_data(res)
     if not data:
         return {}
-    info, other, chanxuan = (data.get(name) if isinstance(data.get(name), dict) else {}
-                             for name in ("商品", "其他信息", "蝉选信息"))
+    info, other = (data.get(name) if isinstance(data.get(name), dict) else {}
+                   for name in ("商品", "其他信息"))
 
     def _first_url(mapping: dict, keys) -> str:
         """字段名各版本不统一，按候选名逐个找，只认 http(s)。"""
@@ -1967,44 +1985,16 @@ def _fetch_basic_info(promotion_id, conn, client, post_fn, use_cache, allow_live
     link = _first_url(info, ("抖音商品地址", "商品链接", "商品地址", "详情页地址", "链接"))
     if not link:
         link = _first_url(data, ("抖音商品地址", "商品链接", "商品地址"))
-    out = {
-        "filing_no": str(info.get("备案号（仅美妆）") or info.get("备案号") or "").strip(),
-        "good_rate": other.get("好评率"),
-        "shop_score": other.get("店铺的体验评分") or info.get("店铺的体验评分"),
-        "coupon_activity": str(data.get("商品的优惠券列表") or info.get("优惠券") or "").strip(),
-        "open_commission": _amount(info.get("公开佣金")),  # 单件佣金金额（元），不是率
-        "open_commission_unit": "元" if _amount(info.get("公开佣金")) else "",
-        "cmm_commission": _pct(chanxuan.get("蝉选佣金")),
-        "jx_status": chanxuan.get("jx_status", data.get("jx_status")),
-        "activity_cos_ratio_trans": chanxuan.get("activity_cos_ratio_trans", data.get("activity_cos_ratio_trans")),
-        "activity_commission_rate": _normalize_high_commission_rate(
-            chanxuan.get("activity_cos_ratio_trans", data.get("activity_cos_ratio_trans"))
-        ) if chanxuan.get("activity_cos_ratio_trans", data.get("activity_cos_ratio_trans")) is not None else None,
-        "activity_commission_source": "chanmama_api:activity_cos_ratio_trans" if chanxuan.get("activity_cos_ratio_trans", data.get("activity_cos_ratio_trans")) is not None else "none",
-        "service_guarantees": list(other.get("服务保障") or []),
-        "main_image": image,
-        "product_link": link,
-    }
-    if _amount(info.get("公开佣金")) is not None:
-        out["public_commission_amount"] = _amount(info.get("公开佣金"))
-    if link and not data.get("product_id"):
-        extracted_id = _product_id_from_url(link)
-        if extracted_id:
-            out["product_id"] = extracted_id
-            out["field_meta"] = {"product_id": {"value": extracted_id, "status": "returned", "source": "url_query:id"}}
     mapped = basic_fields(data)
-    out.update(mapped)
-    out.setdefault("open_commission", _amount(info.get("公开佣金")))
-    out.setdefault("open_commission_unit", "元" if _amount(info.get("公开佣金")) else "")
-    out.setdefault("cmm_commission", _pct(chanxuan.get("蝉选佣金")))
-    out.setdefault("service_guarantees", list(other.get("服务保障") or []))
-    out.setdefault("product_link", link)
-    if "product_id" not in data and link:
-        extracted_id = _product_id_from_url(link)
-        if extracted_id:
-            out["product_id"] = extracted_id
-            out["field_meta"] = {**out.get("field_meta", {}),
-                                 "product_id": {"value": extracted_id, "status": "returned", "source": "url_query:id"}}
+    out = normalize_basic_info(mapped)
+    out.update(main_image=image, product_link=link)
+    native_id = next((str(row["product_id"]).strip() for row in (data, info, other)
+                      if type(row.get("product_id")) in (str, int) and str(row["product_id"]).strip()), "")
+    product_id = native_id or _product_id_from_url(link)
+    if product_id:
+        out["product_id"] = product_id
+        out["field_meta"] = {"product_id": {"value": product_id, "status": "returned",
+                                             "source": "chanmama_api:product_basic_info" if native_id else "url_query:id"}}
     if out.get("activity_cos_ratio_trans") is not None:
         out["activity_commission_rate"] = _normalize_high_commission_rate(out["activity_cos_ratio_trans"])
         out["activity_commission_source"] = "chanmama_api:activity_cos_ratio_trans"

@@ -56,7 +56,14 @@ def basic_fields(data):
     }
     out = {}
     for field, keys in aliases.items():
-        sources = (selection, info, other, data) if field.startswith(("jx_", "activity_", "high_commission_")) else (info, other, selection, data)
+        if field.startswith(("jx_", "activity_", "high_commission_", "cmm_")):
+            sources = (selection, info, other, data)
+        elif field in ("shop_score", "good_rate", "service_guarantees"):
+            sources = (other, info, data, selection)
+        elif field == "coupon_activity":
+            sources = (data, info, other, selection)
+        else:
+            sources = (info, other, selection, data)
         for row in sources:
             v = next((row[k] for k in keys if k in row and _present(row[k])), None)
             if v is not None:
@@ -65,17 +72,18 @@ def basic_fields(data):
     category = next((row.get("分类信息") for row in (info, other, data)
                      if isinstance(row.get("分类信息"), dict)), {})
     path = [str(category[k]) for k in ("一级分类", "二级分类", "三级分类") if category.get(k)]
-    if path:
-        out["category_path"] = "-".join(path)
-        out.setdefault("category", path[-1])
-    if category.get("category_id"):
-        out.setdefault("category_id", str(category["category_id"]))
     for field in ("category", "category_id"):
         if field in out:
             if isinstance(out[field], (str, int)):
-                out[field] = str(out[field])
+                out[field] = str(out[field]).strip()
             else:
                 out.pop(field)
+    if path:
+        out["category_path"] = "-".join(path)
+        if not out.get("category") or out["category"] == out["category_path"]:
+            out["category"] = path[-1]
+    if category.get("category_id"):
+        out.setdefault("category_id", str(category["category_id"]))
     return out
 
 
@@ -102,12 +110,30 @@ def _clean(value, depth=0):
     return value if type(value) in (int, float, bool) else None
 
 
+_CHANNEL_FIELDS = frozenset({
+    "达人号销售额", "达人号销售额占比", "达人号销量", "达人号销量占比",
+    "商家自营号销售额", "商家自营号销售额占比", "品牌自营号销售额", "品牌自营号销售额占比",
+    "关联视频带货达人数", "关联直播带货达人数", "关联带货达人数",
+})
+
+
 def _metrics(data):
-    # Only vendor-returned explicit channel fields; never compute ratios from ranges.
-    sections = [data] + [v for v in data.values() if isinstance(v, dict)]
-    return {key: _clean(value) for section in sections for key, value in section.items()
-            if isinstance(key, str) and any(s in key for s in ("短视频", "视频", "直播", "商品卡"))
-            and any(s in key for s in ("销", "占比", "渠道")) and _present(value)}
+    # Keep explicit ratios and ranges verbatim. A canonical key beats a punctuated alias.
+    result = {}
+    for section in [data, *(v for v in data.values() if isinstance(v, dict))]:
+        for raw, value in section.items():
+            if not isinstance(raw, str) or not _present(value):
+                continue
+            key = raw.rstrip(" 。.，,；;：:\t\r\n")
+            if key not in _CHANNEL_FIELDS and not (
+                any(s in key for s in ("视频", "直播", "商品卡"))
+                and any(s in key for s in ("销", "占比", "渠道"))
+            ):
+                continue
+            clean = _clean(value)
+            if _present(clean) and (key == raw or key not in result):
+                result[key] = clean
+    return result
 
 
 def _authors(data):
@@ -169,7 +195,9 @@ def enrich_primary(conn, product, *, allow_live, order_enabled, channel_enabled,
             product.field_meta["product_id"] = {"value": product_id, "status": "returned", "source": "url_query:id"}
     end = datetime.now(timezone(timedelta(hours=8))).date() - timedelta(days=1)
     dates = {"start_date": str(end - timedelta(days=29)), "end_date": str(end)}
-    if order_enabled and product.product_id:
+    if order_enabled and product.product_id and (
+        product.field_meta.get("single_product_audience") or {}
+    ).get("status") != "verified_external":
         profile = _fetch(conn, ORDER, {"product_id": product.product_id}, _profile, 30 * 1440,
                          allow_live=allow_live)
         if profile:
@@ -183,22 +211,54 @@ def enrich_primary(conn, product, *, allow_live, order_enabled, channel_enabled,
         if metrics:
             product.channel_metrics = {"window": dates, "metrics": metrics}
     if authors_enabled and product.product_id:
-        authors = _fetch(conn, AUTHORS, {"product_id": product.product_id, **dates, "page": 1}, _authors, 1440,
+        # product.md: product_id + inclusive dates, page 1 (10 rows). No ID substitution or retry.
+        authors = _fetch(conn, AUTHORS, {"product_id": str(product.product_id).strip(), **dates, "page": 1}, _authors, 1440,
                          allow_live=allow_live, days=30)
         if authors:
             product.commerce_authors = authors
 
 
 def apply_basic(product, basic, *, fill_only=False):
-    if not basic or not any(_present(value) for key, value in basic.items()
-                            if not key.startswith("_") and key not in {"success", "message", "data", "activity_commission_source"}):
-        return False
+    from app.chanmama.client import normalize_basic_info
+
+    basic = normalize_basic_info(basic or {})
+    supplied = _mapping(basic.get("field_meta"))
+    # Do not mutate the snapshot or metadata shared by dataclasses.replace().
+    meta = dict(_mapping(product.field_meta))
+    meta.pop("field_meta", None)
+    has_facts = False
     for key, value in basic.items():
-        if not hasattr(product, key) or not _present(value):
+        if key == "field_meta" or key not in product.__dataclass_fields__ or not _present(value):
             continue
-        previous = product.field_meta.get(key, {}).get("status")
-        if previous == "verified_external" or (fill_only and _present(getattr(product, key))):
+        if key == "activity_commission_source" and value == "none":
             continue
+        has_facts = True
+        old = _mapping(meta.get(key))
+        if old.get("status") == "verified_external":
+            continue
+        source = "chanmama_api:product_basic_info"
+        current = getattr(product, key)
+        if key == "product_id":
+            from_url = _mapping(supplied.get(key)).get("source") == "url_query:id"
+            if from_url:
+                source = "url_query:id"
+            if current and (from_url or old.get("source") != "url_query:id"):
+                continue
+        elif fill_only and _present(current):
+            if key not in ("shop_score", "good_rate") or str(current).strip() not in {"0", "0.0", "0%"}:
+                continue
         setattr(product, key, value)
-        product.field_meta[key] = {"value": value, "status": "returned", "source": "chanmama_api:product_basic_info"}
-    return True
+        meta[key] = {"value": value, "status": "returned", "source": source}
+    if has_facts:
+        # Sync only missing display aliases, not search evidence or the public baseline.
+        if basic.get("cmm_commission") and product.cmm_commission == basic["cmm_commission"] and (
+            _mapping(meta.get("cmm_commission")).get("status") == "returned"
+        ):
+            for alias in ("chanxuan_commission_rate", "commission_rate", "confirmed_commission_rate"):
+                if not getattr(product, alias) and _mapping(meta.get(alias)).get("status") != "verified_external":
+                    setattr(product, alias, product.cmm_commission)
+                    meta[alias] = dict(meta["cmm_commission"])
+                    if alias == "commission_rate":
+                        product.commission_rate_status = "已核实：蝉选佣金率（基础信息回填）"
+        product.field_meta = meta
+    return has_facts

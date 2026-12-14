@@ -831,28 +831,11 @@ async def execute_run(
                     if source.promotion_id == p.promotion_id and not confirmed:
                         product_details.apply_basic(source, basic)
                         merge_product_facts(p, source)
-                # 佣金口径同步：基础信息若返回蝉选佣金率，补齐采用口径（此前采用口径为空）
-                if basic.get("cmm_commission") and not p.commission_rate:
-                    p.chanxuan_commission_rate = basic["cmm_commission"]
-                    p.commission_rate = basic["cmm_commission"]
-                    p.confirmed_commission_rate = basic["cmm_commission"]
-                    p.commission_rate_status = "已核实：蝉选佣金率（基础信息回填）"
                 if p is sel.primary:
                     basic_verified = True
             # 基础信息也写进本轮快照：断点重试时无需再拉（本接口 1 积分/品）
             if basic_map and pull is None:
                 save_pull_snapshot(conn, run_id, mode, candidates, None, basic_map)
-        # 回填后重算已补拉商品的四关：ranked/gates_map 是回填前算的，直接用会
-        # 在看板上自相矛盾（准入闸显示 97.85/4.9，四关显示“评分 0/好评率 None”）。
-        if basic_map:
-            if confirmed:
-                ranked = [(sel.primary, biz_rules.four_gates(sel.primary))
-                          if p is candidates[primary_index] else (p, g) for p, g in ranked]
-            else:
-                ranked = [(p, biz_rules.four_gates(p) if p.promotion_id in basic_map else g)
-                          for p, g in ranked]
-            gates_map = {p.full_name: g for p, g in ranked}
-            primary_gate = gates_map.get(sel.primary.full_name) or primary_gate
         comm = effective_conditions.get("min_commission", {})
         commission_min = comm.get("value")
         if comm.get("source") == "meeting_baseline" and commission_min is not None and any("基线佣金放宽" in x for x in sel.primary.selection_reasons):
@@ -873,6 +856,14 @@ async def execute_run(
                 channel_enabled=get_setting(conn, "chanmama_channel_metrics", "on" if settings.chanmama_channel_metrics else "off") == "on",
                 authors_enabled=get_setting(conn, "chanmama_commerce_authors", "on" if settings.chanmama_commerce_authors else "off") == "on",
             )
+        # 最终主推在补充详情后再判定；同一份结果供四关、分层和看板使用。
+        primary_gate = biz_rules.four_gates(sel.primary)
+        for i, (p, _) in enumerate(ranked):
+            if p is sel.primary or (p.full_name == sel.primary.full_name and p.promotion_id == sel.primary.promotion_id):
+                ranked[i] = (sel.primary, primary_gate)
+            elif not confirmed and p.promotion_id in basic_map:
+                ranked[i] = (p, biz_rules.four_gates(p))
+        gates_map = {p.full_name: g for p, g in ranked}
         # v2.1 复现核验：默认关闭，开关开启也仅主推1品合计最多2次。
         from app.workflow.reproducibility import check_primary as check_reproducibility
         reproducibility = check_reproducibility(conn, sel.primary) if mode == "chanmama" and allow_live else {
