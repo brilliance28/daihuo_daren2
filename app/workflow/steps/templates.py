@@ -56,9 +56,15 @@ async def build_templates(
         _one_template("tpl_c", inp, script_final, shooting, facts, cfg, chat_fn),
         return_exceptions=True,
     )
-    for result in results:
+    fixed_results = list(results)
+    for idx, result in enumerate(fixed_results):
         if isinstance(result, BaseException):
-            raise result
+            node_name = ("tpl_a", "tpl_b", "tpl_c")[idx]
+            try:
+                fixed_results[idx] = await _one_template(node_name, inp, script_final, shooting, facts, cfg, chat_fn)
+            except BaseException as retry_exc:
+                raise retry_exc from result
+    results = fixed_results
     return {
         "edit_list_A": results[0],
         "edit_list_B": results[1],

@@ -277,5 +277,27 @@ class PartialEdit(unittest.TestCase):
         self.chat.assert_not_called()
 
 
+    def test_fence_strip_and_targeted_repair_pass(self):
+        self.answer = "```markdown\n" + self.answer + "\n```"
+        res = self.post()
+        self.assertEqual(res.status_code, 200, res.text[:450])
+        self.assertIn(NEW, res.json()["updated_text"])
+
+        bad_heading = self.data["outputs"]["edit_list_A"].replace("A花字1", NEW).replace("0-3s", "0-8s", 1)
+        good_reply = self.data["outputs"]["edit_list_A"].replace("A花字1", "改稿后的口语短句")
+        seen = []
+
+        async def two_step(cfg, messages, **kwargs):
+            seen.append(messages[-1]["content"])
+            txt = bad_heading if len(seen) == 1 else good_reply
+            return llm.LLMResult(text=txt, total_tokens=11, model=cfg.model)
+
+        self.chat.side_effect = two_step
+        res2 = self.post()
+        self.assertEqual(res2.status_code, 200, res2.text[:450])
+        self.assertEqual(len(seen), 2)
+        self.assertIn("PARTIAL_EDIT_VALIDATION_FAILED", seen[1])
+        self.assertIn("改稿后的口语短句", res2.json()["updated_text"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

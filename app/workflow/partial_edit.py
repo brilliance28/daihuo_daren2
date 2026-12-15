@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Annotated, Literal
 
+from fastapi import HTTPException
 from pydantic import BaseModel, StringConstraints
 
 from app import deps
@@ -88,10 +89,22 @@ def _snapshot(row, key):
     return result, [_product(sel.get("primary")), *map(_product, sel.get("backups", []))]
 
 
-async def _rewrite(conn, payload, original, primary, chat_fn):
-    context = {"商品": primary.full_name, "锁定到手价": primary.price_display,
+def _strip_fences(text: str) -> str:
+    s = (text or "").strip()
+    m = re.match(r"^```[a-zA-Z0-9_-]*\s*\n(.*?)\n```$", s, re.S)
+    return m.group(1).strip() if m else s
+
+
+async def _rewrite(conn, payload, original, primary, chat_fn, *, repair_note: str | None = None):
+    price_ctx = (
+        primary.price_display if primary.price
+        else "接口未返回具体到手价（正文严禁新增任何具体金额数字，保留原文价格口径）"
+    )
+    context = {"商品": primary.full_name, "锁定到手价": price_ctx,
                "佣金": primary.commission_rate, "核心卖点": primary.selling_points[:6],
                "原文": original, **payload.model_dump()}
+    if repair_note:
+        context["上次校验未通过原因_请基于原文重改并逐项修复"] = repair_note
     messages = [{"role": "system", "content": _PROMPT},
                 {"role": "user", "content": json.dumps(context, ensure_ascii=False)}]
     try:
@@ -100,7 +113,7 @@ async def _rewrite(conn, payload, original, primary, chat_fn):
         response, effective, _ = await llm.chat_with_failover(chain, messages, chat_fn=chat_fn)
     except llm.LLMError as exc:
         raise deps.api_error(503, "MODEL_FAILOVER_FAILED", "改稿模型暂不可用，请稍后重试") from exc
-    return response.text.strip(), effective.model, response.total_tokens
+    return _strip_fences(response.text), effective.model, response.total_tokens
 
 
 def _d_exempt(primary, extras):
@@ -246,15 +259,44 @@ async def run_partial_edit(conn, run_id, user, payload, *, chat_fn=None) -> dict
     original = result["outputs"][key]
     if conn.in_transaction:
         raise deps.api_error(409, "PARTIAL_EDIT_CONFLICT", "改稿需要独立的空闲连接")
-    text, model, tokens = await _rewrite(conn, payload, original, products[0], chat_fn)
-    profile = get_setting(conn, "industry_profile", "beauty")
-    with use_profile(profile):
-        patterns = load_patterns(conn)
-        if profile != "beauty":
-            known = {p["pattern"] for p in patterns}
-            patterns.extend(p for p in seed_patterns() if p["pattern"] not in known)
-        repairs, fixes = _finish(result, products, key, text, patterns)
-        _render(result, products)
+    tokens, model, repair_note, last_text = 0, "", None, None
+    profile, patterns = None, None
+    for attempt in range(3):
+        text, model, step_tokens = await _rewrite(
+            conn, payload, original, products[0], chat_fn, repair_note=repair_note
+        )
+        tokens += step_tokens
+        if profile is None:
+            profile = get_setting(conn, "industry_profile", "beauty")
+        with use_profile(profile):
+            if patterns is None:
+                patterns = load_patterns(conn)
+                if profile != "beauty":
+                    known = {p["pattern"] for p in patterns}
+                    patterns.extend(p for p in seed_patterns() if p["pattern"] not in known)
+            cand_result, cand_products = _snapshot(row, key)
+            try:
+                repairs, fixes = _finish(cand_result, cand_products, key, text, patterns)
+            except HTTPException as exc:
+                detail = exc.detail if isinstance(exc.detail, dict) else {}
+                code = detail.get("code")
+                retryable = exc.status_code == 422 and code in (
+                    "PARTIAL_EDIT_VALIDATION_FAILED",
+                    "PARTIAL_EDIT_REDLINE_BLOCKED",
+                )
+                if not retryable or attempt >= 2 or text == last_text:
+                    raise
+                problems = detail.get("issues") or detail.get("hits") or [detail.get("message") or "校验未通过"]
+                repair_note = (
+                    f"{code}: {problems}。"
+                    "请严格以【原文】为底稿只做最小改动，逐字保留所有标题行、字段标记、五段时间轴、"
+                    "表格结构与原有价格口径，彻底避开上述问题，不加代码围栏。"
+                )
+                last_text = text
+                continue
+            _render(cand_result, cand_products)
+            result, products = cand_result, cand_products
+            break
     updated = result["outputs"][key]
     record = {"edited_at": datetime.now(timezone.utc).isoformat(), "user_id": user["id"],
               **payload.model_dump(), "model_used": model, "tokens": tokens,

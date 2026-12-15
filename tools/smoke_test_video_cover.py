@@ -105,10 +105,10 @@ try:
     # 场景 4：embed 开启时 http 封面内嵌（下载失败则保持外链）
     conn.execute("INSERT INTO settings VALUES ('chanmama_embed_images', '1')")
     conn.commit()
-    vids = [{"title": "D", "cover": "https://example.invalid/x.jpg"},
+    vids = [{"title": "D", "cover": "http://127.0.0.1:9/x.jpg"},
             {"title": "E", "cover": ""}]
     W._apply_video_covers(conn, vids)
-    check("下载失败保持外链", vids[0]["cover"] == "https://example.invalid/x.jpg")
+    check("下载失败保持外链", vids[0]["cover"] == "http://127.0.0.1:9/x.jpg")
     check("兜底仍生效", vids[1]["cover"].startswith("data:image/png;base64,"))
 
     # 场景 5：data URI 封面原样保留

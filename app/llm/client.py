@@ -136,10 +136,12 @@ async def chat_with_failover(configs, messages: list[dict], *, chat_fn=None,
     fn = chat_fn or chat
     if len(configs) == 1:
         cfg = configs[0]
-        bounded = replace(cfg, timeout_s=_bounded_timeout(cfg, timeout_cap_s),
-                          max_retries=0 if timeout_cap_s is not None else cfg.max_retries)
+        single_timeout = _bounded_timeout(cfg, timeout_cap_s)
+        retries = 0 if timeout_cap_s is not None else max(0, int(cfg.max_retries or 0))
+        bounded = replace(cfg, timeout_s=single_timeout, max_retries=retries)
+        outer_timeout = single_timeout * (retries + 1) + max(5.0, retries * 2.0)
         try:
-            result = await asyncio.wait_for(fn(bounded, messages, **kwargs), timeout=bounded.timeout_s)
+            result = await asyncio.wait_for(fn(bounded, messages, **kwargs), timeout=outer_timeout)
             if not result.text.strip():
                 raise LLMError("模型返回空内容")
             return result, cfg, []

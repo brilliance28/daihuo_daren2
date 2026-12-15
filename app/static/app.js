@@ -8,6 +8,7 @@
   const $ = (id) => document.getElementById(id);
   const TOKEN_KEY = "wb_token";
   const STAFF_RUNS_PREFIX = "wb_staff_runs_";
+  const DRAFT_KEY = "wb_workbench_draft_v2";
 
   let token = localStorage.getItem(TOKEN_KEY) || "";
   let currentUser = null;
@@ -382,6 +383,56 @@
     }
   }
 
+  function saveDraft() {
+    try {
+      const payload = {
+        chatRequest: $("chatRequest") ? $("chatRequest").value : "",
+        reuseCache: Boolean($("reuseCache") && $("reuseCache").checked),
+        priceIsDefault: Boolean(priceIsDefault),
+        subCategory: subCategory || "",
+        body: collectForm(),
+        slotState,
+      };
+      sessionStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
+    } catch (_e) {
+      // sessionStorage 不可用时静默降级
+    }
+  }
+
+  function restoreDraft() {
+    try {
+      const raw = sessionStorage.getItem(DRAFT_KEY);
+      if (!raw) return false;
+      const draft = JSON.parse(raw);
+      if (!draft || typeof draft !== "object") return false;
+      if (draft.body && typeof draft.body === "object") {
+        restoreBodyToStage1(draft.body);
+      }
+      if (typeof draft.chatRequest === "string" && $("chatRequest")) {
+        $("chatRequest").value = draft.chatRequest;
+      }
+      if ($("reuseCache") && typeof draft.reuseCache === "boolean") {
+        $("reuseCache").checked = draft.reuseCache;
+      }
+      priceIsDefault = Boolean(draft.priceIsDefault);
+      subCategory = typeof draft.subCategory === "string" ? draft.subCategory : "";
+      if (draft.slotState && typeof draft.slotState === "object") {
+        for (const k of Object.keys(slotState)) {
+          const item = draft.slotState[k];
+          if (item && typeof item === "object" && "value" in item) {
+            slotState[k] = {
+              value: item.value ?? null,
+              source: item.source || "unspecified",
+            };
+          }
+        }
+      }
+      return true;
+    } catch (_e) {
+      return false;
+    }
+  }
+
   async function showWorkbench(me) {
     if (document.body) document.body.classList.remove("view-login");
     currentUser = me;
@@ -402,6 +453,7 @@
     if (adminLink) adminLink.style.display = isAdmin ? "" : "none";
     if (who) who.textContent = `${me.username}（${isAdmin ? "管理员" : "员工"}）`;
 
+    restoreDraft();
     syncSelectionModeControl();
     renderSlotCards();
     switchStage(1);
@@ -2186,10 +2238,87 @@
     if (!notice) return;
 
     if (action === "partial_edit") {
-      notice.innerHTML = renderNoticeHtml(
-        "info",
-        "<b>局部改稿（即将开放）</b>：等待后端局部改稿接口就绪。上线后可定位具体口播段落或分镜直接微调，无需整案重跑。"
-      );
+      if (!currentRunId || !currentRun || currentRun.status !== "success") {
+        notice.innerHTML = renderNoticeHtml("warn", "当前轮次尚未生成完成，请先等待生成成功后再发起局部改稿。");
+        return;
+      }
+      notice.innerHTML = `
+        <div class="glass-l2" style="padding:16px 18px;margin-top:10px;text-align:left">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:10px">
+            <strong>局部改稿（改稿后自动触发价格/红线/违禁词终检并重渲看板）</strong>
+            <button type="button" class="btn ghost small" id="peCloseBtn">收起</button>
+          </div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+            <div>
+              <label style="display:block;font-size:12px;margin-bottom:4px">改写目标</label>
+              <select id="peTarget" style="width:100%">
+                <option value="script">口播脚本（0-58s 分段口播）</option>
+                <option value="template_a">剪辑方案 A（痛点实测流）</option>
+                <option value="template_b">剪辑方案 B（成分拆解流）</option>
+                <option value="template_c">剪辑方案 C（场景沉浸流）</option>
+              </select>
+            </div>
+            <div>
+              <label style="display:block;font-size:12px;margin-bottom:4px">定位小节（可选）</label>
+              <input id="peSection" placeholder="如：0-3s钩子 / 痛点 / 结尾CTA（留空改整段）" style="width:100%">
+            </div>
+          </div>
+          <label style="display:block;font-size:12px;margin-bottom:4px">微调要求（2~500 字）</label>
+          <textarea id="peInstruction" rows="3" style="width:100%" placeholder="例：把 0-3 秒钩子改得更适合换季敏肌，语言更口语自然，保留商品原名与核实价格。"></textarea>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:10px">
+            <button type="button" class="btn small" id="peSubmitBtn">提交局部改稿并复检</button>
+            <span class="subtle" id="peHint">仅调用 1 次当前锁定模型，不重新拉取蝉妈妈数据（0 蝉妈妈积分）</span>
+          </div>
+          <div id="peResult" style="margin-top:10px"></div>
+        </div>
+      `;
+      const closeBtn = $("peCloseBtn");
+      if (closeBtn) closeBtn.onclick = () => { notice.innerHTML = ""; };
+      const submitBtn = $("peSubmitBtn");
+      if (submitBtn) {
+        submitBtn.onclick = async () => {
+          const target = $("peTarget") ? $("peTarget").value : "script";
+          const section = $("peSection") ? $("peSection").value.trim() : "";
+          const instruction = $("peInstruction") ? $("peInstruction").value.trim() : "";
+          const peResult = $("peResult");
+          if (instruction.length < 2) {
+            if (peResult) peResult.innerHTML = renderNoticeHtml("err", "请填写至少 2 个字的微调要求。");
+            return;
+          }
+          submitBtn.disabled = true;
+          submitBtn.textContent = "改稿与复检中…";
+          try {
+            const resp = await api("/api/runs/" + currentRunId + "/partial-edit", {
+              method: "POST",
+              body: JSON.stringify({
+                target,
+                section: section || null,
+                instruction,
+              }),
+            });
+            const fixes = Array.isArray(resp.wording_fixes) && resp.wording_fixes.length
+              ? `；自动替换提示词 ${resp.wording_fixes.length} 处` : "";
+            const repairs = Array.isArray(resp.repairs) && resp.repairs.length
+              ? `；价格纠偏 ${resp.repairs.length} 处` : "";
+            const issues = Array.isArray(resp.issues) && resp.issues.length
+              ? `<br><span class="subtle">合规提醒：${resp.issues.map(esc).join("；")}</span>` : "";
+            if (peResult) {
+              peResult.innerHTML = renderNoticeHtml(
+                "ok",
+                `<b>局部改稿已落库并完成终检</b>（累计改稿 ${resp.edit_history_count || 1} 次${fixes}${repairs}）。${issues}`
+              );
+            }
+            const freshRun = await api("/api/runs/" + currentRunId);
+            lastLoadedBoardRunId = null;
+            renderRun(normalizeRun(freshRun, currentRunId), { autoRoute: false });
+          } catch (e) {
+            if (peResult) peResult.innerHTML = renderNoticeHtml("err", "改稿未通过：" + esc(e.message));
+          } finally {
+            submitBtn.disabled = false;
+            submitBtn.textContent = "提交局部改稿并复检";
+          }
+        };
+      }
     } else if (action === "compliance_review") {
       const res = (currentRun && currentRun.result) ? currentRun.result : {};
       const issues = Array.isArray(res.issues) ? res.issues : [];
@@ -2468,9 +2597,21 @@
           if (chat) {
             chat.value = btn.dataset.sample || "";
             chat.focus();
+            saveDraft();
           }
         };
       });
+    }
+
+    // 阶段 1 草稿实时保存（切去后台管理再返回时不丢条件）
+    const stage1El = $("stage1");
+    if (stage1El) {
+      stage1El.addEventListener("input", saveDraft);
+      stage1El.addEventListener("change", saveDraft);
+    }
+    const adminLinkEl = $("adminLink");
+    if (adminLinkEl) {
+      adminLinkEl.addEventListener("click", saveDraft);
     }
 
     // 表单字段变更双向同步到 6 张槽位确认卡
@@ -2588,6 +2729,7 @@
             renderSlotCards();
           }
           syncSelectionModeControl();
+          saveDraft();
 
           const src = r.source === "llm" ? "模型提取" : "本地规则提取";
           const rankText = {

@@ -390,7 +390,7 @@ def parse_shooting(text: str, script_segments: list[dict] | None = None) -> dict
             result["lock_vars"].extend(_lock_vars(body))
             if not result["red_line"]:
                 result["red_line"] = _red_line(body)
-        elif "分镜执行表" in title or ("镜头" in title and "执行" in title):
+        elif any(k in title for k in ("分镜", "逐镜")) or ("镜头" in title and ("执行" in title or "表" in title)):
             result["shots"].extend(_shots_from_body(body))
         elif "准备清单" in title:
             result["prep"] = _prep_groups(body)
@@ -406,36 +406,69 @@ def parse_shooting(text: str, script_segments: list[dict] | None = None) -> dict
         for i, seg in enumerate(script_segments, 1):
             if seg["label"] in covered:
                 continue
+            shot_text = (seg.get("shot") or "").strip()
+            title_text = (seg.get("title") or SEG_TITLES.get(seg["label"], "核心片段")).strip()
             result["shots"].append({
-                "no": f"镜头{i}", "time": seg["label"], "scene": seg.get("shot", ""),
-                "action": "", "tpl": "A、B、C",
-                "line": seg.get("line", ""), "pit": "", "fallback": True,
+                "no": f"镜头{i}",
+                "time": seg["label"],
+                "scene": shot_text or "中近景 · 固定机位",
+                "action": shot_text or f"围绕「{title_text}」完成产品与人物实拍动作展示",
+                "tpl": "A、B、C",
+                "line": seg.get("line", ""),
+                "pit": "保持原相机自然光稳定对焦，避免遮挡主体或叠加违规夸大花字",
+                "fallback": True,
             })
     result["shots"].sort(key=lambda s: _SEG_ORDER.get(s.get("time", ""), 99))
     return result
 
 
 # ---------------------------------------------------------------- 05 子块解析
-_MATERIAL_ROW = re.compile(r"^素材\s*([0-9０-９A-Ga-g]{1,2})\s*[：:、.\-]?\s*(.+)$")
+_MATERIAL_ROW = re.compile(r"^(?:素材|S|s)\s*([0-9０-９A-Ga-g]{1,2})\s*[：:、.\-]?\s*(.+)$")
 _TPL_IN_TEXT = re.compile(r"服务模板\s*[：:]?\s*([A-Ca-cＡ-Ｃ][A-Ca-cＡ-Ｃ、,，/／\s]*)")
 _LOCK_KEYS = {"机位", "焦距", "光线", "白平衡", "镜头高度", "人物位置",
               "妆前状态", "拍摄时间"}
 
 
 def _material_rows(body: str) -> list[dict]:
-    """三套模板素材核对表：Markdown 表格或 `- 素材N 内容：服务模板A/B/C` 列表。"""
+    """三套模板素材核对表：兼容 3/4/5 列 Markdown 表格或 `- 素材N / S1 内容：服务模板A/B/C` 列表。"""
     rows: list[dict] = []
     tb = MD.first_table(body)
     if tb:
-        for row in tb["rows"]:
-            row = (row + ["", "", ""])[:3]
-            rows.append({"no": row[0], "content": row[1], "tpl": row[2]})
+        headers = [_strip_md(h) for h in (tb.get("headers") or [])]
+        idx_no = next((i for i, h in enumerate(headers) if any(k in h for k in ("编号", "序号", "素材"))), 0)
+        idx_content = next((i for i, h in enumerate(headers) if any(k in h for k in ("画面", "内容", "镜头", "描述")) and i != idx_no), 1)
+        idx_time = next((i for i, h in enumerate(headers) if any(k in h for k in ("时间", "片段", "时段"))), None)
+        idx_req = next((i for i, h in enumerate(headers) if any(k in h for k in ("要求", "要点", "标准", "避坑"))), None)
+        idx_tpl = next((i for i, h in enumerate(headers) if any(k in h for k in ("模板", "复用", "共用", "专用"))), None)
+        for raw_row in tb["rows"]:
+            def _cell(idx: int | None, default_idx: int | None = None) -> str:
+                pos = idx if idx is not None else default_idx
+                if pos is None or pos >= len(raw_row):
+                    return ""
+                return _strip_md(raw_row[pos]).strip()
+
+            no_val = _cell(idx_no, 0)
+            content_val = _cell(idx_content, 1)
+            time_val = _cell(idx_time)
+            req_val = _cell(idx_req)
+            tpl_val = _cell(idx_tpl, 2 if len(raw_row) >= 3 and idx_time != 2 else None)
+            if not tpl_val and time_val and re.search(r"[ABCabc]", time_val):
+                tpl_val = time_val
+            if not no_val and not content_val:
+                continue
+            entry = {"no": no_val, "content": content_val, "tpl": tpl_val}
+            if time_val:
+                entry["timecode_raw"] = time_val
+            if req_val:
+                entry["requirement_raw"] = req_val
+            rows.append(entry)
         return rows
     for item in MD.bullets(body):
         m = _MATERIAL_ROW.match(_strip_md(item))
         if not m:
             continue
-        no = f"素材{m.group(1)}"
+        raw_prefix = _strip_md(item).lstrip()
+        no = f"S{m.group(1)}" if raw_prefix[:1].upper() == "S" else f"素材{m.group(1)}"
         rest = m.group(2).strip()
         tpl = ""
         tm = _TPL_IN_TEXT.search(rest)
@@ -582,11 +615,84 @@ def _red_line(body: str) -> str:
     return ""
 
 
-def _shots_from_body(body: str) -> list[dict]:
-    """逐镜执行表：块起点必须是行首的「镜号：镜头N」/「镜头N」。
+def _shots_from_table(tb: dict) -> list[dict]:
+    """从 Markdown 管道表格解析逐镜拍摄执行表（兼容 6 列或 7 列写法）。"""
+    headers = [_strip_md(h) for h in (tb.get("headers") or [])]
+    if not headers:
+        return []
+    joined_h = " ".join(headers)
+    if not ("镜号" in joined_h or ("时间" in joined_h and any(k in joined_h for k in ("景别", "动作", "画面", "口播")))):
+        return []
 
-    正文里的“必须与镜头1同机位”不在行首，不会被误拆成新镜头。
-    """
+    def _find_col(*keywords: str, exclude: set[int] | None = None) -> int | None:
+        ex = exclude or set()
+        for idx, h in enumerate(headers):
+            if idx in ex:
+                continue
+            if any(k in h for k in keywords):
+                return idx
+        return None
+
+    used: set[int] = set()
+    c_no = _find_col("镜号", "序号", "编号")
+    if c_no is not None:
+        used.add(c_no)
+    c_time = _find_col("时间", "时段", "时长", "秒", exclude=used)
+    if c_time is not None:
+        used.add(c_time)
+    c_scene = _find_col("景别", "机位", exclude=used)
+    if c_scene is not None:
+        used.add(c_scene)
+    c_action = _find_col("动作", "画面", "内容", "视觉", exclude=used)
+    if c_action is not None:
+        used.add(c_action)
+    c_tpl = _find_col("模板", "复用", exclude=used)
+    if c_tpl is not None:
+        used.add(c_tpl)
+    c_line = _find_col("口播", "台词", "文案", exclude=used)
+    if c_line is not None:
+        used.add(c_line)
+    c_pit = _find_col("避坑", "注意", "禁忌", "提示", "要求", exclude=used)
+
+    out: list[dict] = []
+    for idx_row, raw_row in enumerate(tb.get("rows") or [], 1):
+        def _val(col: int | None) -> str:
+            if col is None or col >= len(raw_row):
+                return ""
+            v = _strip_md(raw_row[col]).strip()
+            return "" if v in ("—", "-", "无") else v
+
+        no_raw = _val(c_no) or str(idx_row)
+        if re.fullmatch(r"\d+", no_raw):
+            no_raw = f"镜头{no_raw}"
+        time_raw = _val(c_time)
+        tm = re.search(r"(\d+)\s*[-~～至]\s*(\d+)\s*[sS秒]?", time_raw)
+        time_norm = f"{tm.group(1)}-{tm.group(2)}s" if tm else time_raw
+        scene_val = _val(c_scene)
+        action_val = _val(c_action)
+        tpl_val = _val(c_tpl)
+        line_val = _val(c_line)
+        pit_val = _val(c_pit)
+        if not any((time_norm, scene_val, action_val, line_val)):
+            continue
+        out.append({
+            "no": no_raw,
+            "time": time_norm,
+            "scene": scene_val,
+            "action": action_val or scene_val,
+            "tpl": tpl_val or "A、B、C",
+            "line": line_val,
+            "pit": pit_val,
+        })
+    return out
+
+
+def _shots_from_body(body: str) -> list[dict]:
+    """逐镜执行表：兼容 Markdown 管道表格，以及行首「镜号：镜头N」/「镜头N」分块列表。"""
+    for tb in MD.all_tables(body):
+        parsed_tb = _shots_from_table(tb)
+        if parsed_tb:
+            return parsed_tb
     shots = []
     marks = list(re.finditer(
         r"(?m)^\s*(?:[-*]\s*)?(?:镜号\s*[：:]\s*)?镜头\s*([0-9０-９]{1,2})\b", body
@@ -663,8 +769,15 @@ _SHOT_KEYS = {"景别与机位", "景别", "画面动作细节", "画面动作",
 
 
 def _compact_fallback(text: str, result: dict) -> None:
-    """给「一行一行写」的紧凑拍摄指导补 points / prep / shots。"""
-    text = _strip_md(text)
+    """给「一行一行写」或无二级标题的紧凑拍摄指导补 points / prep / shots。"""
+    raw_text = str(text or "")
+    if not result["shots"]:
+        for tb in MD.all_tables(raw_text):
+            parsed_tb = _shots_from_table(tb)
+            if parsed_tb:
+                result["shots"].extend(parsed_tb)
+                break
+    text = _strip_md(raw_text)
     flat = re.sub(r"\s+", " ", str(text))
 
     if not result["points"]:

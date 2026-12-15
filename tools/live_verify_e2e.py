@@ -117,7 +117,7 @@ def prepare(db, source):
         base.ensure_schema(conn)
         overrides = {"data_source_mode": "chanmama", "chanmama_basic_info_limit": "1", "basic_info_backfill": "on",
                      "chanmama_order_profile": "on", "chanmama_channel_metrics": "on", "chanmama_commerce_authors": "on",
-                     "debug_dump_raw": "0", "failover_enabled": "0", "chanmama_max_retries": "0"}
+                     "debug_dump_raw": "0", "failover_enabled": "0", "chanmama_max_retries": "2"}
         conn.executemany("INSERT OR REPLACE INTO settings(key,value) VALUES (?,?)", overrides.items())
         conn.execute("DELETE FROM chanmama_cache")  # isolated clone only: no inherited search or detail hits
         conn.execute("UPDATE api_keys SET max_retries=2 WHERE provider <> 'chanmama'")
@@ -200,7 +200,7 @@ def _single_attempt(cm, report):
     requests = report["request_trace"] = []
 
     def once(sender, url, **kwargs):
-        kwargs["max_retries"] = 0
+        kwargs["max_retries"] = 2
         api = (kwargs.get("json") or {}).get("api")
         if not api:
             return send(sender, url, **kwargs)
@@ -457,7 +457,15 @@ def edit_and_export(conn, token, rid, before, cid, images, out, entry):
     with TestClient(app, headers={"Authorization": "Bearer " + token}) as client:
         response = client.post(url + "/partial-edit", json={"target": "template_a",
             "instruction": "仅改第一段花字为一句更口语的短句，保持所有标题、表格、时间与字段不变，不新增报价或功效。"})
-        require(response.status_code == 200, f"局部改稿失败 HTTP {response.status_code}")
+        detail_msg = ""
+        if response.status_code != 200:
+            try:
+                d = response.json().get("detail")
+                if isinstance(d, dict):
+                    detail_msg = f" ({d.get('code', '')}: {d.get('issues') or d.get('hits') or d.get('message') or ''})"
+            except Exception:
+                pass
+        require(response.status_code == 200, f"局部改稿失败 HTTP {response.status_code}{detail_msg}")
         record = response.json()["edit_record"]
         require(record["model_used"] and record["model_used"] != "mock", "局部改稿未使用真实模型")
         entry["edit_tokens"] = record["tokens"]

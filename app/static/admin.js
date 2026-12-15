@@ -6,7 +6,12 @@ function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&
 async function api(path, opts = {}) {
   const res = await fetch(path, { ...opts, headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}), ...(opts.headers || {}) } });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.detail || ("请求失败 " + res.status));
+  if (!res.ok) {
+    const detailMsg = typeof data.detail === "string"
+      ? data.detail
+      : (data.detail && data.detail.message ? data.detail.message : "");
+    throw new Error(detailMsg || ("请求失败 " + res.status));
+  }
   return data;
 }
 $("logoutBtn").onclick = () => { token = ""; localStorage.removeItem(TOKEN_KEY); location.href = "/"; };
@@ -14,9 +19,10 @@ $("adminTabs").querySelectorAll("button").forEach((b) => {
   b.onclick = () => {
     $("adminTabs").querySelectorAll("button").forEach((x) => x.classList.remove("on"));
     b.classList.add("on");
-    ["llm", "words", "data", "users", "audit"].forEach((t) => { $("tab-" + t).style.display = t === b.dataset.tab ? "block" : "none"; });
+    ["llm", "words", "data", "process", "users", "audit"].forEach((t) => { $("tab-" + t).style.display = t === b.dataset.tab ? "block" : "none"; });
     if (b.dataset.tab === "audit") loadAudit();
-    if (b.dataset.tab === "data") loadChanmama();
+    if (b.dataset.tab === "data") { loadChanmama(); loadChanxuan(); }
+    if (b.dataset.tab === "process") loadProcessLogs();
   };
 });
 
@@ -142,12 +148,17 @@ async function loadChanmama() {
     const ledLine = led
       ? `最近一轮（#${led.run_id}）实耗 <b>${led.spent ?? "—"}</b> 分，结束后余额 ${led.remaining_after ?? "—"} 分（${led.calls || 0} 次计费调用）`
       : "最近一轮耗分：暂无台账";
+    const pf = st.preflight;
+    const pfLine = pf
+      ? `单轮预估消耗：<b>${pf.min_cost}～${pf.max_cost}</b> 分（按最近实测单价校准 ${pf.calibrated_apis?.length || 0} 个接口）`
+      : "";
     $("chanmamaStatus").innerHTML =
       `当前模式：<b>${modeText}</b><br>` +
       `实时接口：${st.live_configured ? "已配置" : "未配置"}<br>` +
       `Key：${esc(st.key_masked || "未配置")}（${esc(st.key_source || "—")}）<br>` +
       `最低佣金：${esc(st.min_commission || "15")}%<br>` +
       `${credit}<br>${ledLine}<br>` +
+      (pfLine ? `${pfLine}<br>` : "") +
       (st.cache ? `缓存：剩余约 ${st.cache.expires_in_min} 分钟（落盘 data/，重启仍有效）<br>` : "缓存：无<br>") +
       (st.last_call ? `最近一次调用：${esc(st.last_call.status)}，${st.last_call.duration_ms}ms，${esc(st.last_call.created_at || "")}` : "最近一次调用：无") +
       `<br>${esc(st.note || "")}`;
@@ -164,6 +175,7 @@ async function loadChanmama() {
       if (s.chanmama_low_credit_threshold !== undefined) $("lowCreditThreshold").value = s.chanmama_low_credit_threshold;
       $("trendAuthorCheck").value = s.enable_trend_and_author_check === "1" ? "1" : "0";
       if (s.chanmama_min_sales_amount !== undefined) $("minSalesAmount").value = s.chanmama_min_sales_amount;
+      if (s.chanmama_run_budget_max !== undefined && $("runBudgetMax")) $("runBudgetMax").value = s.chanmama_run_budget_max;
       if (s.chanmama_min_commission) $("chanmamaMinCommission").value = s.chanmama_min_commission;
     } catch (e) { /* 老版本设置缺失时保留默认 */ }
     if (!$("chanmamaBaseUrl").value) $("chanmamaBaseUrl").value = "https://ai-api.chanmama.com";
@@ -190,6 +202,7 @@ $("saveGuardBtn").onclick = async () => {
       chanmama_low_credit_threshold: Number($("lowCreditThreshold").value || 20),
       enable_trend_and_author_check: $("trendAuthorCheck").value,
       chanmama_min_sales_amount: Number($("minSalesAmount").value || 0),
+      chanmama_run_budget_max: Number($("runBudgetMax") ? $("runBudgetMax").value || 0 : 0),
     }) });
     $("guardMsg").innerHTML = `<div class="okmsg">省积分配置已保存，下一轮立即生效。</div>`;
     loadChanmama();
@@ -254,13 +267,167 @@ $("refreshChanmamaBtn").onclick = async () => {
   catch (e) { $("dataMsg").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 };
 
+async function loadChanxuan() {
+  if (!$("chanxuanStatus")) return;
+  try {
+    const st = await api("/api/chanxuan/status");
+    $("chanxuanStatus").innerHTML =
+      `连接状态：<b>${st.connected ? "已授权连接" : "未连接"}</b>` +
+      (st.token_masked ? `（凭证：${esc(st.token_masked)}${st.has_refresh_token ? " · 支持自动续期" : ""}）` : "") +
+      (st.expires_in_min !== null && st.expires_in_min !== undefined ? ` · 当前令牌剩余约 ${st.expires_in_min} 分钟` : "") +
+      `<br>${esc(st.note || "")}`;
+    if ($("chanxuanAutoEnrich")) $("chanxuanAutoEnrich").value = st.auto_enrich ? "1" : "0";
+  } catch (e) {
+    $("chanxuanStatus").textContent = "蝉选状态读取失败：" + e.message;
+  }
+}
+
+if ($("chanxuanOAuthBtn")) {
+  $("chanxuanOAuthBtn").onclick = async () => {
+    $("chanxuanMsg").innerHTML = `<div class="muted">正在向蝉选注册 OAuth 会话…</div>`;
+    try {
+      const redirect_uri = location.origin + "/api/chanxuan/oauth/callback";
+      const r = await api("/api/chanxuan/oauth/start", {
+        method: "POST",
+        body: JSON.stringify({ redirect_uri }),
+      });
+      window.open(r.authorize_url, "chanxuan_oauth", "width=560,height=700");
+      $("chanxuanMsg").innerHTML = `<div class="okmsg">已打开蝉选授权窗口，登录并同意授权后将自动同步状态。如浏览器拦截弹窗，<a href="${esc(r.authorize_url)}" target="_blank" rel="noopener">请点此打开授权页</a>。</div>`;
+    } catch (e) {
+      $("chanxuanMsg").innerHTML = `<div class="err">发起授权失败：${esc(e.message)}</div>`;
+    }
+  };
+}
+
+window.addEventListener("message", (ev) => {
+  if (ev && ev.data && ev.data.type === "chanxuan_oauth_done") {
+    loadChanxuan();
+    if ($("chanxuanMsg")) {
+      $("chanxuanMsg").innerHTML = ev.data.ok
+        ? `<div class="okmsg">蝉选货盘连接成功！达人选品将自动补齐真实售价与双佣金。</div>`
+        : `<div class="err">蝉选授权未完成，请重试。</div>`;
+    }
+  }
+});
+
+if ($("testChanxuanBtn")) {
+  $("testChanxuanBtn").onclick = async () => {
+    $("chanxuanMsg").innerHTML = `<div class="muted">正在连接蝉选 MCP 服务…</div>`;
+    try {
+      const r = await api("/api/chanxuan/test", { method: "POST", body: "{}" });
+      $("chanxuanMsg").innerHTML = r.ok
+        ? `<div class="okmsg">蝉选连通正常：可用 MCP 工具 ${r.tool_count} 个（含 cx_search_products：${r.has_search ? "是" : "否"}），0 蝉妈妈积分消耗。</div>`
+        : `<div class="err">蝉选连通失败：${esc(r.error || "未知错误")}</div>`;
+      loadChanxuan();
+    } catch (e) {
+      $("chanxuanMsg").innerHTML = `<div class="err">测试失败：${esc(e.message)}</div>`;
+    }
+  };
+}
+
+if ($("saveChanxuanToggleBtn")) {
+  $("saveChanxuanToggleBtn").onclick = async () => {
+    try {
+      await api("/api/chanxuan/config", {
+        method: "POST",
+        body: JSON.stringify({ auto_enrich: $("chanxuanAutoEnrich").value === "1" }),
+      });
+      $("chanxuanMsg").innerHTML = `<div class="okmsg">蝉选自动补价开关已保存。</div>`;
+      loadChanxuan();
+    } catch (e) {
+      $("chanxuanMsg").innerHTML = `<div class="err">${esc(e.message)}</div>`;
+    }
+  };
+}
+
+if ($("saveChanxuanTokenBtn")) {
+  $("saveChanxuanTokenBtn").onclick = async () => {
+    const access_token = $("chanxuanManualToken") ? $("chanxuanManualToken").value.trim() : "";
+    const refresh_token = $("chanxuanManualRefresh") ? $("chanxuanManualRefresh").value.trim() : "";
+    if (!access_token) {
+      $("chanxuanMsg").innerHTML = `<div class="err">请先粘贴蝉选 Access Token。</div>`;
+      return;
+    }
+    try {
+      await api("/api/chanxuan/config", {
+        method: "POST",
+        body: JSON.stringify({ access_token, refresh_token }),
+      });
+      if ($("chanxuanManualToken")) $("chanxuanManualToken").value = "";
+      if ($("chanxuanManualRefresh")) $("chanxuanManualRefresh").value = "";
+      $("chanxuanMsg").innerHTML = `<div class="okmsg">手动蝉选凭证已加密保存。可点「测试蝉选连通性」验证。</div>`;
+      loadChanxuan();
+    } catch (e) {
+      $("chanxuanMsg").innerHTML = `<div class="err">${esc(e.message)}</div>`;
+    }
+  };
+}
+
+if ($("clearChanxuanBtn")) {
+  $("clearChanxuanBtn").onclick = async () => {
+    if (!confirm("确认断开并清除本机保存的蝉选授权凭证？")) return;
+    try {
+      await api("/api/chanxuan/config", { method: "POST", body: JSON.stringify({ clear_token: true }) });
+      $("chanxuanMsg").innerHTML = `<div class="warn">已断开蝉选连接。</div>`;
+      loadChanxuan();
+    } catch (e) {
+      $("chanxuanMsg").innerHTML = `<div class="err">${esc(e.message)}</div>`;
+    }
+  };
+}
+
 async function loadUsers() {
   const rows = await api("/api/admin/users");
-  $("usersList").innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th class="col-actions">操作</th></tr></thead><tbody>${
-    rows.map((r) => `<tr><td>${esc(r.username)}</td><td>${esc(r.role)}</td><td>${r.is_active ? "启用" : "停用"}</td><td class="col-actions"><div class="table-actions">
+  $("usersList").innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>用户名</th><th>角色</th><th>状态</th><th>专属蝉妈妈 Key</th><th class="col-actions">操作</th></tr></thead><tbody>${
+    rows.map((r) => `<tr><td>${esc(r.username)}</td><td>${esc(r.role)}</td><td>${r.is_active ? "启用" : "停用"}</td><td>${
+      r.has_chanmama_key
+        ? `<span class="badge ok">${esc(r.chanmama_key_masked || "已绑定")}</span>`
+        : `<span class="muted">未绑（共用主Key）</span>`
+    }</td><td class="col-actions"><div class="table-actions">
+      <button type="button" class="btn ghost small table-action-btn" onclick="bindUserCmmKey(${r.id}, '${esc(r.username)}')">${r.has_chanmama_key ? "换Key" : "绑Key"}</button>
+      <button type="button" class="btn ghost small table-action-btn" onclick="testUserCmmKey(${r.id}, '${esc(r.username)}')">测Key</button>
+      ${r.has_chanmama_key ? `<button type="button" class="btn ghost small table-action-btn" onclick="clearUserCmmKey(${r.id}, '${esc(r.username)}')">清Key</button>` : ""}
       <button type="button" class="btn ghost small table-action-btn" onclick="toggleUser(${r.id}, ${r.is_active ? 0 : 1})">${r.is_active ? "停用" : "启用"}</button>
       <button type="button" class="btn ghost small table-action-btn" onclick="resetUser(${r.id})">重置密码</button></div></td></tr>`).join("")
   }</tbody></table></div>`;
+}
+async function bindUserCmmKey(id, username) {
+  const k = prompt(`请输入账号「${username}」专属的蝉妈妈子账号 API Key（直接粘贴含 CMM_API_KEY= 前缀也可自动清洗）：`);
+  if (!k || !k.trim()) return;
+  try {
+    const r = await api("/api/admin/users/" + id + "/chanmama-key", {
+      method: "POST",
+      body: JSON.stringify({ api_key: k.trim() }),
+    });
+    $("userMsg").innerHTML = `<div class="okmsg">已为「${esc(username)}」加密绑定专属 Key（${esc(r.chanmama_key_masked)}）。</div>`;
+    loadUsers();
+  } catch (e) {
+    alert("绑定失败：" + e.message);
+  }
+}
+async function clearUserCmmKey(id, username) {
+  if (!confirm(`确认清除账号「${username}」的专属蝉妈妈 Key？（清除后该账号将回退共用全局主 Key）`)) return;
+  try {
+    await api("/api/admin/users/" + id + "/chanmama-key", {
+      method: "POST",
+      body: JSON.stringify({ clear_key: true }),
+    });
+    $("userMsg").innerHTML = `<div class="warn">已清除「${esc(username)}」的专属 Key。</div>`;
+    loadUsers();
+  } catch (e) {
+    alert("清除失败：" + e.message);
+  }
+}
+async function testUserCmmKey(id, username) {
+  $("userMsg").innerHTML = `<div class="muted">正在测试账号「${esc(username)}」生效的蝉妈妈 Key…</div>`;
+  try {
+    const r = await api("/api/admin/users/" + id + "/test-chanmama-key", { method: "POST", body: "{}" });
+    $("userMsg").innerHTML = r.ok
+      ? `<div class="okmsg">账号「${esc(username)}」Key 连通成功：${esc(r.key_masked || "")}（${esc(r.key_source || "")}），剩余积分约 <b>${esc(r.remaining_total ?? "—")}</b> 分。</div>`
+      : `<div class="err">账号「${esc(username)}」Key 测试失败：${esc(r.error || "未知错误")}</div>`;
+  } catch (e) {
+    $("userMsg").innerHTML = `<div class="err">测试失败：${esc(e.message)}</div>`;
+  }
 }
 async function toggleUser(id, active) { try { await api("/api/admin/users/" + id, { method: "PATCH", body: JSON.stringify({ is_active: !!active }) }); loadUsers(); } catch (e) { alert(e.message); } }
 async function resetUser(id) {
@@ -271,11 +438,83 @@ async function resetUser(id) {
   catch (e) { alert(e.message); }
 }
 $("userAddBtn").onclick = async () => {
-  try { await api("/api/admin/users", { method: "POST", body: JSON.stringify({
-    username: $("newUserName").value.trim(), password: $("newUserPass").value, role: $("newUserRole").value }) });
-    $("userMsg").innerHTML = `<div class="okmsg">已新增账号（首次登录需改密码）。</div>`; loadUsers(); }
+  try {
+    const cmmKey = $("newUserCmmKey") ? $("newUserCmmKey").value.trim() : "";
+    await api("/api/admin/users", { method: "POST", body: JSON.stringify({
+      username: $("newUserName").value.trim(),
+      password: $("newUserPass").value,
+      role: $("newUserRole").value,
+      chanmama_key: cmmKey || null,
+    }) });
+    if ($("newUserCmmKey")) $("newUserCmmKey").value = "";
+    $("userMsg").innerHTML = `<div class="okmsg">已新增账号（首次登录需改密码）。</div>`;
+    loadUsers();
+  }
   catch (e) { $("userMsg").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
 };
+
+async function loadProcessLogs() {
+  if (!$("processRunsList")) return;
+  $("processRunsList").innerHTML = `<div class="muted">加载中…</div>`;
+  $("processCallsList").innerHTML = `<div class="muted">加载中…</div>`;
+  try {
+    const data = await api("/api/admin/process-logs?limit=30");
+    if (data.storage && $("processStorageNote")) {
+      $("processStorageNote").textContent = "数据存储位置：" + data.storage;
+    }
+    const runs = data.runs || [];
+    if (!runs.length) {
+      $("processRunsList").innerHTML = `<div class="muted">暂无生成运行记录。</div>`;
+    } else {
+      const stMap = {
+        success: ["成功", "ok"],
+        failed: ["失败", "bad"],
+        validation_failed: ["校验未通过", "warn"],
+        no_qualified_product: ["无达标品", "warn"],
+        awaiting_confirmation: ["待人工定品", "info"],
+        running: ["运行中", "info"],
+      };
+      $("processRunsList").innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>轮次</th><th>账号</th><th>需求摘要</th><th>状态</th><th>耗时 / Token / 耗分</th><th>步骤流水</th><th>时间</th></tr></thead><tbody>${
+        runs.map((r) => {
+          const [lb, cls] = stMap[r.status] || [r.status, "info"];
+          const stepsHtml = (r.steps || []).length
+            ? (r.steps || []).map((s) => `<span class="badge ${s.status === "success" ? "ok" : "bad"}" style="margin:2px">${esc(s.step)} ${s.duration_ms}ms</span>`).join(" ")
+            : "<span class='muted'>—</span>";
+          const spentTxt = (r.credits_spent !== null && r.credits_spent !== undefined)
+            ? ` / <b>${r.credits_spent}分</b>`
+            : "";
+          return `<tr>
+            <td>#${r.id}</td>
+            <td>${esc(r.username || ("用户" + r.user_id))}</td>
+            <td>${esc(r.summary_criteria || r.category || "—")}${r.error ? `<div class="muted" style="color:var(--bad);font-size:12px">${esc(r.error.slice(0, 120))}</div>` : ""}</td>
+            <td><span class="badge ${cls}">${lb}</span></td>
+            <td>${r.duration_ms ? (r.duration_ms / 1000).toFixed(1) + "s" : "—"} / ${r.total_tokens || 0}${spentTxt}</td>
+            <td>${stepsHtml}</td>
+            <td>${esc((r.created_at || "").slice(0, 19))}</td>
+          </tr>`;
+        }).join("")
+      }</tbody></table></div>`;
+    }
+
+    const calls = data.chanmama_calls || [];
+    if (!calls.length) {
+      $("processCallsList").innerHTML = `<div class="muted">暂无蝉妈妈接口调用记录。</div>`;
+    } else {
+      $("processCallsList").innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>时间</th><th>接口</th><th>状态</th><th>耗时</th><th>详情/备注</th></tr></thead><tbody>${
+        calls.map((c) => `<tr>
+          <td>${esc((c.created_at || "").slice(0, 19))}</td>
+          <td><code>${esc(c.endpoint)}</code></td>
+          <td><span class="badge ${c.status === "ok" ? "ok" : (c.status === "info" ? "info" : "bad")}">${esc(c.status)}</span></td>
+          <td>${c.duration_ms}ms</td>
+          <td style="max-width:360px;word-break:break-all">${esc((c.error || "—").slice(0, 220))}</td>
+        </tr>`).join("")
+      }</tbody></table></div>`;
+    }
+  } catch (e) {
+    $("processRunsList").innerHTML = `<div class="err">加载失败：${esc(e.message)}</div>`;
+  }
+}
+if ($("refreshProcessBtn")) $("refreshProcessBtn").onclick = loadProcessLogs;
 
 async function loadAudit() {
   try {
@@ -293,6 +532,6 @@ async function loadAudit() {
     if (me.role !== "admin") { $("needLogin").style.display = "block"; $("needLogin").innerHTML = "<h2>需要管理员权限</h2><p class='muted'>当前账号是员工，请用管理员账号登录。</p>"; return; }
     $("adminBody").style.display = "block";
     applyLlmPreset();
-    loadLlm(); loadWords(); loadChanmama(); loadUsers();
+    loadLlm(); loadWords(); loadChanmama(); loadChanxuan(); loadUsers();
   } catch (e) { $("needLogin").style.display = "block"; }
 })();

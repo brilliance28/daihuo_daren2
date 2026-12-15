@@ -1,0 +1,24 @@
+services:
+  workbench:
+    build: .
+    container_name: zhixuan-beauty-workbench
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8765}:8765"
+    environment:
+      - TZ=Asia/Shanghai
+      - HOST=0.0.0.0
+      - PORT=8765
+      - WB_DATA_DIR=/app/data
+      - CHANMAMA_ORDER_PROFILE=on
+      - CHANMAMA_CHANNEL_METRICS=on
+      - CHANMAMA_COMMERCE_AUTHORS=on
+    volumes:
+      # 持久化 SQLite 数据库（workbench.db）、Fernet 密钥（.fernet.key）、会话密钥与本地商品池缓存
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8765/health', timeout=5)"]
+      interval: 30s
+      timeout: 6s
+      retries: 3
+      start_period: 10s

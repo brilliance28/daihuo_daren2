@@ -1,0 +1,12 @@
+runtime/
+dist/
+data/
+netbench/
+.git/
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+.DS_Store
+.env

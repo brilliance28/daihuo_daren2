@@ -27,28 +27,29 @@ from app.workflow.run import load_pull_snapshot, start_confirmed_run, start_run
 router = APIRouter()
 
 
-def _guard_low_credit(body: RunInput) -> None:
+def _guard_low_credit(body: RunInput, user_id: int | None = None) -> None:
     """实时模式、未复用缓存时：余额低于阈值 → 409（不计费，只是提示）。"""
     if str(getattr(body, "reuse_cache", "") or "") == "1":
         return
     conn = connect()
     try:
-        if cm.get_mode(conn) != "chanmama":
-            return
-        threshold = cm.low_credit_threshold(conn)
-        snap = cm.credit_snapshot(conn, ttl=30)
-        if not snap or snap.get("total") is None:
-            return
-        total = float(snap["total"])
-        if total < threshold and str(getattr(body, "allow_low_credit", "") or "") != "1":
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    f"蝉妈妈剩余积分约 {total:g} 分，低于安全阈值 {threshold:g} 分。"
-                    "继续实时取数可能中途失败并浪费积分。建议先勾选「复用本地缓存数据」"
-                    "或切到测试样例模式；确需继续请二次确认。"
-                ),
-            )
+        with cm.user_key_context(user_id):
+            if cm.get_mode(conn) != "chanmama":
+                return
+            threshold = cm.low_credit_threshold(conn)
+            snap = cm.credit_snapshot(conn, ttl=30)
+            if not snap or snap.get("total") is None:
+                return
+            total = float(snap["total"])
+            if total < threshold and str(getattr(body, "allow_low_credit", "") or "") != "1":
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"蝉妈妈剩余积分约 {total:g} 分，低于安全阈值 {threshold:g} 分。"
+                        "继续实时取数可能中途失败并浪费积分。建议先勾选「复用本地缓存数据」"
+                        "或切到测试样例模式；确需继续请二次确认。"
+                    ),
+                )
     finally:
         conn.close()
 
@@ -65,7 +66,7 @@ def create_run(
             parent = conn.execute("SELECT 1 FROM runs WHERE id=? AND user_id=?", (body.parent_run_id, user["id"])).fetchone()
         if not parent:
             raise deps.api_error(404, "PARENT_RUN_NOT_FOUND", "上一轮选品不存在或不属于当前用户")
-    _guard_low_credit(body)
+    _guard_low_credit(body, user_id=user["id"])
     run_id = start_run(user["id"], body)
     return {"run_id": run_id, "status": "running", "resumed": False}
 
@@ -138,7 +139,7 @@ def retry_run(
         inp.allow_low_credit = "1"
     if pull is None:
         # 没有快照：只能重新取数，仍要过余额闸
-        _guard_low_credit(inp)
+        _guard_low_credit(inp, user_id=user["id"])
     new_id = start_run(user["id"], inp, resume_from=run_id if pull else None)
     return {
         "run_id": new_id,

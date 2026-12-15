@@ -608,6 +608,8 @@ async def execute_run(
         return res
 
     try:
+        from app.chanmama import client as cm_user_ctx
+        cm_user_ctx.set_current_user_id(user_id)
         scope = use_profile(confirmed["profile"] if confirmed else get_setting(conn, "industry_profile", "beauty"))
         scope.__enter__()
         profile_scope = scope
@@ -680,6 +682,13 @@ async def execute_run(
                 conn, inp, mode, rank_ctx, pull, resume_from, reuse_cache, replay_no_spend,
             )
             candidates = decision.products
+            if mode == "chanmama" and not replay_no_spend and inp.query_scope == "selection" and candidates:
+                try:
+                    from app.chanxuan import client as cx_client
+                    if cx_client.enrich_candidates(conn, candidates, max_items=5) > 0:
+                        gates_map = {p.full_name: biz_rules.four_gates(p) for p in candidates}
+                except Exception:
+                    pass
             ranked = [(p, gates_map.get(p.full_name) or biz_rules.four_gates(p)) for p in candidates]
             decision_data = decision.as_dict()
         inp.effective_selection_conditions = effective_conditions
@@ -888,23 +897,52 @@ async def execute_run(
         # 1b 爆款视频三级漏斗（链 B）：与已选商品无关，按单条视频带货额取 TOP，
         # 只为拆解拍摄/文案/剪辑手法；失败一律降级为“未获取”，不编造视频指标。
         t_vid = time.perf_counter()
+        # 两阶段定品后：阶段 1 在定品卡点就暂停了，视频漏斗从未取过数，缓存必然为空。
+        # 当 confirmed_live 为真、开关未关且当前 Key 权限快照允许视频漏斗接口时，放行实时取数；
+        # 任何配置缺失或网络异常均优雅降级为空样本，绝不拖垮整轮全案生成。
+        if confirmed:
+            video_funnel_on = (get_setting(conn, "chanmama_video_funnel", "on") or "on") != "off"
+            video_perm_ok = False
+            if confirmed_live and video_funnel_on:
+                try:
+                    from app.chanmama import permissions as cm_perm
+                    v_cfg = cm._live_config(conn)
+                    v_snap = cm_perm.current_snapshot(conn, v_cfg.get("api_key", ""), allow_live=False)
+                    video_perm_ok = any(
+                        cm_perm.permits(v_snap, v_api)
+                        for v_api in (
+                            "product_related_commerce_video_list",
+                            "video_commerce_video_library_custom_search_top_selling_video",
+                        )
+                    )
+                except Exception:
+                    video_perm_ok = False
+            video_reuse = not (confirmed_live and video_funnel_on and video_perm_ok)
+        else:
+            video_reuse = reuse_cache or not allow_live
         if pull is not None and pull.get("video"):
             video_result = _video_result_from_pull(pull)
         else:
-            if mode == "chanmama" and sel.primary.promotion_id:
-                video_result = cm_videos.resolve_product_video_funnel(
-                    mode, sel.primary, conn, reuse_cache=reuse_cache or not allow_live,
-                    keyword=cm_videos.video_search_keyword(inp),
-                    rank=rank_ctx["video_rank"], period=rank_ctx["period"],
-                    min_fetched_at=0.0 if confirmed else chanmama_result.fetched_at,
-                )
-            else:
-                video_result = cm_videos.resolve_video_benchmarks(
-                    mode, conn=conn,
-                    keyword=cm_videos.video_search_keyword(inp),
-                    rank=rank_ctx["video_rank"], period=rank_ctx["period"],
-                    reuse_cache=reuse_cache or not allow_live, min_fetched_at=0.0 if confirmed else chanmama_result.fetched_at,
-                )
+            try:
+                if mode == "chanmama" and sel.primary.promotion_id:
+                    video_result = cm_videos.resolve_product_video_funnel(
+                        mode, sel.primary, conn, reuse_cache=video_reuse,
+                        keyword=cm_videos.video_search_keyword(inp),
+                        rank=rank_ctx["video_rank"], period=rank_ctx["period"],
+                        min_fetched_at=0.0 if confirmed else chanmama_result.fetched_at,
+                    )
+                else:
+                    video_result = cm_videos.resolve_video_benchmarks(
+                        mode, conn=conn,
+                        keyword=cm_videos.video_search_keyword(inp),
+                        rank=rank_ctx["video_rank"], period=rank_ctx["period"],
+                        reuse_cache=video_reuse, min_fetched_at=0.0 if confirmed else chanmama_result.fetched_at,
+                    )
+            except Exception as exc:
+                _log_video_err = getattr(cm, "_log_call", None)
+                if callable(_log_video_err):
+                    _log_video_err(conn, "video:funnel_fallback", "error", 0, str(exc))
+                video_result = cm_videos._no_video_cache()
         _record_step(conn, run_id, "video_benchmark",
                      "success",  # 无匹配样本是可正常降级的业务结果
                      int((time.perf_counter() - t_vid) * 1000), 0,
@@ -1031,7 +1069,7 @@ async def execute_run(
         # 6 去违规词 + 复筛（polish_script 返回 5 元组，LLMResult 在第 3 位）
         script_final, changes, remaining, _, _ = await _step(
             "compliance",
-            step_compliance.polish_script(draft, hits_json, facts, cfg, failover_chat, patterns),
+            step_compliance.polish_script(draft, hits_json, facts, cfg, failover_chat, patterns, protect_text=sel.primary.full_name),
             res_index=3,
         )
         outputs["script_final"] = script_final
@@ -1328,6 +1366,11 @@ async def execute_run(
                 cm_ledger.ledger_end()
             except Exception:
                 pass
+        try:
+            from app.chanmama import client as cm_user_ctx
+            cm_user_ctx.set_current_user_id(None)
+        except Exception:
+            pass
         conn.close()
         if profile_scope is not None:
             profile_scope.__exit__(None, None, None)

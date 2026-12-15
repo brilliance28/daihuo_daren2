@@ -202,5 +202,67 @@ class Round33(unittest.TestCase):
         self.assertIn("data:image/png;base64,V0lORE9X", self.html)
 
 
+    def test_11_compliance_targeted_repair_and_gate(self):
+        rules = [
+            {"pattern": "点击下方小黄车", "category": "诱导性用语", "replacement": "感兴趣可以看商品详情"},
+            {"pattern": "舒缓", "category": "E 功效报告词", "replacement": "涂上去凉凉的、不闷"},
+        ]
+        # 1) 首次漏改 -> 自动触发定向复修并清零，且合并记账 Token
+        calls = []
+
+        async def mock_fix(cfg, messages):
+            calls.append(messages[-1]["content"])
+            if len(calls) == 1:
+                return LLMResult(text=json.dumps({"script_final": "花字：点击下方小黄车；口播：上脸很舒缓"}, ensure_ascii=False), total_tokens=100)
+            self.assertIn("点击下方小黄车", messages[-1]["content"])
+            self.assertIn("涂上去凉凉的、不闷", messages[-1]["content"])
+            return LLMResult(text=json.dumps({"script_final": "花字：感兴趣可以看商品详情；口播：涂上去凉凉的、不闷"}, ensure_ascii=False), total_tokens=80)
+
+        clean, _, hits, res, _ = asyncio.run(polish_script("草稿", "[]", "", None, mock_fix, rules))
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(hits, [])
+        self.assertFalse(check_banned(clean, hits, "script_final"))
+        self.assertEqual(res.total_tokens, 180)
+
+        # 2) 若复修仍未清除违规词，照常返回 remaining 交给终检阻断
+        calls2 = []
+
+        async def mock_stubborn(cfg, messages):
+            calls2.append(1)
+            return LLMResult(text=json.dumps({"script_final": "花字：点击下方小黄车"}, ensure_ascii=False))
+
+        _, _, hits2, *_ = asyncio.run(polish_script("草稿", "[]", "", None, mock_stubborn, rules))
+        self.assertEqual(len(calls2), 2)
+        self.assertTrue(check_banned("花字：点击下方小黄车", hits2, "script_final"))
+
+        # 3) 仅命中主推品名自带词时，不触发无效复修
+        calls3 = []
+
+        async def mock_named(cfg, messages):
+            calls3.append(1)
+            return LLMResult(text=json.dumps({"script_final": "主推：某品牌舒缓精华液"}, ensure_ascii=False))
+
+        _, _, hits3, *_ = asyncio.run(polish_script("草稿", "[]", "", None, mock_named, rules, protect_text="某品牌舒缓精华液"))
+        self.assertEqual(len(calls3), 1)
+        self.assertFalse(check_banned("主推：某品牌舒缓精华液", hits3, "script_final", {"舒缓"}))
+
+    def test_12_compliance_flattens_dict_script_final(self):
+        nested = {
+            "script_final": {
+                "0-3s": {"画面与景别": "近景特写", "花字与音效": "轻快提示音", "纯口播台词": "早八上脸很服帖"},
+                "3-15s": {"画面与景别": "中景口播", "花字与音效": "无", "纯口播台词": "质地清爽不闷"},
+            },
+            "compliance_changes": "无",
+        }
+
+        async def mock_dict(cfg, messages):
+            return LLMResult(text=json.dumps(nested, ensure_ascii=False))
+
+        clean, _, hits, *_ = asyncio.run(polish_script("草稿", "[]", "", None, mock_dict, []))
+        self.assertEqual(hits, [])
+        self.assertNotIn("'", clean)
+        self.assertIn("【时间段】0-3s", clean)
+        self.assertIn("【纯口播台词】早八上脸很服帖", clean)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

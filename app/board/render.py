@@ -244,13 +244,17 @@ def _checklist_view(items: list) -> list[dict]:
     """Prepare Chinese-only labels for checklist presentation without changing data contracts."""
     statuses = {"not_returned": "接口未返回", "unverified": "待人工核实",
                 "returned": "已返回", "verified_external": "已人工核实"}
-    sources = {"none": "暂无来源", "chanmama_api": "蝉妈妈接口", "detail_page": "商品详情页",
-               "manual_verify": "人工核实", "mixed": "多来源"}
+    sources = {"none": "暂无来源", "chanmama_api": "蝉妈妈接口", "chanxuan_mcp": "蝉选货盘",
+               "detail_page": "商品详情页", "manual_verify": "人工核实", "mixed": "多来源"}
     out = []
     for item in items or []:
         row = dict(item)
+        src_raw = str(row.get("source") or "none")
+        src_key = "chanxuan_mcp" if src_raw.startswith("chanxuan_mcp") else (
+            "chanmama_api" if src_raw.startswith("chanmama_api") else src_raw
+        )
         row["status_label"] = statuses.get(str(row.get("status") or ""), str(row.get("status") or "待核实"))
-        row["source_label"] = sources.get(str(row.get("source") or "none"), str(row.get("source") or "暂无来源"))
+        row["source_label"] = sources.get(src_key, src_raw or "暂无来源")
         out.append(row)
     return out
 
@@ -520,16 +524,47 @@ def render_board(result: dict, selection) -> dict:
         if isinstance(m, dict) and isinstance(m.get("desc"), list):
             m["desc"] = _mc_desc_html(m["desc"])
     shooting["intro"] = [x for x in shooting["intro"] if not re.fullmatch(r"-{2,}", x.strip())]
-    # v2.1 素材清单升级 5 列：旧 3 列字段保留，缺省信息明确标注，不伪造时间码。
-    for i, row in enumerate(shooting.get("material_rows") or []):
-        seg = script_segments[min(i, len(script_segments) - 1)] if script_segments else {}
-        row["timecode"] = seg.get("label") or "按脚本对应段"
+    # v2.1 素材清单升级 5 列：优先提取素材自带时间码/镜号/阶段语义，禁止用 min(i, 4) 把 S5–S12 全部错压到 50-58s。
+    material_list = shooting.get("material_rows") or []
+    total_materials = len(material_list)
+
+    def _infer_material_timecode(row_item: dict, idx: int) -> str:
+        probe = " ".join(
+            str(row_item.get(k) or "")
+            for k in ("timecode_raw", "content", "tpl", "no")
+        )
+        tm = re.search(r"(\d+)\s*[-~～至]\s*(\d+)\s*[sS秒]", probe)
+        if tm:
+            return f"{tm.group(1)}-{tm.group(2)}s"
+        sm = re.search(r"镜头\s*([1-5])\b", probe)
+        if sm and script_segments:
+            s_idx = int(sm.group(1)) - 1
+            if 0 <= s_idx < len(script_segments):
+                return script_segments[s_idx].get("label") or ""
+        if re.search(r"开场|钩子|前3秒|首帧", probe):
+            return "0-3s"
+        if re.search(r"痛点|困扰|翻车|共鸣|妆前状态", probe):
+            return "3-15s"
+        if re.search(r"质地|上手|推开|上脸|涂抹|对比|实测|使用过程|泡沫|成膜", probe):
+            return "15-35s"
+        if re.search(r"成分|背书|卖点|包装|瓶身|特写细节|备案|温和", probe):
+            return "35-50s"
+        if re.search(r"定格|收口|收尾|转化|引导|挂车|机制|成品同框", probe):
+            return "50-58s"
+        if script_segments and total_materials <= len(script_segments) and idx < len(script_segments):
+            return script_segments[idx].get("label") or "0-58s 全程"
+        return "0-58s 全程穿插"
+
+    for i, row in enumerate(material_list):
+        row["timecode"] = _infer_material_timecode(row, i)
         row["picture"] = row.get("content") or "按原拍摄方案"
-        row["requirement"] = "原相机、稳定对焦、保留操作过程；以现场光线为准"
+        row["requirement"] = row.get("requirement_raw") or "原相机、稳定对焦、保留操作过程；以现场光线为准"
         letters = list(dict.fromkeys(re.findall(r"[ABC]", str(row.get("tpl") or "").upper())))
-        row["shared"] = "通用" if len(letters) == 3 else ("共用" if len(letters) == 2 else ("专用" if letters else "待确认"))
+        if not letters and re.search(r"通用|共用|全模板", str(row.get("tpl") or "")):
+            letters = ["A", "B", "C"]
+        row["shared"] = "通用" if len(letters) == 3 else ("共用" if len(letters) == 2 else ("专用" if letters else "通用"))
         row["template_usage"] = (f"模板 {'/'.join(letters)} {row['shared']}（{row['timecode']}）"
-                                 if letters else f"模板待确认（{row['timecode']}）")
+                                 if letters else f"模板 A/B/C 通用（{row['timecode']}）")
     copy_txt = "\n\n".join(s["line"] for s in script_segments if s.get("line"))
 
     ds = result.get("data_source") or {}

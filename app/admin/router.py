@@ -14,6 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, StrictBool, StrictInt
 
 from app import deps
+from app.chanmama import client as cm_client
+from app.chanmama.client import normalize_api_key
 from app.industry_profiles import get_profile
 from app.llm import client as llm_client
 from app.llm.providers import PRESETS
@@ -120,6 +122,7 @@ class UserCreateIn(BaseModel):
     username: str = Field(min_length=2, max_length=32)
     password: str = Field(min_length=6, max_length=64)
     role: str = "staff"
+    chanmama_key: str | None = None
 
 
 @router.get("/admin/users")
@@ -128,11 +131,21 @@ def list_users(
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
     rows = conn.execute(
-        "SELECT id, username, role, is_active, must_change_password, created_at, last_login_at"
+        "SELECT id, username, role, is_active, must_change_password,"
+        " COALESCE(chanmama_key_encrypted, '') AS chanmama_key_encrypted,"
+        " created_at, last_login_at"
         " FROM users ORDER BY id"
     ).fetchall()
-    return [{**dict(r), "is_active": bool(r["is_active"]),
-             "must_change_password": bool(r["must_change_password"])} for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        enc = d.pop("chanmama_key_encrypted", "") or ""
+        d["is_active"] = bool(d["is_active"])
+        d["must_change_password"] = bool(d["must_change_password"])
+        d["has_chanmama_key"] = bool(enc)
+        d["chanmama_key_masked"] = mask_stored(enc) if enc else ""
+        out.append(d)
+    return out
 
 
 @router.post("/admin/users")
@@ -146,17 +159,27 @@ def create_user(
     username = body.username.strip()
     if len(username) < 2:
         raise deps.api_error(400, "INVALID_USERNAME", "用户名至少需要 2 个字符")
+    clean_cmm = normalize_api_key(body.chanmama_key) if body.chanmama_key else ""
+    enc_cmm = encrypt_secret(clean_cmm) if clean_cmm else ""
     try:
         cur = conn.execute(
-            "INSERT INTO users (username, password_hash, role, must_change_password, created_at)"
-            " VALUES (?, ?, ?, 1, datetime('now'))",
-            (username, hash_password(body.password), body.role),
+            "INSERT INTO users (username, password_hash, role, must_change_password,"
+            " chanmama_key_encrypted, created_at)"
+            " VALUES (?, ?, ?, 1, ?, datetime('now'))",
+            (username, hash_password(body.password), body.role, enc_cmm),
         )
     except sqlite3.IntegrityError as exc:
         raise deps.api_error(400, "USERNAME_EXISTS", "用户名已存在") from exc
-    _audit(conn, admin["id"], "create_user", f"新增账号 {username}（{body.role}）")
-    return {"id": cur.lastrowid, "username": username, "role": body.role,
-            "is_active": True, "must_change_password": True}
+    _audit(conn, admin["id"], "create_user", f"新增账号 {username}（{body.role}，专属Key={'已绑' if enc_cmm else '未绑'}）")
+    return {
+        "id": cur.lastrowid,
+        "username": username,
+        "role": body.role,
+        "is_active": True,
+        "must_change_password": True,
+        "has_chanmama_key": bool(enc_cmm),
+        "chanmama_key_masked": mask_stored(enc_cmm) if enc_cmm else "",
+    }
 
 
 class UserPatchIn(BaseModel):
@@ -212,6 +235,55 @@ def reset_password(
     return {"ok": True, "must_change_password": True}
 
 
+class UserChanmamaKeyIn(BaseModel):
+    api_key: str | None = None
+    clear_key: bool = False
+
+
+@router.post("/admin/users/{user_id}/chanmama-key")
+def set_user_chanmama_key(
+    user_id: int,
+    body: UserChanmamaKeyIn,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    """管理员为指定账号绑定/更新/清除专属蝉妈妈子账号 Key（1 主 + 6 子各自独立额度）。"""
+    row = conn.execute("SELECT id, username FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row:
+        raise deps.api_error(404, "USER_NOT_FOUND", "账号不存在")
+    if body.clear_key:
+        conn.execute("UPDATE users SET chanmama_key_encrypted = '' WHERE id = ?", (user_id,))
+        conn.commit()
+        _audit(conn, admin["id"], "clear_user_cmm_key", f"清除账号 {row['username']} 的专属蝉妈妈 Key")
+        return {"ok": True, "has_chanmama_key": False, "chanmama_key_masked": ""}
+    clean_key = normalize_api_key(body.api_key)
+    if not clean_key:
+        raise deps.api_error(400, "EMPTY_API_KEY", "请输入有效的蝉妈妈 API Key")
+    enc = encrypt_secret(clean_key)
+    conn.execute("UPDATE users SET chanmama_key_encrypted = ? WHERE id = ?", (enc, user_id))
+    conn.commit()
+    _audit(conn, admin["id"], "set_user_cmm_key", f"绑定账号 {row['username']} 的专属蝉妈妈 Key")
+    return {
+        "ok": True,
+        "has_chanmama_key": True,
+        "chanmama_key_masked": mask_stored(enc),
+    }
+
+
+@router.post("/admin/users/{user_id}/test-chanmama-key")
+def test_user_chanmama_key(
+    user_id: int,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    """测试该员工绑定的专属蝉妈妈 Key（未绑则测其回退生效的全局 Key），0 积分。"""
+    row = conn.execute("SELECT id, username FROM users WHERE id = ?", (user_id,)).fetchone()
+    if not row:
+        raise deps.api_error(404, "USER_NOT_FOUND", "账号不存在")
+    with cm_client.user_key_context(user_id):
+        return cm_client.permission_check(conn)
+
+
 # ---------------------------------------------------------------- 模型配置
 def _llm_row_public(row: sqlite3.Row) -> dict:
     d = dict(row)
@@ -261,6 +333,7 @@ def create_llm_config(
         body.is_active = False
     if body.is_active:
         conn.execute("UPDATE api_keys SET is_active = 0")
+    raw_key = normalize_api_key(body.api_key) if body.provider == "chanmama" else body.api_key
     cur = conn.execute(
         """INSERT INTO api_keys (label, provider, base_url, model, key_encrypted,
                is_active, timeout_s, max_retries)
@@ -270,7 +343,7 @@ def create_llm_config(
             body.provider,
             body.base_url,
             body.model,
-            encrypt_secret(body.api_key) if body.api_key else "",
+            encrypt_secret(raw_key) if raw_key else "",
             1 if body.is_active else 0,
             body.timeout_s,
             body.max_retries,
@@ -324,7 +397,9 @@ def patch_llm_config(
     if body.model is not None:
         updates["model"] = body.model
     if body.api_key:
-        updates["key_encrypted"] = encrypt_secret(body.api_key)
+        raw_key = normalize_api_key(body.api_key) if row["provider"] == "chanmama" else body.api_key
+        if raw_key:
+            updates["key_encrypted"] = encrypt_secret(raw_key)
     if body.is_active is not None:
         updates["is_active"] = 1 if body.is_active else 0
     if body.timeout_s is not None:
@@ -463,6 +538,7 @@ class SettingsIn(BaseModel):
     chanmama_default_video_cover: str | None = None  # 统一默认视频封面（本地路径或图片URL）
     enable_trend_and_author_check: str | None = None  # 默认关闭；仅主推1品最多2次
     chanmama_min_sales_amount: float | None = None   # 近7天销售额区间下限硬门槛
+    chanmama_run_budget_max: float | None = None     # 单轮实时取数积分熔断上限（0 = 不限）
 
 
 @router.patch("/admin/settings")
@@ -500,6 +576,8 @@ def patch_settings(
         raise HTTPException(status_code=400, detail="复现核验开关只能是 0/1")
     if body.chanmama_min_sales_amount is not None and body.chanmama_min_sales_amount < 0:
         raise HTTPException(status_code=400, detail="销售额门槛不能为负数")
+    if body.chanmama_run_budget_max is not None and body.chanmama_run_budget_max < 0:
+        raise HTTPException(status_code=400, detail="单轮积分预算上限不能为负数")
     if body.industry_profile is not None:
         try:
             get_profile(body.industry_profile)
@@ -613,6 +691,54 @@ def delete_banned_word(
     conn.commit()
     _audit(conn, admin["id"], "delete_banned_word", f"删除违禁词 {word_id}")
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- 流程与运行记录（仅管理员）
+@router.get("/admin/process-logs")
+def admin_process_logs(
+    limit: int = 30,
+    admin: dict = Depends(deps.require_admin),
+    conn: sqlite3.Connection = Depends(deps.get_db),
+):
+    """管理员专属：全员运行历史 + 每步执行耗时/Token + 蝉妈妈接口调用过程记录（纯本机 SQLite）。"""
+    cap = max(1, min(100, int(limit or 30)))
+    run_rows = conn.execute(
+        """SELECT r.id, r.user_id, u.username, r.status, r.duration_ms, r.total_tokens,
+                  r.error, r.inputs_json, r.created_at
+           FROM runs r
+           LEFT JOIN users u ON u.id = r.user_id
+           ORDER BY r.id DESC LIMIT ?""",
+        (cap,),
+    ).fetchall()
+    runs_out = []
+    for r in run_rows:
+        d = dict(r)
+        try:
+            inp = json.loads(d.pop("inputs_json") or "{}")
+        except Exception:
+            inp = {}
+        d["summary_criteria"] = str(inp.get("selection_criteria") or inp.get("category") or "")[:120]
+        d["category"] = str(inp.get("category") or "")
+        steps = conn.execute(
+            "SELECT step, status, duration_ms, tokens, error FROM run_steps WHERE run_id = ? ORDER BY id",
+            (r["id"],),
+        ).fetchall()
+        d["steps"] = [dict(s) for s in steps]
+        ledger = cm_client.ledger_summary(conn, r["id"])
+        d["credits_spent"] = ledger.get("spent")
+        d["credit_calls"] = ledger.get("calls")
+        runs_out.append(d)
+
+    call_rows = conn.execute(
+        "SELECT id, endpoint, status, duration_ms, error, created_at"
+        " FROM chanmama_calls ORDER BY id DESC LIMIT ?",
+        (min(80, cap * 2),),
+    ).fetchall()
+    return {
+        "storage": "本机 SQLite（data/workbench.db，零云服务器上传）",
+        "runs": runs_out,
+        "chanmama_calls": [dict(c) for c in call_rows],
+    }
 
 
 # ---------------------------------------------------------------- 审计日志

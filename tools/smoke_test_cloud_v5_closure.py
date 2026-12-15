@@ -1,0 +1,421 @@
+# -*- coding: utf-8 -*-
+"""V5 云端交付闭环离线冒烟测试（0 联网、0 积分、全临时库）：
+1. Fix-1 ①：5 镜逐镜拍摄表 Markdown 管道表格解析（action / pit 不再空列 —）+ 兜底非空；
+2. Fix-1 ②：素材最大公约数 S1–S12 时间码精准映射（不再把 S5–S12 全夹死为 50-58s）；
+3. Fix-1 ③：无图备选卡渲染紧凑 .no-img 样式且保留 img-ph 兼容；
+4. Fix-2：两阶段确认定品后，具备视频模块权限时放行实时视频漏斗（不再死锁空缓存）；
+5. 1 主 + 6 子按账号绑定独立蝉妈妈 Key、前缀清洗、掩码展示与回退主 Key；
+6. 蝉选 MCP OAuth 2.1（动态注册 + PKCE + Refresh Token 自动续期）与候选品自动补价/双佣金 + 达人零手填一键定品。
+"""
+import json
+import sys
+import tempfile
+import time
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+TMP = Path(tempfile.mkdtemp(prefix="wb-v5-closure-"))
+
+import app.config as cfg  # noqa: E402
+
+cfg.settings.data_dir = TMP
+cfg.settings.db_path = TMP / "workbench.db"
+cfg.settings.jwt_secret_file = TMP / ".jwt.key"
+cfg.settings.fernet_key_file = TMP / ".fernet.key"
+
+from app.admin import router as admin_router  # noqa: E402
+from app.board import parse as board_parse  # noqa: E402
+from app.board import render as board_render  # noqa: E402
+from app.chanmama import client as cm  # noqa: E402
+from app.chanmama import permissions as cm_perm  # noqa: E402
+from app.chanmama import videos as cm_videos  # noqa: E402
+from app.chanxuan import client as cx  # noqa: E402
+from app.db.base import connect, ensure_schema  # noqa: E402
+from app.workflow import confirmation, router as wf_router, run as wf_run  # noqa: E402
+from app.workflow.inputs import RunInput, load_seed_candidates  # noqa: E402
+from app.workflow.products import Product, parse_candidates  # noqa: E402
+from app.workflow.steps.select import Selection  # noqa: E402
+from tools.fake_llm import fake_chat  # noqa: E402
+
+passed = failed = 0
+failures: list[str] = []
+
+
+def check(name: str, ok: bool, detail: str = "") -> None:
+    global passed, failed
+    if ok:
+        passed += 1
+        print(f"PASS {name}")
+    else:
+        failed += 1
+        print(f"FAIL {name} — {detail}")
+        failures.append(f"{name}: {detail}")
+
+
+conn = connect()
+ensure_schema(conn)
+
+# ============================================================ 1. Fix-1 看板 3 项修复验证
+md_shooting = """## ① 拍摄核心四要点
+- 光线：窗边柔光 45 度侧顺光
+- 机位：胸上中近景固定三脚架
+
+## ② 三套模板素材最大公约数核对
+- S1 0-3s 泛红脸颊微距特写：服务模板A、B
+- S2 3-15s 换季卡粉起皮痛点展示：服务模板A、B、C
+- S3 15-35s 精华水乳上手推开质地流动性：服务模板A、B、C
+- S4 35-50s 瓶身成分表与备案信息特写：服务模板B
+- S5 50-58s 上脸吸收后水润光泽定格收口：服务模板A、B、C
+- S6 15-35s 左右半脸涂抹前后水润度同机位对比：服务模板A
+- S7 3-15s 化妆台空瓶与换季干痒困扰动作：服务模板C
+- S8 35-50s 按压泵头出料细节特写：服务模板B、C
+- S9 0-3s 成品好状态开场钩子回眸：服务模板C
+- S10 全程补镜 日常通勤包内取出补涂镜头：服务模板C
+
+## ④ 5 镜逐镜拍摄执行表
+| 镜号 | 时间段 | 景别与机位 | 画面动作细节 | 服务模板 | 对应口播要点 | 拍摄避坑 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 镜头1 | 0-3s | 面部特写 | 手指轻触泛红鼻翼并皱眉看镜头 | A、B、C | 换季脸干泛红别乱叠猛药 | 禁止加美颜磨皮滤镜 |
+| 镜头2 | 3-15s | 中近景平视 | 展示卡粉鼻翼后拿起水乳套装 | A、B、C | 外油内干越补越干痛点 | 背景杂物清空对焦锁定面部 |
+| 镜头3 | 15-35s | 手部微距转上脸 | 挤两泵水乳在手背推开展示清透水感 | A、B、C | 清爽水感质地一抹化水 | 动作连贯不跳剪保持同光线 |
+| 镜头4 | 35-50s | 产品特写 | 瓶身正面平稳旋转展示质地与温和配方 | A、B、C | 日常早晚打底温和保湿 | 字迹清晰不反光不遮挡品名 |
+| 镜头5 | 50-58s | 半身定格 | 双手持品贴脸微笑指向下方小黄车 | A、B、C | 点击下方链接看活动机制 | 口播不报未核实具体金额 |
+"""
+
+script_txt = """【时间段】0-3s
+【画面与景别】面部特写
+【花字与音效】换季干敏看过来
+【纯口播台词】换季脸干容易泛红的姐妹先别划走。
+【时间段】3-15s
+【画面与景别】中近景
+【花字与音效】越补越干
+【纯口播台词】是不是涂什么都浮在表面吸收不进去。
+【时间段】15-35s
+【画面与景别】上脸特写
+【花字与音效】清透好推开
+【纯口播台词】这套丸美水乳我自己用下来肤感很清透。
+【时间段】35-50s
+【画面与景别】产品特写
+【花字与音效】早晚打底
+【纯口播台词】早八妆前打底服帖不搓泥。
+【时间段】50-58s
+【画面与景别】成品定格
+【花字与音效】点下方看详情
+【纯口播台词】平时爱卡粉的去下方链接看看活动机制。"""
+
+segs = board_parse.parse_script(script_txt)
+parsed_sh = board_parse.parse_shooting(md_shooting, segs)
+check("Fix-1① Markdown表格5镜全部解析出动作与避坑",
+      len(parsed_sh["shots"]) == 5
+      and all(s.get("action") and s.get("pit") for s in parsed_sh["shots"]),
+      str(parsed_sh["shots"]))
+
+primary_p = Product(
+    title="丸美四抗4.0水乳护肤套装", brand="丸美", category="美妆护肤",
+    promotion_id="P" + "1" * 31, product_id="3632234840075719990",
+    commission_rate="25%", cmm_commission="25%", sales_amount_7d="100w+",
+    sales_volume_7d="1w~2.5w", author_count_7d=86,
+    main_image="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+)
+backup_no_img = Product(
+    title="WIS玻尿酸补水面膜贴片", brand="WIS", category="美妆护肤",
+    promotion_id="P" + "2" * 31, commission_rate="20%", cmm_commission="20%",
+    sales_amount_7d="50w~75w", sales_volume_7d="5000~1w", author_count_7d=42,
+    main_image="",
+)
+sel_obj = Selection(primary=primary_p, backups=[backup_no_img])
+board_res = board_render.render_board({
+    "selection": {},
+    "outputs": {
+        "script_final": script_txt,
+        "shooting_guide": md_shooting,
+        "breakdown_report": "【开场钩子】\n样本做法：特写痛点\n迁移到本品：0-3s微距上脸",
+        "template_a": "## 模板A\n- 0-3s 开场",
+        "template_b": "## 模板B\n- 0-3s 开场",
+        "template_c": "## 模板C\n- 0-3s 开场",
+    },
+    "data_source": {"mode": "chanmama", "source": "chanmama", "from_cache": False},
+    "extras": {},
+}, sel_obj)
+html_out = board_res["dashboard_html"] if isinstance(board_res, dict) else str(board_res)
+
+check("Fix-1① 看板渲染包含真实动作与避坑文本",
+      "手指轻触泛红鼻翼并皱眉看镜头" in html_out and "禁止加美颜磨皮滤镜" in html_out)
+check("Fix-1② S6/S7/S8/S9 未被错误夹死为 50-58s",
+      "模板 A 专用（15-35s）" in html_out
+      and "模板 C 专用（3-15s）" in html_out
+      and "模板 B/C 共用（35-50s）" in html_out
+      and "模板 C 专用（0-3s）" in html_out
+      and "（0-58s 全程穿插）" in html_out)
+check("Fix-1③ 无图备选渲染紧凑 no-img 样式且保留 img-ph",
+      "good  no-img" in html_out or "no-img" in html_out and "img-ph" in html_out)
+
+
+# ============================================================ 2. 1主+6子按账号绑定独立蝉妈妈Key
+admin_row = admin_router.create_user(
+    admin_router.UserCreateIn(username="boss_admin", password="Password123", role="admin"),
+    {"id": 1, "username": "root", "role": "admin"},
+    conn,
+)
+# 设置全局主 Key
+with closing(connect()) as c2:
+    cm_enc = admin_router.encrypt_secret("ak_main_global")
+    c2.execute(
+        "INSERT INTO api_keys (label, provider, base_url, model, key_encrypted, is_active)"
+        " VALUES ('主账号Key', 'chanmama', '', '', ?, 0)",
+        (cm_enc,),
+    )
+    c2.commit()
+
+sub1 = admin_router.create_user(
+    admin_router.UserCreateIn(
+        username="daren_sub1", password="Password123", role="staff",
+        chanmama_key="  CMM_API_KEY=ak_sub_one_key  ",
+    ),
+    {"id": admin_row["id"], "username": "boss_admin", "role": "admin"},
+    conn,
+)
+sub2 = admin_router.create_user(
+    admin_router.UserCreateIn(username="daren_sub2", password="Password123", role="staff"),
+    {"id": admin_row["id"], "username": "boss_admin", "role": "admin"},
+    conn,
+)
+admin_router.set_user_chanmama_key(
+    sub2["id"],
+    admin_router.UserChanmamaKeyIn(api_key="Bearer ak_sub_two_key"),
+    {"id": admin_row["id"], "username": "boss_admin", "role": "admin"},
+    conn,
+)
+sub3 = admin_router.create_user(
+    admin_router.UserCreateIn(username="daren_sub3_fallback", password="Password123", role="staff"),
+    {"id": admin_row["id"], "username": "boss_admin", "role": "admin"},
+    conn,
+)
+
+with cm.user_key_context(sub1["id"]):
+    k1, src1 = cm.resolve_key(conn)
+with cm.user_key_context(sub2["id"]):
+    k2, src2 = cm.resolve_key(conn)
+with cm.user_key_context(sub3["id"]):
+    k3, src3 = cm.resolve_key(conn)
+
+check("子账号1独立Key自动清洗前缀并生效", k1 == "ak_sub_one_key" and "daren_sub1" in src1, f"{k1} / {src1}")
+check("子账号2独立Key绑定生效", k2 == "ak_sub_two_key" and "daren_sub2" in src2, f"{k2} / {src2}")
+check("未绑Key子账号3自动回退全局主Key", k3 == "ak_main_global" and src3 == "后台加密存储", f"{k3} / {src3}")
+
+users_list = admin_router.list_users({"id": admin_row["id"], "role": "admin"}, conn)
+users_dump = json.dumps(users_list, ensure_ascii=False)
+check("账号列表仅返回掩码绝不泄露明文Key",
+      "ak_sub_one_key" not in users_dump and "ak_sub_two_key" not in users_dump
+      and any(u["username"] == "daren_sub1" and u["has_chanmama_key"] for u in users_list))
+
+
+# ============================================================ 3. 蝉选 MCP OAuth 2.1 + 自动续期 + 自动补价补双佣
+class _FakeResp:
+    def __init__(self, status_code: int, body, headers: dict | None = None):
+        self.status_code = status_code
+        self._body = body
+        self.headers = headers or {"content-type": "application/json"}
+        self.text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False)
+
+    def json(self):
+        return json.loads(self.text) if isinstance(self._body, str) else self._body
+
+
+oauth_calls = []
+
+
+def fake_cx_http_post(url: str, **kwargs):
+    oauth_calls.append(url)
+    if url.endswith("/oauth/register"):
+        return _FakeResp(201, {"client_id": "cx_dyn_client_01", "client_secret": ""})
+    if url.endswith("/oauth/token"):
+        data = kwargs.get("data") or {}
+        if data.get("grant_type") == "authorization_code":
+            return _FakeResp(200, {
+                "access_token": "cx_tok_initial_1234",
+                "refresh_token": "cx_ref_token_5678",
+                "expires_in": 60,  # 触发 120s 临期自动续期
+                "scope": "products_orders.read",
+            })
+        if data.get("grant_type") == "refresh_token":
+            return _FakeResp(200, {
+                "access_token": "cx_tok_refreshed_9999",
+                "refresh_token": "cx_ref_token_rotated",
+                "expires_in": 7200,
+            })
+    if url.endswith("/mcp"):
+        rpc = kwargs.get("json") or {}
+        method = rpc.get("method")
+        auth_h = (kwargs.get("headers") or {}).get("Authorization", "")
+        if method == "initialize":
+            return _FakeResp(
+                200,
+                {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-03-26"}},
+                headers={"content-type": "application/json", "Mcp-Session-Id": "sess-cx-1"},
+            )
+        if method == "notifications/initialized":
+            return _FakeResp(202, {})
+        if method == "tools/call":
+            # 验证已用自动续期后的新 token
+            assert auth_h == "Bearer cx_tok_refreshed_9999", f"unexpected auth: {auth_h}"
+            sse = 'event: message\ndata: ' + json.dumps({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {
+                    "structuredContent": {
+                        "products": [
+                            {
+                                "name": "丸美四抗4.0水乳护肤套装紧致抗皱保湿",
+                                "detail_url": "https://cx.chanxuan.com/item/3632234840075719990",
+                                "price_yuan": 199.0,
+                                "sales_7d": 18500,
+                                "cos_ratio": 0.05,
+                                "activity_cos_ratio": 0.30,
+                                "jx_status": 2,
+                                "total_stock": 860,
+                                "activity_expire": "2027-06-30",
+                            }
+                        ]
+                    }
+                },
+            }, ensure_ascii=False) + "\n\n"
+            return _FakeResp(200, sse, headers={"content-type": "text/event-stream"})
+    raise AssertionError(f"Unexpected URL: {url}")
+
+
+started = cx.start_oauth(conn, "https://workbench.example.com/api/chanxuan/oauth/callback", http_post=fake_cx_http_post)
+check("蝉选 OAuth 动态注册并生成 PKCE S256 授权链接",
+      "code_challenge_method=S256" in started["authorize_url"]
+      and "client_id=cx_dyn_client_01" in started["authorize_url"])
+
+st_after = cx.complete_oauth_callback(conn, "auth_code_ok", started["state"], http_post=fake_cx_http_post)
+check("蝉选 OAuth 回调加密落库且状态只回掩码",
+      st_after["connected"] is True and "1234" in st_after["token_masked"]
+      and "cx_tok_initial_1234" not in json.dumps(st_after))
+
+cand_to_enrich = Product(
+    title="丸美四抗4.0水乳护肤套装", brand="丸美", category="美妆护肤",
+    promotion_id="M" + "9" * 31,
+    product_link="https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3632234840075719990",
+    commission_rate="30%", cmm_commission="30%",
+    sales_amount_7d="100w+", sales_volume_7d="1w~2.5w", author_count_7d=95,
+)
+enriched_n = cx.enrich_candidates(conn, [cand_to_enrich], http_post=fake_cx_http_post)
+check("蝉选自动续期并补齐真实售价、公开佣金率、高佣落差与库存",
+      enriched_n == 1
+      and cand_to_enrich.actual_price == 199.0
+      and cand_to_enrich.price == 199
+      and cand_to_enrich.public_commission_rate == "5%"
+      and cand_to_enrich.commission_gap_percentage_points == 25.0
+      and cand_to_enrich.commission_gap_risk_level == "high"
+      and cand_to_enrich.total_stock == 860,
+      str(cand_to_enrich.as_dict()))
+
+card_view = board_render._product_card(cand_to_enrich, "主推", True)
+check("看板核对清单来源友好汉化为蝉选货盘",
+      any(it.get("source_label") == "蝉选货盘" for it in card_view["manual_checklist"]),
+      str(card_view["manual_checklist"]))
+
+
+# ============================================================ 4. Fix-2 两阶段定品后放行实时视频漏斗 + 达人免手填一键确认
+conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('data_source_mode', 'chanmama')")
+conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('admission_gate_mode', 'warn')")
+conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('basic_info_backfill', 'off')")
+conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('chanmama_order_profile', 'off')")
+conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('chanmama_channel_metrics', 'off')")
+conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('chanmama_commerce_authors', 'off')")
+conn.execute("INSERT OR REPLACE INTO api_keys (label, provider, model, is_active) VALUES ('mock-llm', 'mock', 'mock', 1)")
+conn.commit()
+
+# 为 sub1 的专属 Key 注入包含视频漏斗接口的权限快照
+cm_perm.store_snapshot(conn, "ak_sub_one_key", {
+    "rights": {"product_related_commerce_video_list": {}},
+})
+
+video_funnel_calls = []
+
+
+def fake_video_funnel(mode, primary, db_conn, *, reuse_cache=False, **kw):
+    video_funnel_calls.append({"mode": mode, "reuse_cache": reuse_cache, "key": cm.resolve_key(db_conn)[0]})
+    return cm_videos.VideoBenchmarkResult(
+        videos=[{"rank": 1, "title": "实测同款爆款视频", "video_id": "v1", "author": "美妆达人A",
+                 "sales_range": "10w~25w", "duration": "42", "sample_level": "同款成交"}],
+        source="chanmama_funnel",
+        note="Tier 1 同款成交实测命中",
+        stat_window="近7天",
+        evidence="实测证据",
+        method={},
+    )
+
+
+def fake_resolve_candidates(mode, inp, db_conn, **kw):
+    shared = dict(
+        category="美妆护肤", commission_rate="30%", search_commission_status="returned",
+        chanxuan_commission_rate="30%", stat_period="week", activity_commission_rate=30,
+        public_commission_amount="9.90", jx_status=2, activity_commission_source="jx_cos_ratio",
+        sales_amount_7d="50000", video_count_7d=8, author_channel_sales_7d="50000",
+        author_count_7d=6, shop_score=4.8, good_rate=99,
+        detail_url="https://haohuo.jinritemai.com/ecommerce/trade/detail/index.html?id=3632234840075719990",
+        service_guarantees=["运费险"],
+    )
+    p_main = Product("珀莱雅水感舒缓修护精华液", brand="珀莱雅", promotion_id="M" + "9" * 31, **shared)
+    return cm.ChanmamaResult(products=[p_main], source="chanmama", from_cache=False, fetched_at=time.time(), note="实时")
+
+
+async def _clean_fake_chat(cfg_obj, messages, **kwargs):
+    res = await fake_chat(cfg_obj, messages, **kwargs)
+    res.text = res.text.replace("到手价：189元", "活动以页面为准").replace("到手价：159元", "活动以页面为准")
+    return res
+
+
+with patch.object(cm, "credit_snapshot", return_value={"total": 200.0}), \
+     patch.object(cm, "resolve_candidates", side_effect=fake_resolve_candidates), \
+     patch.object(cx, "enrich_candidates", side_effect=lambda c, prods, **k: sum(1 for p in prods if cx.apply_chanxuan_item(p, {"price_yuan": 129.0, "cos_ratio": 0.20, "activity_cos_ratio": 0.35, "jx_status": 2}))), \
+     patch.object(cm_videos, "resolve_product_video_funnel", side_effect=fake_video_funnel), \
+     patch("app.llm.client.chat", side_effect=_clean_fake_chat):
+    staff_user = {"id": sub1["id"], "username": "daren_sub1", "role": "staff"}
+    created_run = wf_router.create_run(
+        RunInput(selection_mode="two_stage", filter_price_range="50-200元", selection_scenario="短视频"),
+        staff_user,
+    )
+    rid = created_run["run_id"]
+    with wf_run._TASKS_LOCK:
+        t1 = wf_run.TASKS.get(rid)
+    if t1:
+        t1.join(timeout=10)
+
+    r_stage2 = conn.execute("SELECT status, error, selection_checkpoint_json FROM runs WHERE id = ?", (rid,)).fetchone()
+    check("阶段1初筛到达 awaiting_confirmation",
+          r_stage2["status"] == confirmation.AWAITING, f"{r_stage2['status']}: {r_stage2['error']}")
+    cp = json.loads(r_stage2["selection_checkpoint_json"])
+    cid = cp["candidates"][0]["candidate_id"]
+    check("阶段2检查点已自动填好蝉选售价129元与20%公开佣金",
+          cp["candidates"][0]["product"]["actual_price"] == 129.0
+          and cp["candidates"][0]["product"]["public_commission_rate"] == "20%")
+
+    # 达人零手填（verified_fields={}）直接一键确认定品！
+    wf_router.confirm_selection(rid, wf_router.ConfirmSelectionIn(candidate_id=cid, verified_fields={}), staff_user)
+    with wf_run._TASKS_LOCK:
+        t2 = wf_run.TASKS.get(rid)
+    if t2:
+        t2.join(timeout=15)
+
+    r_final = conn.execute("SELECT status, error, result_json FROM runs WHERE id = ?", (rid,)).fetchone()
+    check("达人零手填一键确认定品并成功生成全案",
+          r_final["status"] == "success", r_final["error"])
+    check("Fix-2 两阶段定品后使用该达人专属Key且 reuse_cache=False 实时拉取爆款视频",
+          len(video_funnel_calls) == 1
+          and video_funnel_calls[0]["reuse_cache"] is False
+          and video_funnel_calls[0]["key"] == "ak_sub_one_key",
+          str(video_funnel_calls))
+
+conn.close()
+print(f"\n通过 {passed} 项，失败 {failed} 项（全离线临时库，0 积分）")
+if failures:
+    print("失败明细：" + "；".join(failures))
+sys.exit(1 if failed else 0)

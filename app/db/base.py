@@ -18,6 +18,7 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL CHECK (role IN ('admin', 'staff')),
     is_active INTEGER NOT NULL DEFAULT 1,
     must_change_password INTEGER NOT NULL DEFAULT 0,
+    chanmama_key_encrypted TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_login_at TEXT
 );
@@ -137,9 +138,10 @@ def connect(db_path: Path | None = None) -> sqlite3.Connection:
     path = db_path or settings.db_path
     path.parent.mkdir(parents=True, exist_ok=True)
     # Same request's DB dependency may run in both worker and ASGI threads.
-    conn = sqlite3.connect(str(path), check_same_thread=False)
+    conn = sqlite3.connect(str(path), timeout=30.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=15000")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
@@ -154,6 +156,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                 "role": "TEXT NOT NULL DEFAULT 'staff' CHECK (role IN ('admin', 'staff'))",
                 "is_active": "INTEGER NOT NULL DEFAULT 1",
                 "must_change_password": "INTEGER NOT NULL DEFAULT 0",
+                "chanmama_key_encrypted": "TEXT NOT NULL DEFAULT ''",
                 "created_at": "TEXT",
                 "last_login_at": "TEXT",
             },

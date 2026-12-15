@@ -10,6 +10,7 @@
     <button data-tab="llm" class="on">模型配置</button>
     <button data-tab="words">违禁词库</button>
     <button data-tab="data">数据源</button>
+    <button data-tab="process">流程与运行记录</button>
     <button data-tab="users">账号</button>
     <button data-tab="audit">审计日志</button>
   </div>
@@ -95,6 +96,8 @@
     <input id="minSalesAmount" type="number" min="0" step="1000" value="25000">
     <label>低余额二次确认阈值（分）</label>
     <input id="lowCreditThreshold" type="number" min="0" step="1" value="20">
+    <label>单轮实时取数积分熔断上限（分，0 = 不限；超预算立即中止后续付费接口）</label>
+    <input id="runBudgetMax" type="number" min="0" step="1" value="0">
     <div style="margin-top:10px" class="row">
       <button class="btn" id="saveGuardBtn">保存省积分配置</button>
     </div>
@@ -111,14 +114,54 @@
     </div>
     <p class="muted">Key 只保存在本机 data/ 数据库（Fernet 加密），界面只显示掩码；不允许写入代码、模板或分发包。填一次即可长期使用，重装也不会丢；需要换账号时填新 Key 保存即可覆盖。连接测试若发现输入框里有新 Key，会先保存再测；不填则测试本机已保存的 Key。连接测试调用权限接口，不消耗数据查询积分。</p>
     <div id="dataMsg"></div>
+
+    <hr style="border:none;border-top:1px solid rgba(124,68,184,.15);margin:20px 0">
+    <h3>蝉选货盘直连（管理员一次授权 · 全员自动补齐真实售价与双佣金 · 0 蝉妈妈积分）</h3>
+    <p class="muted">蝉选走官方 MCP OAuth 2.1 授权（支持 Refresh Token 自动静默续期）。管理员在此授权一次后，所有达人选品时系统自动用蝉选补齐 Top 候选品的<b>实际到手价（price_yuan）</b>与<b>常规公开佣金率 vs 蝉选高佣率</b>，达人无需手动查价填表。</p>
+    <div id="chanxuanStatus" class="muted" style="margin-bottom:10px">加载中…</div>
+    <label>选品时自动调用蝉选补价补佣</label>
+    <select id="chanxuanAutoEnrich">
+      <option value="1" selected>开启（推荐：达人定品页自动填好售价与双佣金）</option>
+      <option value="0">关闭</option>
+    </select>
+    <div style="margin-top:10px" class="row">
+      <button type="button" class="btn" id="chanxuanOAuthBtn">一键扫码连接蝉选</button>
+      <button type="button" class="btn ghost" id="testChanxuanBtn">测试蝉选连通性</button>
+      <button type="button" class="btn ghost" id="saveChanxuanToggleBtn">保存补价开关</button>
+      <button type="button" class="btn ghost" id="clearChanxuanBtn">断开蝉选</button>
+    </div>
+    <details style="margin-top:10px">
+      <summary class="muted" style="cursor:pointer;font-size:12px">高级：手动粘贴蝉选 OAuth Access Token（内网/无公网回调时备用）</summary>
+      <label style="margin-top:8px">Access Token</label>
+      <input id="chanxuanManualToken" type="password" autocomplete="off" placeholder="粘贴蝉选 MCP Bearer Token">
+      <label>Refresh Token（可选，填了可自动续期）</label>
+      <input id="chanxuanManualRefresh" type="password" autocomplete="off" placeholder="可选">
+      <div style="margin-top:8px"><button type="button" class="btn ghost small" id="saveChanxuanTokenBtn">保存手动凭证</button></div>
+    </details>
+    <div id="chanxuanMsg"></div>
+  </div>
+  <div id="tab-process" class="card" style="display:none">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px">
+      <div>
+        <h2 style="margin:0">流程与运行记录（历史与接口明细）</h2>
+        <p class="muted" style="margin:4px 0 0" id="processStorageNote">数据仅存储在本机 SQLite 数据库（data/workbench.db），不连接任何云服务器。</p>
+      </div>
+      <button type="button" class="btn ghost small" id="refreshProcessBtn">刷新记录</button>
+    </div>
+    <h3>全员生成历史与步骤耗时</h3>
+    <div id="processRunsList" class="muted">加载中…</div>
+    <h3>蝉妈妈接口调用过程记录</h3>
+    <div id="processCallsList" class="muted">加载中…</div>
   </div>
   <div id="tab-users" class="card" style="display:none">
-    <h2>账号</h2>
+    <h2>账号与子账号专属 Key 管理（支持 1 主 + 6 子独立额度）</h2>
+    <p class="muted">管理员可在此为每个员工账号绑定其专属的蝉妈妈子账号 API Key（Fernet 加密存储、掩码显示）。绑定后，该达人登录选品将<b>独立使用自己的子账号 Key 扣费</b>，同时与团队共享云端本地商品池缓存（他人已拉过的同品类直接 0 积分复用）；未绑专属 Key 的账号默认回退使用「数据源」页的全局主 Key。</p>
     <div id="usersList"></div>
     <h3>新增账号</h3>
-    <label>用户名</label><input id="newUserName">
+    <label>用户名</label><input id="newUserName" placeholder="例：daren01">
     <label>密码（至少 8 位）</label><input id="newUserPass" type="password" autocomplete="off">
-    <label>角色</label><select id="newUserRole"><option value="staff">员工</option><option value="admin">管理员</option></select>
+    <label>角色</label><select id="newUserRole"><option value="staff">员工（达人/运营）</option><option value="admin">管理员</option></select>
+    <label>专属蝉妈妈子账号 API Key（可选，留空则共用全局主 Key）</label><input id="newUserCmmKey" type="password" autocomplete="off" placeholder="从子账号 ai.chanmama.com/setting 复制（自动剥离 CMM_API_KEY= 前缀）">
     <div style="margin-top:10px"><button class="btn" id="userAddBtn">新增账号</button></div>
     <div id="userMsg"></div>
   </div>

@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends
 
 from app import deps
 from app.chanmama import client as cm
+from app.chanmama.schema import preflight_run_estimate
 from app.chanmama.taxonomy import DEFAULT_PRICE
 from app.db.base import connect
 from app.workflow.inputs import RunInput
@@ -29,11 +30,7 @@ def _status_payload(conn) -> dict:
         cfg = cm._live_config(conn)
         configured = True
         key_source = cfg.get("key_source", "")
-        from app.security import mask_stored
-        row = conn.execute(
-            "SELECT key_encrypted FROM api_keys WHERE provider='chanmama' ORDER BY id DESC LIMIT 1"
-        ).fetchone()
-        key_masked = mask_stored(row["key_encrypted"]) if row and row["key_encrypted"] else "（环境变量，未落库）"
+        key_masked = cm.stored_key_masked(conn) or "（环境变量，未落库）"
     except Exception:
         configured = False
     row = conn.execute(
@@ -60,11 +57,19 @@ def _status_payload(conn) -> dict:
             credit_ledger = {**summary, "run_id": last["run_id"]}
     except Exception:
         credit_ledger = None
+    preflight = preflight_run_estimate(
+        conn,
+        basic_info_limit=cm.basic_info_limit(conn),
+        video_detail_limit=cm._int_setting(conn, "chanmama_video_detail_limit", 2),
+        enable_repro=(cm._setting(conn, "enable_trend_and_author_check", "0") == "1"),
+        remaining_credits=(credits.get("total") if isinstance(credits, dict) else None),
+    )
     return {
         "mode": mode,
         "live_configured": configured,
         "credits": credits,
         "credit_ledger": credit_ledger,
+        "preflight": preflight,
         "low_credit_threshold": cm.low_credit_threshold(conn),
         "key_source": key_source,
         "key_masked": key_masked,
@@ -76,6 +81,7 @@ def _status_payload(conn) -> dict:
             "video_detail_limit": cm._int_setting(conn, "chanmama_video_detail_limit", 2),
             "basic_info_limit": cm.basic_info_limit(conn),
             "low_credit_threshold": cm.low_credit_threshold(conn),
+            "run_budget_max": cm.run_budget_max(conn),
             "price_default_mode": cm.price_default_mode(conn),
             "price_defaults": dict(DEFAULT_PRICE),
         },
@@ -106,12 +112,36 @@ def _status_payload(conn) -> dict:
 def chanmama_status(user: dict = Depends(deps.require_password_changed)):
     conn = connect()
     try:
-        payload = _status_payload(conn)
+        with cm.user_key_context(user.get("id")):
+            payload = _status_payload(conn)
         # 员工可见“是否已配置/当前模式/缓存”，但不暴露任何 Key 相关字段（含掩码）
         if user["role"] != "admin":
-            for key in ("key_masked", "key_source", "last_call", "credit_ledger", "guard", "min_commission"):
+            for key in ("key_masked", "key_source", "last_call", "credit_ledger", "guard", "min_commission", "preflight"):
                 payload.pop(key, None)
         return payload
+    finally:
+        conn.close()
+
+
+@router.get("/chanmama/preflight")
+def chanmama_preflight(
+    dual_category: bool = False,
+    enable_repro: bool = False,
+    user: dict = Depends(deps.require_password_changed),
+):
+    """离线算账：按当前省积分配置与历史 credits_log 校准值估算本轮保守积分上限（0 网络请求）。"""
+    conn = connect()
+    try:
+        with cm.user_key_context(user.get("id")):
+            credits = cm.credit_snapshot(conn, ttl=300, force=False) if cm.get_mode(conn) == "chanmama" else None
+            return preflight_run_estimate(
+                conn,
+                dual_category=dual_category,
+                basic_info_limit=cm.basic_info_limit(conn),
+                video_detail_limit=cm._int_setting(conn, "chanmama_video_detail_limit", 2),
+                enable_repro=enable_repro or (cm._setting(conn, "enable_trend_and_author_check", "0") == "1"),
+                remaining_credits=(credits.get("total") if isinstance(credits, dict) else None),
+            )
     finally:
         conn.close()
 
@@ -120,9 +150,10 @@ def chanmama_status(user: dict = Depends(deps.require_password_changed)):
 def chanmama_candidates(user: dict = Depends(deps.require_password_changed)):
     conn = connect()
     try:
-        mode = cm.get_mode(conn)
-        inp = RunInput()
-        result = cm.resolve_candidates(mode, inp, conn)
+        with cm.user_key_context(user.get("id")):
+            mode = cm.get_mode(conn)
+            inp = RunInput()
+            result = cm.resolve_candidates(mode, inp, conn)
         return {
             "source": result.source,
             "from_cache": result.from_cache,

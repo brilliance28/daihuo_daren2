@@ -15,6 +15,7 @@ from fastapi.templating import Jinja2Templates
 from app import deps
 from app.admin.router import auth_router, router as admin_router
 from app.chanmama.router import router as chanmama_router
+from app.chanxuan.router import public_router as chanxuan_public_router, router as chanxuan_router
 from app.history.router import router as history_router
 from app.workflow.router import router as workflow_router
 
@@ -42,6 +43,8 @@ app.include_router(admin_router, prefix="/api", dependencies=[Depends(deps.requi
 app.include_router(history_router, prefix="/api", dependencies=[Depends(deps.require_password_changed)])
 app.include_router(workflow_router, prefix="/api", dependencies=[Depends(deps.require_password_changed)])
 app.include_router(chanmama_router, prefix="/api", dependencies=[Depends(deps.require_password_changed)])
+app.include_router(chanxuan_public_router, prefix="/api")
+app.include_router(chanxuan_router, prefix="/api", dependencies=[Depends(deps.require_admin)])
 
 app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="static")
 templates = Jinja2Templates(directory=ROOT / "app" / "templates")

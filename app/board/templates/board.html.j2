@@ -127,6 +127,14 @@ body[data-view="creator"] .creator-only{display:block !important}
 .good .flag{position:absolute;top:12px;left:12px;z-index:2;background:var(--rose);color:#fff;font-size:11px;font-weight:700;padding:3px 9px;border-radius:999px;letter-spacing:.02em}
 .good .flag.alt{background:#fff;color:var(--neu);border:1px solid var(--line)}
 .good .pic{position:relative;width:100%;aspect-ratio:1/1;border-radius:10px;overflow:hidden;background:#FAFAF9;border:1px solid var(--line)}
+.good.no-img .pic{aspect-ratio:auto;height:48px;background:linear-gradient(90deg,#FFF7F8 0%,#F8FAFC 100%);border-style:dashed}
+.good.no-img .img-ph{justify-content:flex-start;padding-left:70px;background:transparent}
+.good.no-img .img-ph-in{flex-direction:row;gap:8px;font-size:11.5px;color:var(--mut)}
+.good.no-img .img-ph-in br{display:none}
+.good.no-img .img-ph-in i{margin-left:4px;font-size:11px}
+.good.no-img .ph-lip{width:18px;height:18px;flex-shrink:0}
+.good.no-img .ph-lip:after{width:8px}
+.good.no-img .image-placeholder-label{display:none}
 .good .pic img{width:100%;height:100%;object-fit:cover;display:block}
 .good .pic img[hidden],.image-fallback[hidden]{display:none!important}
 .image-fallback{position:absolute;inset:0}
@@ -481,7 +489,7 @@ footer{margin-top:40px;padding-top:18px;border-top:1px solid var(--line);color:v
 
     <div class="goods">
       {% for c in cards %}
-      <article class="good {% if c.is_primary %}primary{% endif %}">
+      <article class="good {% if c.is_primary %}primary{% endif %}{% if not c.img %} no-img{% endif %}">
         <span class="flag {% if not c.is_primary %}alt{% endif %}">{{ c.rank_label }}</span>
         <div class="pic">
           {% if c.img %}<img src="{{ c.img }}" alt="{{ c.name }}" loading="lazy" referrerpolicy="no-referrer" data-product-image>

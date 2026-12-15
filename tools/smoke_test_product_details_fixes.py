@@ -357,12 +357,17 @@ class GateDiagnostics(unittest.TestCase):
         self.e2e.prepare(db, root / "source.db")
         with sqlite3.connect(db) as c:
             self.assertEqual(c.execute("SELECT max_retries FROM api_keys").fetchone()[0], 2)
-            self.assertEqual(c.execute("SELECT value FROM settings WHERE key='chanmama_max_retries'").fetchone()[0], "0")
+            self.assertEqual(c.execute("SELECT value FROM settings WHERE key='chanmama_max_retries'").fetchone()[0], "2")
         c.close()
         original = cm._request_with_retry
         self.sender.side_effect = cm.httpx.ConnectError("offline")
         with self.e2e._single_attempt(cm, self.report), self.assertRaises(cm.httpx.ConnectError):
-            cm._request_with_retry(cm.httpx.post, "https://example.invalid", max_retries=3, json={"api": "test"})
+            cm._request_with_retry(cm.httpx.post, "https://example.invalid", max_retries=5, json={"api": "test"})
+        self.assertEqual(self.sender.call_count, 3)
+        self.sender.reset_mock()
+        self.sender.side_effect = cm.httpx.ReadTimeout("timeout")
+        with self.e2e._single_attempt(cm, self.report), self.assertRaises(cm.httpx.ReadTimeout):
+            cm._request_with_retry(cm.httpx.post, "https://example.invalid", max_retries=5, json={"api": "test"})
         self.sender.assert_called_once()
         self.assertIs(cm._request_with_retry, original)
 

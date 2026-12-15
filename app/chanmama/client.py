@@ -37,6 +37,7 @@ import threading
 import time
 import httpx
 from dataclasses import asdict, dataclass, field
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from urllib.parse import parse_qs, urlparse
@@ -61,6 +62,13 @@ from app.workflow.inputs import (
 from app.workflow.products import PRICE_GUIDANCE, Product, parse_candidates, pick_product_image
 from app.workflow.rules import interval_lower
 from app import observability
+from app.chanmama.schema import (
+    BudgetExceeded,
+    PointsBudget,
+    SchemaViolationError,
+    calibrated_costs_from_db,
+    validate_query,
+)
 
 DEFAULT_TTL_MIN = 60
 # 后台「缓存时长」三档：60 分钟 / 24 小时 / 7 天。默认 60 分钟；
@@ -133,6 +141,15 @@ def basic_info_limit(conn: sqlite3.Connection, default: int = 1) -> int:
 def price_default_mode(conn: sqlite3.Connection) -> str:
     """未提价格时：auto=按类目分档（默认）/ none=不限价格。"""
     return (_setting_raw(conn, "chanmama_price_default_mode", "auto") or "auto").strip()
+
+
+def run_budget_max(conn: sqlite3.Connection) -> float:
+    """单轮蝉妈妈实时调用积分硬上限（分），<=0 表示不启用预算熔断。"""
+    try:
+        v = float(_setting_raw(conn, "chanmama_run_budget_max", "0"))
+    except (TypeError, ValueError):
+        v = 0.0
+    return max(0.0, v)
 
 
 _KEY_PREFIX = re.compile(r"^(?:CMM_API_KEY\s*=\s*|BEARER\s+)", re.I)
@@ -626,11 +643,15 @@ _LEDGER = threading.local()
 
 
 def ledger_begin(conn: sqlite3.Connection, run_id: int, snapshot: bool = True) -> None:
-    """标记本轮 run_id，并（可选）记一条 benchmark 余额。
+    """标记本轮 run_id，初始化单轮积分预算守卫，并（可选）记一条 benchmark 余额。
 
     snapshot=False 用于断点续跑/复用缓存：此时不发起任何蝉妈妈请求。
     """
     _LEDGER.run_id = run_id
+    _LEDGER.budget = PointsBudget(
+        limit=run_budget_max(conn),
+        cost_override=calibrated_costs_from_db(conn),
+    )
     if not snapshot:
         return
     try:
@@ -649,10 +670,33 @@ def ledger_begin(conn: sqlite3.Connection, run_id: int, snapshot: bool = True) -
 
 def ledger_end() -> None:
     _LEDGER.run_id = None
+    _LEDGER.budget = None
 
 
 def current_run_id() -> int | None:
     return getattr(_LEDGER, "run_id", None)
+
+
+def current_budget() -> PointsBudget | None:
+    return getattr(_LEDGER, "budget", None)
+
+
+def set_current_user_id(user_id: int | None) -> None:
+    _LEDGER.user_id = user_id
+
+
+def current_user_id() -> int | None:
+    return getattr(_LEDGER, "user_id", None)
+
+
+@contextmanager
+def user_key_context(user_id: int | None):
+    prev = getattr(_LEDGER, "user_id", None)
+    _LEDGER.user_id = user_id
+    try:
+        yield
+    finally:
+        _LEDGER.user_id = prev
 
 
 def credit_total_from_fields(score: object, decimal: object) -> float | None:
@@ -767,12 +811,26 @@ def last_ledger_row(conn: sqlite3.Connection) -> dict | None:
     return dict(row) if row else None
 
 
-def resolve_key(conn: sqlite3.Connection) -> tuple[str, str]:
-    """取蝉妈妈 API Key：优先管理员后台录入（加密），其次本机开发环境变量。
+def resolve_key(conn: sqlite3.Connection, user_id: int | None = None) -> tuple[str, str]:
+    """取蝉妈妈 API Key：优先当前登录账号绑定的专属子账号 Key，其次后台全局主 Key，最后本机环境变量。
 
     环境变量只用于本机联调，绝不落库、不写文件、不进分发包。
     """
     from app.security import decrypt_secret
+
+    uid = user_id if user_id is not None else current_user_id()
+    if uid is not None:
+        try:
+            u_row = conn.execute(
+                "SELECT username, chanmama_key_encrypted FROM users WHERE id = ?",
+                (uid,),
+            ).fetchone()
+            if u_row and u_row["chanmama_key_encrypted"]:
+                u_key = normalize_api_key(decrypt_secret(u_row["chanmama_key_encrypted"]))
+                if u_key:
+                    return u_key, f"账号专属加密存储（{u_row['username']}）"
+        except Exception:
+            pass
 
     row = conn.execute(
         "SELECT * FROM api_keys WHERE provider = 'chanmama' ORDER BY id DESC LIMIT 1"
@@ -785,18 +843,29 @@ def resolve_key(conn: sqlite3.Connection) -> tuple[str, str]:
     if env_key:
         return env_key, "本机环境变量（仅开发联调，不会保存）"
     raise NotConfiguredError(
-        "蝉妈妈实时接口未接通：API Key 未配置。请在后台「数据源」页由管理员录入（加密存储、掩码显示），"
+        "蝉妈妈实时接口未接通：API Key 未配置。请在后台「数据源」或「账号」页由管理员录入（加密存储、掩码显示），"
         "或在开发联调环境设置环境变量 CMM_API_KEY。"
     )
 
 
-def stored_key_masked(conn: sqlite3.Connection) -> str:
-    """库里那条 chanmama Key 的掩码（供界面显示「本次用的是哪个 Key」）。
+def stored_key_masked(conn: sqlite3.Connection, user_id: int | None = None) -> str:
+    """当前生效 chanmama Key 的掩码（优先账号专属子账号 Key，其次全局主 Key）。
 
     只回掩码，绝不回明文；未落库（走环境变量）时返回空串。
     """
     from app.security import mask_stored
 
+    uid = user_id if user_id is not None else current_user_id()
+    if uid is not None:
+        try:
+            u_row = conn.execute(
+                "SELECT chanmama_key_encrypted FROM users WHERE id = ?",
+                (uid,),
+            ).fetchone()
+            if u_row and u_row["chanmama_key_encrypted"]:
+                return mask_stored(u_row["chanmama_key_encrypted"])
+        except Exception:
+            pass
     try:
         row = conn.execute(
             "SELECT key_encrypted FROM api_keys WHERE provider = 'chanmama'"
@@ -1428,6 +1497,22 @@ class ChanmamaClient:
         started = time.perf_counter()
         duration_ms = lambda: int((time.perf_counter() - started) * 1000)
         try:
+            query = validate_query(api, query)
+        except SchemaViolationError as exc:
+            message = str(exc)
+            _log_api_failure(conn, api, query, {"schema_error": message},
+                             None, duration_ms(), message)
+            raise _mark_logged(ChanmamaError(message)) from exc
+        budget = current_budget()
+        if budget is not None:
+            try:
+                budget.check_before_call(api, pages=1)
+            except BudgetExceeded as exc:
+                message = str(exc)
+                _log_api_failure(conn, api, query, {"budget_exceeded": message},
+                                 None, duration_ms(), message)
+                raise _mark_logged(ChanmamaError(message)) from exc
+        try:
             resp = _request_with_retry(
                 httpx.post, cfg["base_url"] + EXECUTE_PATH,
                 max_retries=0 if api in DETAIL_SINGLE_ATTEMPT_APIS else DEFAULT_MAX_RETRIES,
@@ -1487,7 +1572,10 @@ class ChanmamaClient:
             # 保留原始网关 code，供精准子类目 -1 的 0 积分安全回退识别
             setattr(err, "api_code", result.get("code"))
             raise _mark_logged(err)
-        _record_credit(conn, result, api)
+        credit_rec = _record_credit(conn, result, api)
+        if budget is not None:
+            delta = credit_rec.get("delta") if isinstance(credit_rec, dict) else None
+            budget.charge(api, actual_delta=delta, pages=1)
         if api in DETAIL_SINGLE_ATTEMPT_APIS:
             observability.capture(api, {}, {"code": 0, "schema_summary_only": True})
         else:
