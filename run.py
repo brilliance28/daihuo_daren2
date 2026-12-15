@@ -254,7 +254,8 @@ def main() -> int:
     except Exception:
         pass
 
-    threading.Thread(target=_open_when_ready, args=(url,), daemon=True).start()
+    if os.environ.get("WB_NO_BROWSER") != "1":
+        threading.Thread(target=_open_when_ready, args=(url,), daemon=True).start()
 
     import uvicorn
 

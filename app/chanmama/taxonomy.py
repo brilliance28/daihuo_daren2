@@ -176,7 +176,21 @@ def selection_for(inp):
     return BeautySelection(keywords=(explicit,) if explicit else ())
 
 
-_NON_BEAUTY = {clean(x) for x in "服饰 鞋靴 食品 饮料 数码 家电 居家日用 纸品 宠物 玩具 母婴 运动户外 内衣 手机 家纺 箱包 个人清洁".split()}
+_CROSS_JUNK_APPLIANCES = {
+    clean(x)
+    for x in (
+        "甩脂机",
+        "电子计步器",
+        "计步器",
+        "汗蒸袋",
+        "干身器",
+        "智能加热帽",
+        "电动瘦身/腰/腿仪器",
+        "电动瘦身仪",
+    )
+}
+_NON_BEAUTY = {clean(x) for x in "服饰 鞋靴 食品 饮料 数码 家电 居家日用 纸品 宠物 玩具 母婴 运动户外 内衣 手机 家纺 箱包 个人清洁".split()} | _CROSS_JUNK_APPLIANCES
+_CANONICAL_L3 = {clean(name): name for name in _LEAVES}
 
 
 def product_taxonomy(product):
@@ -187,15 +201,30 @@ def product_taxonomy(product):
     split_parts = lambda value: set(filter(None, re.split(r"[-—>｜|,，:：]+", value)))
     category_parts, path_parts = split_parts(raw_category), split_parts(raw_path)
     parts = category_parts | path_parts
-    if cid in BEAUTY_EXCLUDED_IDS or parts & BEAUTY_EXCLUDED_IDS or parts & _NON_BEAUTY:
+    if (
+        cid in BEAUTY_EXCLUDED_IDS
+        or parts & BEAUTY_EXCLUDED_IDS
+        or parts & _NON_BEAUTY
+        or any(junk in title for junk in _CROSS_JUNK_APPLIANCES)
+    ):
         return set(), set(), True
 
     def classify(parts):
         # 分支的全名不是同名三级节点（如二级官方短名「美妆工具」）。
         branches = {_BRANCH_NAMES[p] for p in parts if p in _BRANCH_NAMES}
         branches.update(branch for branch, (official_id, _) in BEAUTY_BRANCHES.items() if official_id in parts)
-        leaves = {leaf for part in parts if part not in _BRANCH_NAMES
-                  for _, _, term in _matches(part, _ALIASES) for leaf in _ALIASES[term]}
+        explicit_l3 = {_CANONICAL_L3[p] for p in parts if p in _CANONICAL_L3 and p not in _BRANCH_NAMES}
+        leaves = set(explicit_l3)
+        for part in parts:
+            if part in _BRANCH_NAMES:
+                continue
+            for _, _, term in _matches(part, _ALIASES):
+                candidates = set(_ALIASES[term])
+                # 重名四级（如「彩妆盘」同时存在于「面部彩妆」与「彩妆套装类」）：若路径已给出父级三级节点，严格绑定该父级
+                if explicit_l3 and (candidates & explicit_l3):
+                    leaves.update(candidates & explicit_l3)
+                else:
+                    leaves.update(candidates)
         leaves.update(name for name, (_, leaf) in _LEAVES.items() if leaf.official_id in parts and leaf.official_id)
         if BEAUTY_DETAIL_IDS["贴片面膜"] in parts:
             leaves.add("面部护肤")

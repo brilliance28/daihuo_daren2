@@ -556,6 +556,49 @@ check("V6④ 工作台模板与脚本已挂载 29 类目搜索、本地商品池
       all(hook in idx_html_txt for hook in ("subCategorySearch", "taxonomyLeafGrid", "poolDrawer", "relaxRerunBtn"))
       and all(fn in app_js_txt for fn in ("/api/chanmama/taxonomy", "/api/chanmama/pool", "relaxAndRerunZeroCredit")))
 
+# 5.5 《美妆护肤完整品类总表.xlsx》四级词库、跨界电器黑名单、彩妆盘重名路径防撞与异地热更新脚本校验
+from app.chanmama import taxonomy as cm_tax  # noqa: E402
+from app.workflow import selection_plan as sel_plan  # noqa: E402
+
+med_products = [
+    Product("重组胶原蛋白敷料贴", category="面部护肤", public_commission_rate="25%", search_commission_status="returned", stat_period="week", sales_amount_7d="5w~10w"),
+    Product("医用透明质酸敷料修复贴", category="面部护肤", public_commission_rate="25%", search_commission_status="returned", stat_period="week", sales_amount_7d="5w~10w"),
+    Product("无菌液体敷料喷雾", category="面部护肤", public_commission_rate="25%", search_commission_status="returned", stat_period="week", sales_amount_7d="5w~10w"),
+]
+check("Excel① 胶原蛋白/透明质酸/液体敷料均命中「医用敷料」高危严审并在常规初筛默认隔离",
+      all("医用敷料" in cm_tax.strict_categories(mp) for mp in med_products)
+      and sel_plan.select_plan(med_products).exhausted)
+
+junk_appliances = ["家用懒人甩脂机", "运动电子计步器", "家用远红外汗蒸袋", "浴室立式干身器", "发膜智能加热帽", "电动瘦身仪揉腹仪"]
+check("Excel② 美容/美体电器下 6 类跨界杂项全部硬拦截（blocked=True）",
+      all(cm_tax.product_taxonomy(Product(name, category="美妆工具/美容仪器 > 美容/美体电器"))[2] is True for name in junk_appliances))
+
+_, leaves_face_palette, blk1 = cm_tax.product_taxonomy(
+    Product("四色修容高光综合盘", category_path="美妆护肤 > 彩妆/香水 > 面部彩妆 > 彩妆盘")
+)
+_, leaves_set_palette, blk2 = cm_tax.product_taxonomy(
+    Product("全套新手多用大彩盘", category_path="美妆护肤 > 彩妆/香水 > 彩妆套装类 > 彩妆盘")
+)
+parsed_palette = cm_tax.parse_beauty("想带一款新手好用的彩妆盘")
+check("Excel③ 重名项「彩妆盘」按全路径精准绑定父级且单搜词同时覆盖双分支",
+      not blk1 and leaves_face_palette == {"面部彩妆"}
+      and not blk2 and leaves_set_palette == {"彩妆套装类"}
+      and set(parsed_palette["category_l3_list"]) >= {"面部彩妆", "彩妆套装类"},
+      f"face={leaves_face_palette}, set={leaves_set_palette}, parsed={parsed_palette}")
+
+check("Excel④ 四级高频新词（次抛精华/眉毛雨衣/假睫毛/黑头仪/修眉刀）精准归位三级类目",
+      "面部护肤" in cm_tax.parse_beauty("次抛精华")["category_l3_list"]
+      and "眼部彩妆" in cm_tax.parse_beauty("眉毛雨衣")["category_l3_list"]
+      and "美妆工具" in cm_tax.parse_beauty("假睫毛")["category_l3_list"]
+      and "面部美容仪器" in cm_tax.parse_beauty("黑头仪")["category_l3_list"]
+      and "美容/美体电器" in cm_tax.parse_beauty("电动修眉刀")["category_l3_list"])
+
+check("异地公网测试与无感热更新不换网址脚本齐备",
+      (ROOT / "启动异地公网测试.bat").is_file()
+      and (ROOT / "热更新重启服务_网址不变.bat").is_file()
+      and (ROOT / "tools" / "remote_test_ctl.py").is_file()
+      and (ROOT / "docs" / "三人异地零服务器公网测试操作指南.md").is_file())
+
 conn.close()
 print(f"\n通过 {passed} 项，失败 {failed} 项（全离线临时库，0 积分）")
 if failures:
