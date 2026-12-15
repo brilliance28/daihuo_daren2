@@ -599,6 +599,57 @@ check("异地公网测试与无感热更新不换网址脚本齐备",
       and (ROOT / "tools" / "remote_test_ctl.py").is_file()
       and (ROOT / "docs" / "三人异地零服务器公网测试操作指南.md").is_file())
 
+# 5.6 V6.1 Step 2.5（2.5A POST /api/chat 三档意图 + 10轮截断 + 增量改参 & 2.5B 左右分屏 DOM/脚本钩子）
+import asyncio  # noqa: E402
+from app.workflow import chat as wf_chat  # noqa: E402
+
+r_chat = asyncio.run(wf_chat.run_advisor_chat(wf_chat.ChatRequestIn(
+    messages=[wf_chat.ChatMessageIn(role="user", content="你好")],
+)))
+check("Step2.5A① 闲聊问候识别为 chat 意图且 extracted_params 为空不报错",
+      r_chat["intent"] == "chat" and r_chat["extracted_params"] == {} and bool(r_chat["reply"]),
+      str(r_chat))
+
+r_explore = asyncio.run(wf_chat.run_advisor_chat(wf_chat.ChatRequestIn(
+    messages=[wf_chat.ChatMessageIn(role="user", content="秋冬换季新手美妆号带什么好出单？")],
+), chat_fn=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline-rules"))))
+check("Step2.5A② 选题咨询识别为 explore 意图并返回顾问建议",
+      r_explore["intent"] == "explore" and bool(r_explore["reply"]),
+      str(r_explore))
+
+r_select = asyncio.run(wf_chat.run_advisor_chat(wf_chat.ChatRequestIn(
+    messages=[wf_chat.ChatMessageIn(role="user", content="想带一款 100 元以内的敏感肌修护面霜，佣金 25% 以上")],
+), chat_fn=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline-rules"))))
+check("Step2.5A③ 明确选品识别为 select 意图并精准提取护肤/价格/佣金",
+      r_select["intent"] == "select"
+      and r_select["extracted_params"].get("category") == "美妆护肤"
+      and r_select["extracted_params"].get("filter_price_range") == "0-100元"
+      and r_select["extracted_params"].get("filter_min_commission") == "25",
+      str(r_select))
+
+long_msgs = [wf_chat.ChatMessageIn(role="user" if i % 2 == 0 else "assistant", content=f"消息{i}") for i in range(24)]
+long_msgs.append(wf_chat.ChatMessageIn(role="user", content="预算压到 80 元以内，不要面霜要防晒"))
+r_inc = asyncio.run(wf_chat.run_advisor_chat(wf_chat.ChatRequestIn(
+    messages=long_msgs,
+    current_params={"category": "美妆护肤", "sub_category": "面霜", "filter_min_commission": "25"},
+    in_split_mode=True,
+), chat_fn=lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline-rules"))))
+check("Step2.5A④ 分屏多轮补话『不要面霜要防晒』精准替换细分词、保留增量且截断最近 10 轮(20条)",
+      r_inc["intent"] == "select"
+      and r_inc["truncated_messages"] == 20
+      and r_inc["extracted_params"].get("sub_category") == "防晒"
+      and r_inc["extracted_params"].get("filter_price_range") == "0-80元"
+      and "filter_min_commission" not in r_inc["extracted_params"],
+      str(r_inc))
+
+idx_v25 = (ROOT / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+js_v25 = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+css_v25 = (ROOT / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+check("Step2.5B⑤ 前端居中聊天 (.stage1-center) ↔ 左右分屏 (.stage1-split) 与增量高亮钩子完备",
+      all(h in idx_v25 for h in ("stage1Shell", "stage1-center", "chatStream", "chatSendBtn", "newChatBtn", "toggleSplitBtn"))
+      and all(h in js_v25 for h in ("/api/chat", "explore-to-select-btn", "applyIncrementalChatParams", "manualEditedSlots"))
+      and ".stage1-shell.stage1-split" in css_v25 and ".slot-card.is-updated" in css_v25)
+
 conn.close()
 print(f"\n通过 {passed} 项，失败 {failed} 项（全离线临时库，0 积分）")
 if failures:

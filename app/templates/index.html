@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>美妆带货智能体工作台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261215v7">
+  <link rel="stylesheet" href="/static/styles.css?v=20261215v8">
 </head>
 <body>
   <header>
@@ -121,101 +121,125 @@
     <!-- 四阶段渐进式工作台 -->
     <div id="workbench" style="display:none">
 
-      <!-- ==================== 阶段 1｜居中聚焦输入与动态槽位确认卡 ==================== -->
+      <!-- ==================== 阶段 1｜居中多轮顾问聊天 ↔ 左右分屏选品（Step 2.5） ==================== -->
       <section id="stage1" class="stage-view">
-        <div class="stage1-shell">
-          <div class="card hero-card sheen-card">
-            <h2 class="hero-heading">先说一句想带什么品</h2>
-            <p class="hero-sub">不必提前整理完整参数。写下大概品类、价位、功效或场景，系统会先提取条件并标明来源，再进入人工定品与全案生成。</p>
+        <div class="stage1-shell stage1-center" id="stage1Shell">
 
-            <textarea id="chatRequest" class="chat-input" rows="3" placeholder="例：想带一款 100 元以内的修护精华，常规佣金至少 20%，近 7 天卖得稳，适合换季敏感肌"></textarea>
-
-            <div class="prompt-chips" id="promptChips" aria-label="快捷示例短句">
-              <button type="button" class="prompt-chip" data-sample="最近想带一款 100 元以内的敏感肌修护精华，常规佣金 20% 以上，近 7 天销量稳">
-                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
-                <span>百元内修护精华 · 佣金 20%+</span>
-              </button>
-              <button type="button" class="prompt-chip" data-sample="适合学生党的显白口红，价格 39-129 元，短视频好拍出单">
-                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
-                <span>学生党显白口红 · 短视频场景</span>
-              </button>
-              <button type="button" class="prompt-chip" data-sample="换季保湿修护面霜，近 7 日销售额 50000 元以上，适合 25-35 岁干敏皮">
-                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
-                <span>换季保湿面霜 · 近 7 日 5 万+</span>
-              </button>
-              <button type="button" class="prompt-chip" data-sample="油皮持妆气垫，控油不暗沉，预算 59-199 元">
-                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
-                <span>油皮持妆气垫 · 59-199 元</span>
-              </button>
-            </div>
-
-            <div class="row" style="margin-top:16px">
-              <button type="button" class="btn" id="parseBtn">
-                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                <span>提取参数</span>
-              </button>
-              <span class="subtle">系统将自动解析核心条件并更新下方 6 张槽位确认卡</span>
-            </div>
-
-            <div id="parseNote"></div>
-
-            <!-- 29 个美妆三级细分类目可搜索直达（1 -> 3 -> 29 标准类目树 + 俗称词库） -->
-            <div class="taxonomy-picker" id="taxonomyPickerBox">
-              <div class="taxonomy-head">
-                <div class="taxonomy-title-wrap">
-                  <span class="taxonomy-title">细分类目直达（29 类三级美妆树）</span>
-                  <span id="subCategoryBadge" class="tax-active-badge" style="display:none"></span>
+          <!-- 左栏（居中态 100%，分屏态 42%）：多轮美妆带货选品顾问对话流 -->
+          <div class="stage1-left-chat">
+            <div class="card hero-card sheen-card advisor-card">
+              <div class="advisor-top">
+                <div>
+                  <h2 class="hero-heading">美妆带货选品顾问</h2>
+                  <p class="hero-sub" style="margin-bottom:0">自由聊美妆趋势、起号选题或直接提选品要求；命中选品自动展开右侧参数卡（对话全程 0 蝉妈妈积分）。</p>
                 </div>
-                <div class="taxonomy-branches" id="taxonomyBranchTabs" role="tablist" aria-label="美妆二级分支筛选">
-                  <button type="button" class="tax-tab is-on" data-tax-branch="">全部 29</button>
-                  <button type="button" class="tax-tab" data-tax-branch="护肤品">护肤品 11</button>
-                  <button type="button" class="tax-tab" data-tax-branch="彩妆/香水">彩妆/香水 9</button>
-                  <button type="button" class="tax-tab" data-tax-branch="美妆工具/美容仪器">工具/仪器 9</button>
+                <div class="advisor-top-actions">
+                  <button type="button" class="btn ghost small" id="newChatBtn" title="清空当前多轮对话与未锁条件，重新开始">开启新对话</button>
+                  <button type="button" class="btn ghost small" id="toggleSplitBtn">展开参数</button>
                 </div>
               </div>
-              <div class="taxonomy-search-row">
-                <input id="subCategorySearch" type="text" autocomplete="off" placeholder="搜索 29 个三级类目或俗称（如：贴片面膜、防晒、唇泥、穿戴甲、大排灯、医用敷料）…">
-                <button type="button" class="btn ghost small" id="taxToggleAllBtn">展开类目</button>
-              </div>
-              <div class="taxonomy-grid" id="taxonomyLeafGrid" style="display:none"></div>
-            </div>
 
-            <div class="datasource-strip">
-              <div style="flex:1;min-width:220px">
-                <div id="chanmamaNote" class="muted">数据源：加载中…</div>
-                <div style="margin-top:8px">
-                  <button type="button" class="btn ghost small" id="stage1PoolBtn">
-                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
-                    <span>本地商品池 · 0 积分二次筛洗</span>
-                  </button>
+              <div class="chat-stream" id="chatStream" aria-live="polite"></div>
+
+              <div class="prompt-chips" id="promptChips" aria-label="快捷对话与选品短句">
+                <button type="button" class="prompt-chip" data-sample="秋冬换季新手美妆号带什么品更容易出单？">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                  <span>咨询：秋冬换季新手带什么好出单？</span>
+                </button>
+                <button type="button" class="prompt-chip" data-sample="最近想带一款 100 元以内的敏感肌修护精华，常规佣金 20% 以上，近 7 天销量稳">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
+                  <span>百元内修护精华 · 佣金 20%+</span>
+                </button>
+                <button type="button" class="prompt-chip" data-sample="适合学生党的显白口红，价格 39-129 元，短视频好拍出单">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
+                  <span>学生党显白口红 · 短视频场景</span>
+                </button>
+                <button type="button" class="prompt-chip" data-sample="油皮持妆气垫，控油不暗沉，预算 59-199 元">
+                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10l-6.1 1.2L12 17l-1.9-5.8L4 10l6.1-1.2L12 3z"/></svg>
+                  <span>油皮持妆气垫 · 59-199 元</span>
+                </button>
+              </div>
+
+              <div class="chat-composer">
+                <textarea id="chatRequest" class="chat-input" rows="2" placeholder="随口聊选题趋势，或直接说选品条件 / 补话改参（例：预算压到 100 以内，不要面霜要防晒）…"></textarea>
+                <div class="row" style="justify-content:space-between;margin-top:10px">
+                  <span class="subtle" id="chatTurnHint">保留最近 10 轮上下文 · 按 Enter 发送（Shift+Enter 换行）</span>
+                  <div class="row" style="gap:8px">
+                    <button type="button" class="btn ghost small" id="parseBtn" title="仅将当前输入框文本一次性提取到右侧卡片">
+                      <span>提取参数</span>
+                    </button>
+                    <button type="button" class="btn" id="chatSendBtn">
+                      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                      <span>发送</span>
+                    </button>
+                  </div>
                 </div>
               </div>
-              <label class="cache-toggle">
-                <input type="checkbox" id="reuseCache">
-                <span>
-                  复用本地缓存数据（仅重跑大模型与看板渲染，<b>0 蝉妈妈积分</b>）<br>
-                  <span class="subtle">勾选后即使缓存过期也仅读取上次落盘的真实数据；调试脚本或复核流程时建议开启。</span>
-                </span>
-              </label>
+
+              <div id="parseNote"></div>
             </div>
           </div>
 
-          <!-- 6 张动态槽位确认卡 -->
-          <div class="section-head">
-            <h3 class="section-title">核心筛选条件确认</h3>
-            <span class="subtle">点击任意卡片就地编辑；未指定槽位保持「—」，不填推断占位值</span>
-          </div>
-          <div class="slots-grid" id="slotCardsGrid"></div>
+          <!-- 右栏（居中态收起，分屏态 58%）：6 张槽位确认卡、29 类目搜索、数据源与高级参数 -->
+          <div class="stage1-right-config" id="stage1ConfigPane">
+            <!-- 6 张动态槽位确认卡 -->
+            <div class="section-head" style="margin-top:0">
+              <h3 class="section-title">核心筛选条件确认</h3>
+              <span class="subtle">左侧补话自动增量更新并高亮；点击卡片手动修改的项将被保护保留</span>
+            </div>
+            <div class="slots-grid" id="slotCardsGrid"></div>
 
-          <!-- 主提交按钮：与 6 张槽位卡上下呼应 -->
-          <div class="slots-submit-bar" id="slotsSubmitBar">
-            <div class="mode-hint" id="modeHintText">当前为两阶段模式：初筛完成后先由您人工核对并锁定主推品。</div>
-            <button type="button" class="btn" id="runBtn">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-              <span>生成内容</span>
-            </button>
-          </div>
-          <div id="runErr"></div>
+            <!-- 主提交按钮：与 6 张槽位卡上下呼应，仅手动点击才触发初筛扣分 -->
+            <div class="slots-submit-bar" id="slotsSubmitBar">
+              <div class="mode-hint" id="modeHintText">当前为两阶段模式：初筛完成后先由您人工核对并锁定主推品。</div>
+              <button type="button" class="btn" id="runBtn">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                <span>生成内容</span>
+              </button>
+            </div>
+            <div id="runErr"></div>
+
+            <div class="card" style="margin-top:14px;padding:16px 18px">
+              <!-- 29 个美妆三级细分类目可搜索直达（1 -> 3 -> 29 标准类目树 + 俗称词库） -->
+              <div class="taxonomy-picker" id="taxonomyPickerBox" style="margin-top:0">
+                <div class="taxonomy-head">
+                  <div class="taxonomy-title-wrap">
+                    <span class="taxonomy-title">细分类目直达（29 类三级美妆树）</span>
+                    <span id="subCategoryBadge" class="tax-active-badge" style="display:none"></span>
+                  </div>
+                  <div class="taxonomy-branches" id="taxonomyBranchTabs" role="tablist" aria-label="美妆二级分支筛选">
+                    <button type="button" class="tax-tab is-on" data-tax-branch="">全部 29</button>
+                    <button type="button" class="tax-tab" data-tax-branch="护肤品">护肤品 11</button>
+                    <button type="button" class="tax-tab" data-tax-branch="彩妆/香水">彩妆/香水 9</button>
+                    <button type="button" class="tax-tab" data-tax-branch="美妆工具/美容仪器">工具/仪器 9</button>
+                  </div>
+                </div>
+                <div class="taxonomy-search-row">
+                  <input id="subCategorySearch" type="text" autocomplete="off" placeholder="搜索 29 个三级类目或俗称（如：贴片面膜、防晒、唇泥、穿戴甲、大排灯、次抛精华）…">
+                  <button type="button" class="btn ghost small" id="taxToggleAllBtn">展开类目</button>
+                </div>
+                <div class="taxonomy-grid" id="taxonomyLeafGrid" style="display:none"></div>
+              </div>
+
+              <div class="datasource-strip">
+                <div style="flex:1;min-width:220px">
+                  <div id="chanmamaNote" class="muted">数据源：加载中…</div>
+                  <div style="margin-top:8px">
+                    <button type="button" class="btn ghost small" id="stage1PoolBtn">
+                      <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                      <span>本地商品池 · 0 积分二次筛洗</span>
+                    </button>
+                  </div>
+                </div>
+                <label class="cache-toggle">
+                  <input type="checkbox" id="reuseCache">
+                  <span>
+                    复用本地缓存数据（仅重跑大模型与看板渲染，<b>0 蝉妈妈积分</b>）<br>
+                    <span class="subtle">勾选后即使缓存过期也仅读取上次落盘的真实数据；调试脚本或复核流程时建议开启。</span>
+                  </span>
+                </label>
+              </div>
+            </div>
 
           <!-- 生成内容表单与高级参数（默认折叠） -->
           <details class="adv" id="generateFormDetails">
@@ -359,6 +383,7 @@
               <div id="runErrInner"></div>
             </div>
           </details>
+          </div>
         </div>
       </section>
 
@@ -555,6 +580,6 @@
     <div class="drawer-body" id="poolList">加载中…</div>
   </aside>
 
-  <script src="/static/app.js?v=20261215v7"></script>
+  <script src="/static/app.js?v=20261215v8"></script>
 </body>
 </html>

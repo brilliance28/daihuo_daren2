@@ -43,6 +43,13 @@
   let taxExpanded = false;
   let poolSnapshot = null;
   let lastParsedChatText = "";
+  // Step 2.5B：多轮对话（最近 10 轮 = 20 条消息）与居中/左右分屏状态
+  const MAX_CHAT_MESSAGES = 20;
+  let chatHistory = [];
+  let isSplitMode = false;
+  let chatBusy = false;
+  const manualEditedSlots = new Set();
+  let recentlyUpdatedSlots = new Set();
 
   // 阶段 1 六个核心动态槽位状态（首次进入默认未指定，绝不伪造会议基线或占位值）
   const CORE_SLOTS = [
@@ -401,6 +408,9 @@
         subCategory: subCategory || "",
         body: collectForm(),
         slotState,
+        chatHistory: chatHistory.slice(-MAX_CHAT_MESSAGES),
+        isSplitMode: Boolean(isSplitMode),
+        manualEditedSlots: Array.from(manualEditedSlots),
       };
       sessionStorage.setItem(DRAFT_KEY, JSON.stringify(payload));
     } catch (_e) {
@@ -436,6 +446,16 @@
           }
         }
       }
+      if (Array.isArray(draft.chatHistory)) {
+        chatHistory = draft.chatHistory
+          .filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string")
+          .slice(-MAX_CHAT_MESSAGES);
+      }
+      isSplitMode = Boolean(draft.isSplitMode);
+      manualEditedSlots.clear();
+      if (Array.isArray(draft.manualEditedSlots)) {
+        draft.manualEditedSlots.forEach((k) => manualEditedSlots.add(String(k)));
+      }
       return true;
     } catch (_e) {
       return false;
@@ -465,6 +485,8 @@
     if (who) who.textContent = `${me.username}（${isAdmin ? "管理员" : "员工"}）`;
 
     restoreDraft();
+    applyStage1SplitClass();
+    renderChatStream();
     renderSubCategoryBadge();
     syncSelectionModeControl();
     renderSlotCards();
@@ -644,7 +666,9 @@
         }
       }
 
-      return `<div class="slot-card src-${meta.cls} ${isEditing ? "is-editing" : ""}" data-slot-card="${def.key}" tabindex="0" role="button" aria-label="编辑${esc(def.label)}">
+      const isUpdated = recentlyUpdatedSlots.has(def.key);
+      const isManualLocked = manualEditedSlots.has(def.key) && !isEmpty;
+      return `<div class="slot-card src-${meta.cls} ${isEditing ? "is-editing" : ""} ${isUpdated ? "is-updated" : ""}" data-slot-card="${def.key}" tabindex="0" role="button" aria-label="编辑${esc(def.label)}">
         <div class="slot-top">
           <span class="slot-name">${esc(def.label)}</span>
           <span class="src-tag ${meta.cls}">${esc(meta.label)}</span>
@@ -652,7 +676,7 @@
         <div class="slot-value ${isEmpty ? "is-empty" : ""}">${esc(displayVal)}</div>
         ${editorHtml}
         <div class="slot-foot">
-          <span>${esc(meta.note)}</span>
+          <span>${isManualLocked ? '<span class="slot-manual-lock">已手动锁定</span>' : esc(meta.note)}</span>
           <span>${iconSvg("edit")} ${isEditing ? "编辑中" : "点击修改"}</span>
         </div>
       </div>`;
@@ -693,9 +717,15 @@
         if (key === "price_range") {
           priceIsDefault = false;
         }
+        if (String(inp.value || "").trim()) {
+          manualEditedSlots.add(key);
+        } else {
+          manualEditedSlots.delete(key);
+        }
         syncSlotFromForm(key, "user_override");
         editingSlotKey = null;
         renderSlotCards();
+        saveDraft();
       };
 
       if (inp.tagName === "SELECT") {
@@ -2657,14 +2687,11 @@
       }
       renderSlotCards();
     }
-    const chatEl = $("chatRequest");
-    if (chatEl && !chatEl.value.trim() && subCategory) {
-      chatEl.value = `想带一款近期好卖的${subCategory}`;
-    }
     const critEl = $("selection_criteria");
     if (critEl && !critEl.value.trim() && subCategory) {
       critEl.value = subCategory;
     }
+    setStage1Split(true);
     renderSubCategoryBadge();
     renderTaxonomyGrid();
     saveDraft();
@@ -2855,6 +2882,7 @@
           $("category").value = branchName === "护肤品" ? "美妆护肤" : branchName === "彩妆/香水" ? "彩妆香氛" : "美妆全类";
         }
         if ($("reuseCache")) $("reuseCache").checked = true;
+        setStage1Split(true);
         renderSubCategoryBadge();
         renderSlotCards();
         saveDraft();
@@ -2906,6 +2934,254 @@
   }
 
   // =========================================================================
+  // 10c. Step 2.5B：阶段 1 居中多轮聊天 ↔ 左右分屏 & 增量改参
+  // =========================================================================
+  function applyStage1SplitClass() {
+    const shell = $("stage1Shell");
+    const toggleBtn = $("toggleSplitBtn");
+    if (shell) {
+      shell.classList.toggle("stage1-split", Boolean(isSplitMode));
+      shell.classList.toggle("stage1-center", !isSplitMode);
+    }
+    if (toggleBtn) {
+      toggleBtn.textContent = isSplitMode ? "收起参数" : "展开参数";
+    }
+  }
+
+  function setStage1Split(split) {
+    isSplitMode = Boolean(split);
+    applyStage1SplitClass();
+    saveDraft();
+  }
+
+  function formatBubbleHtml(text) {
+    return esc(text || "")
+      .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+      .replace(/\n/g, "<br>");
+  }
+
+  function renderChatStream() {
+    const stream = $("chatStream");
+    if (!stream) return;
+    const welcomeHtml = `<div class="chat-msg is-assistant">
+      <div class="chat-bubble">
+        嗨！我是您的<strong>美妆带货选品顾问</strong>。您可以像平时聊选题一样，问我近期美妆大盘趋势、达人起号方向，或直接告诉我「想带什么品、预算、佣金门槛」——聊到具体选品时会自动展开右侧条件卡，核对后再点「生成内容」（聊天全程 0 蝉妈妈积分）。
+      </div>
+    </div>`;
+
+    const historyHtml = chatHistory.map((m, idx) => {
+      const isUser = m.role === "user";
+      const exploreBtn = (!isUser && m.intent === "explore")
+        ? `<button type="button" class="explore-to-select-btn" data-explore-idx="${idx}">
+             <span>按此方向进入选品 →</span>
+           </button>`
+        : "";
+      return `<div class="chat-msg ${isUser ? "is-user" : "is-assistant"}">
+        <div class="chat-bubble">${formatBubbleHtml(m.content)}</div>
+        ${exploreBtn}
+      </div>`;
+    }).join("");
+
+    const typingHtml = chatBusy
+      ? `<div class="chat-msg is-assistant"><div class="chat-bubble muted">顾问正在思考…</div></div>`
+      : "";
+
+    stream.innerHTML = welcomeHtml + historyHtml + typingHtml;
+    stream.scrollTop = stream.scrollHeight;
+
+    stream.querySelectorAll("[data-explore-idx]").forEach((btn) => {
+      btn.onclick = () => {
+        const msg = chatHistory[Number(btn.dataset.exploreIdx)];
+        setStage1Split(true);
+        if (msg && msg.params && typeof msg.params === "object") {
+          applyIncrementalChatParams(msg.params, { respectManualLock: true });
+        }
+      };
+    });
+
+    const turnHint = $("chatTurnHint");
+    if (turnHint) {
+      const turns = Math.ceil(chatHistory.filter((m) => m.role === "user").length);
+      turnHint.textContent = turns > 0
+        ? `当前对话第 ${Math.min(turns, 10)} / 10 轮（自动滑动保留最近 10 轮）· 按 Enter 发送`
+        : "保留最近 10 轮上下文 · 按 Enter 发送（Shift+Enter 换行）";
+    }
+  }
+
+  function applyIncrementalChatParams(inc, { respectManualLock = true } = {}) {
+    if (!inc || typeof inc !== "object") return;
+    const updatedKeys = new Set();
+
+    // 1) 全量重置或指定槽位重置
+    if (inc.reset_selection_all) {
+      manualEditedSlots.clear();
+      CORE_SLOTS.forEach((def) => {
+        const el = $(def.inputId);
+        if (el) el.value = def.key === "category" ? "美妆全类" : "";
+        slotState[def.key] = { value: null, source: "unspecified" };
+        updatedKeys.add(def.key);
+      });
+      subCategory = "";
+      priceIsDefault = false;
+      renderSubCategoryBadge();
+    } else if (Array.isArray(inc.reset_selection_slots)) {
+      inc.reset_selection_slots.forEach((slotKey) => {
+        const def = CORE_SLOTS.find((s) => s.key === slotKey);
+        if (!def) return;
+        manualEditedSlots.delete(slotKey);
+        const el = $(def.inputId);
+        if (el) el.value = slotKey === "category" ? "美妆全类" : "";
+        slotState[slotKey] = { value: null, source: "unspecified" };
+        if (slotKey === "category") {
+          subCategory = "";
+          renderSubCategoryBadge();
+        }
+        updatedKeys.add(slotKey);
+      });
+    }
+
+    // 2) 细分类目与二级大类增量更新（如“不要面霜要防晒”只改品类，不冲掉预算和佣金）
+    const hasCatChange = Object.prototype.hasOwnProperty.call(inc, "category") || Object.prototype.hasOwnProperty.call(inc, "sub_category");
+    if (hasCatChange && (!respectManualLock || !manualEditedSlots.has("category") || inc.sub_category)) {
+      if (typeof inc.sub_category === "string") {
+        subCategory = inc.sub_category;
+        renderSubCategoryBadge();
+      }
+      if (inc.category) {
+        const catEl = $("category");
+        const explicit = inc.category_explicit === "1" || inc.category === "彩妆香氛" || inc.category === "美妆护肤";
+        const formCat = inc.category === "彩妆香氛" ? "彩妆香氛" : (inc.category === "美妆护肤" && inc.category_explicit === "1" ? "美妆护肤" : "美妆全类");
+        if (catEl) catEl.value = formCat;
+        if ($("target_categories") && inc.target_categories) $("target_categories").value = inc.target_categories;
+        slotState.category = (explicit && formCat !== "美妆全类")
+          ? { value: formCat, source: "user_override" }
+          : { value: null, source: "unspecified" };
+        updatedKeys.add("category");
+      }
+    }
+
+    // 3) 其余 5 个核心槽位增量更新（未在本轮提及的槽位保持原值，达人手动锁定的未提及槽位严格保留）
+    const slotMapping = [
+      { slot: "price_range", param: "filter_price_range" },
+      { slot: "efficacy", param: "filter_efficacy" },
+      { slot: "min_commission", param: "filter_min_commission" },
+      { slot: "min_sales", param: "filter_min_sales" },
+      { slot: "scenario", param: "selection_scenario" },
+    ];
+    for (const { slot, param } of slotMapping) {
+      if (!Object.prototype.hasOwnProperty.call(inc, param)) continue;
+      const newVal = String(inc[param] ?? "").trim();
+      if (!newVal) continue;
+      const def = CORE_SLOTS.find((s) => s.key === slot);
+      if (def && $(def.inputId)) {
+        $(def.inputId).value = newVal;
+      }
+      if (slot === "price_range") priceIsDefault = false;
+      slotState[slot] = { value: newVal, source: "user_override" };
+      updatedKeys.add(slot);
+    }
+
+    // 4) 其它辅助字段增量同步
+    ["selection_criteria", "reference_brand", "filter_sales_period", "product_rank", "video_rank", "rank_period", "benchmark_1", "benchmark_2", "benchmark_3", "finished_video"].forEach((k) => {
+      if (inc[k] && $(k)) {
+        $(k).value = String(inc[k]);
+      }
+    });
+
+    recentlyUpdatedSlots = updatedKeys;
+    renderSlotCards();
+    syncSelectionModeControl();
+    saveDraft();
+    if (updatedKeys.size) {
+      setTimeout(() => {
+        recentlyUpdatedSlots = new Set();
+        document.querySelectorAll(".slot-card.is-updated").forEach((el) => el.classList.remove("is-updated"));
+      }, 1700);
+    }
+  }
+
+  async function sendChatMessage(textOverride) {
+    if (chatBusy) return;
+    const chatEl = $("chatRequest");
+    const rawText = typeof textOverride === "string" ? textOverride.trim() : (chatEl ? chatEl.value.trim() : "");
+    if (!rawText) return;
+
+    chatHistory.push({ role: "user", content: rawText });
+    if (chatHistory.length > MAX_CHAT_MESSAGES) {
+      chatHistory = chatHistory.slice(-MAX_CHAT_MESSAGES);
+    }
+    if (chatEl && typeof textOverride !== "string") {
+      chatEl.value = "";
+    }
+    lastParsedChatText = "";
+    chatBusy = true;
+    const sendBtn = $("chatSendBtn");
+    if (sendBtn) sendBtn.disabled = true;
+    renderChatStream();
+
+    try {
+      const payloadMessages = chatHistory
+        .slice(-MAX_CHAT_MESSAGES)
+        .map((m) => ({ role: m.role, content: m.content }));
+      const res = await api("/api/chat", {
+        method: "POST",
+        body: JSON.stringify({
+          messages: payloadMessages,
+          current_params: collectForm(),
+          in_split_mode: isSplitMode,
+        }),
+      });
+      const reply = res.reply || "收到，我们继续完善选品方向。";
+      const intent = res.intent || "chat";
+      const extracted = (res.extracted_params && typeof res.extracted_params === "object") ? res.extracted_params : {};
+
+      chatHistory.push({ role: "assistant", content: reply, intent, params: extracted });
+      if (chatHistory.length > MAX_CHAT_MESSAGES) {
+        chatHistory = chatHistory.slice(-MAX_CHAT_MESSAGES);
+      }
+
+      if (intent === "select") {
+        setStage1Split(true);
+        applyIncrementalChatParams(extracted, { respectManualLock: true });
+      }
+    } catch (e) {
+      chatHistory.push({
+        role: "assistant",
+        content: "网络或模型响应稍慢，您也可以直接点「展开参数」核对右侧条件卡片（" + (e.message || "请求异常") + "）。",
+        intent: "chat",
+        params: {},
+      });
+    } finally {
+      chatBusy = false;
+      if (sendBtn) sendBtn.disabled = false;
+      renderChatStream();
+      saveDraft();
+    }
+  }
+
+  function startNewChatSession() {
+    chatHistory = [];
+    manualEditedSlots.clear();
+    recentlyUpdatedSlots = new Set();
+    subCategory = "";
+    priceIsDefault = false;
+    lastParsedChatText = "";
+    CORE_SLOTS.forEach((def) => {
+      const el = $(def.inputId);
+      if (el) el.value = def.key === "category" ? "美妆全类" : "";
+      slotState[def.key] = { value: null, source: "unspecified" };
+    });
+    if ($("selection_criteria")) $("selection_criteria").value = "";
+    if ($("chatRequest")) $("chatRequest").value = "";
+    if ($("parseNote")) $("parseNote").innerHTML = "";
+    if ($("runErr")) $("runErr").innerHTML = "";
+    renderSubCategoryBadge();
+    renderSlotCards();
+    renderChatStream();
+    setStage1Split(false);
+  }
+
+  // =========================================================================
   // 11. 事件绑定（全部加 DOM 守卫）
   // =========================================================================
   function bindEvents() {
@@ -2937,6 +3213,7 @@
         } catch (_e) {
           // 还原条件异常时不阻断切回阶段 1
         }
+        setStage1Split(true);
         switchStage(1);
       };
     }
@@ -3002,19 +3279,38 @@
       });
     }
 
-    // 示例短句胶囊点击填充
+    // 示例短句胶囊点击：直接发起顾问对话（咨询句进 explore 气泡，选品句自动左右分屏）
     const chips = $("promptChips");
     if (chips) {
       chips.querySelectorAll("[data-sample]").forEach((btn) => {
         btn.onclick = () => {
-          const chat = $("chatRequest");
-          if (chat) {
-            chat.value = btn.dataset.sample || "";
-            chat.focus();
-            saveDraft();
-          }
+          const sample = btn.dataset.sample || "";
+          if (sample) sendChatMessage(sample);
         };
       });
+    }
+
+    // Step 2.5B：发送对话、回车发送、开启新对话、手动展开/收起右侧参数面板
+    const chatSendBtn = $("chatSendBtn");
+    if (chatSendBtn) {
+      chatSendBtn.onclick = () => sendChatMessage();
+    }
+    const chatInputEl = $("chatRequest");
+    if (chatInputEl) {
+      chatInputEl.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+          e.preventDefault();
+          sendChatMessage();
+        }
+      });
+    }
+    const newChatBtn = $("newChatBtn");
+    if (newChatBtn) {
+      newChatBtn.onclick = startNewChatSession;
+    }
+    const toggleSplitBtn = $("toggleSplitBtn");
+    if (toggleSplitBtn) {
+      toggleSplitBtn.onclick = () => setStage1Split(!isSplitMode);
     }
 
     // 阶段 1 草稿实时保存（切去后台管理再返回时不丢条件）
@@ -3035,6 +3331,11 @@
       const evt = el.tagName === "SELECT" ? "change" : "input";
       el.addEventListener(evt, () => {
         if (def.key === "price_range") priceIsDefault = false;
+        if (String(el.value || "").trim() && el.value !== "美妆全类") {
+          manualEditedSlots.add(def.key);
+        } else {
+          manualEditedSlots.delete(def.key);
+        }
         syncSlotFromForm(def.key, "user_override");
         renderSlotCards();
       });
@@ -3155,6 +3456,7 @@
         }
         syncSelectionModeControl();
         lastParsedChatText = text;
+        setStage1Split(true);
         saveDraft();
 
         const src = r.source === "llm" ? "模型提取" : "本地规则提取";

@@ -19,6 +19,7 @@ from app.chanmama import client as cm
 from app.db.base import connect
 from app.llm.client import FailoverError
 from app.workflow import confirmation
+from app.workflow.chat import ChatRequestIn, run_advisor_chat
 from app.workflow.inputs import RunInput
 from app.workflow.parse_request import parse_request
 from app.workflow.partial_edit import PartialEditIn, run_partial_edit
@@ -167,3 +168,12 @@ async def parse_request_endpoint(
         return await parse_request(body.text, user_id=user["id"])
     except FailoverError as exc:
         raise deps.api_error(503, "MODEL_FAILOVER_FAILED", str(exc)) from exc
+
+
+@router.post("/chat")
+async def advisor_chat_endpoint(
+    body: ChatRequestIn,
+    user: dict = Depends(deps.require_password_changed),
+):
+    """Step 2.5A：无状态美妆带货选品顾问多轮对话（最近 10 轮截断、三档意图、0 蝉妈妈积分）。"""
+    return await run_advisor_chat(body)
