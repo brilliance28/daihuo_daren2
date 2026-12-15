@@ -482,6 +482,17 @@ def read_product_pool(conn: sqlite3.Connection, key: str = "", *, separate_perio
             ids.update(identity)
             titles.add(title)
             if not duplicate:
+                # 兼容早期落盘的 v1 历史缓存记录（仅存了 commission_rate 与 sales_amount_7d，未带 v2.1 状态字段）
+                if not item.get("stat_period") and (item.get("sales_amount_7d") or item.get("sales_volume_7d")):
+                    item = {**item, "stat_period": "week"}
+                if not item.get("search_commission_status") and not item.get("chanxuan_commission_rate"):
+                    legacy_comm = str(item.get("cmm_commission") or item.get("commission_rate") or "").strip()
+                    if legacy_comm and any(ch.isdigit() and ch != "0" for ch in legacy_comm):
+                        item = {
+                            **item,
+                            "chanxuan_commission_rate": legacy_comm,
+                            "search_commission_status": "returned",
+                        }
                 payload.append(item)
     return {"payload": payload, "fetched_at": latest, "batch_count": len(batches),
             "exact": bool(key) and batches == {key}}

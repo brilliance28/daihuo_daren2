@@ -127,10 +127,17 @@ def rejection_details(product: Product, min_sales: float = DEFAULT_MIN_SALES,
             reasons["category_mismatch"] = "商品不符合指定类目或细分词"
     elif category and product.category and str(product.category).strip() != category.strip():
         reasons["category_mismatch"] = "已返回商品类目与指定品类不符"
-    if efficacy and product.main_efficacy and not any(
-        token in str(product.main_efficacy) for token in re.split(r"[、，,;；\s]+", efficacy) if token
-    ):
-        reasons["efficacy_mismatch"] = "已返回商品功效与指定功效不符"
+    if efficacy and product.main_efficacy:
+        _demo_re = re.compile(
+            r"(?:\d+\s*[-~～到至]\s*\d+\s*岁|\d+\s*岁(?:以上|以下)?|学生(?:党)?|白领|上班族|宝妈|妈妈|女生|女性|男生|男性|人群|(?:新)?一线|城市|早八|通勤|熬夜)"
+        )
+        eff_tokens = [
+            tok for tok in re.split(r"[、，,;；\s]+", str(efficacy))
+            if tok and not _demo_re.search(tok)
+        ]
+        eff_hay = f"{product.main_efficacy} {product.title or ''}"
+        if eff_tokens and not any(tok in eff_hay for tok in eff_tokens):
+            reasons["efficacy_mismatch"] = "已返回商品功效与指定功效不符"
     if product.search_commission_status not in ("", "returned", "independent") or (
         product.search_commission_status == "returned" and not _rate(product.chanxuan_commission_rate)
     ) or (

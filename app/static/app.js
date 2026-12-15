@@ -42,6 +42,7 @@
   let taxSelectedBranch = "";
   let taxExpanded = false;
   let poolSnapshot = null;
+  let lastParsedChatText = "";
 
   // 阶段 1 六个核心动态槽位状态（首次进入默认未指定，绝不伪造会议基线或占位值）
   const CORE_SLOTS = [
@@ -769,6 +770,11 @@
           : low === 2
             ? renderNoticeHtml("warn", `蝉妈妈剩余积分约 <b class="num">${esc(total)}</b> 分，低于安全阈值 ${esc(threshold)} 分：实时取数前会弹二次确认。${esc(ledger)}`)
             : `<div class="subtle num" style="margin-top:6px">蝉妈妈剩余积分约 ${esc(total)} 分；${esc(ledger || "暂无耗分记录")}</div>`;
+      } else if (st.mode === "replay") {
+        creditHtml = renderNoticeHtml(
+          "warn",
+          `当前处于<b>本地缓存回放模式</b>（不联网查询蝉妈妈新货盘，仅在本机已存的旧缓存商品池中筛选）。如需查询全网最新高佣彩妆/护肤，请管理员在右上角「后台管理 → 数据源」切换为<b>蝉妈妈实时模式</b>并确认 Key 积分充足。`
+        );
       } else if (st.credit_ledger) {
         creditHtml = `<div class="subtle num" style="margin-top:6px">最近一轮（#${st.credit_ledger.run_id}）蝉妈妈实耗 ${esc(st.credit_ledger.spent ?? "—")} 分。</div>`;
       }
@@ -1877,12 +1883,19 @@
       const entries = dist ? Object.entries(dist).filter(([, cnt]) => Number(cnt) > 0) : [];
       if (entries.length && (run.status === "no_qualified_product" || run.status === "failed")) {
         const REJ_LABELS = {
-          commission_below_minimum: "佣金低于门槛",
+          commission_below_minimum: "佣金低于设定门槛",
           sales_below_minimum: "近7日销额未达标",
           no_video_orders: "缺少短视频带货出单",
           price_out_of_range: "价格超出设定区间",
+          price_missing: "到手价待核验",
+          sales_missing: "缺少对应周期销额",
           category_mismatch: "类目或细分词不符",
+          efficacy_mismatch: "功效标签不匹配",
           compliance_blocked: "合规硬红线拦截",
+          compliance_manual_review: "高危资质需人工严审",
+          manual_verification_required: "到手价/公开佣金待人工核对",
+          search_commission_missing: "旧缓存未带v2佣金状态",
+          commission_missing: "常规公开佣金率待核实",
           experience_score_low: "店铺体验分偏低",
           stock_insufficient: "库存不足",
         };
@@ -3033,150 +3046,176 @@
     const modeEl = $("selection_mode");
     if (modeEl) modeEl.addEventListener("change", syncSelectionModeControl);
 
-    // 自然语言提取参数
+    // 自然语言提取参数（每次提取新句子时先清空上一轮残留的筛选门槛，避免旧门槛如 45% 粘连到新句子）
     const parseBtn = $("parseBtn");
-    if (parseBtn) {
-      parseBtn.onclick = async () => {
-        const chatEl = $("chatRequest");
-        const parseNote = $("parseNote");
-        const text = chatEl ? chatEl.value.trim() : "";
-        if (text.length < 2) {
-          if (parseNote) parseNote.innerHTML = renderNoticeHtml("err", "请先输入一句话选品需求。");
-          return;
-        }
+    async function extractChatParams({ quiet = false } = {}) {
+      const chatEl = $("chatRequest");
+      const parseNote = $("parseNote");
+      const text = chatEl ? chatEl.value.trim() : "";
+      if (text.length < 2) {
+        if (!quiet && parseNote) parseNote.innerHTML = renderNoticeHtml("err", "请先输入一句话选品需求。");
+        return false;
+      }
+      if (parseBtn) {
         parseBtn.disabled = true;
         parseBtn.textContent = "提取中…";
-        const resetParseBtn = () => {
-          parseBtn.disabled = false;
-          parseBtn.innerHTML = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span>提取参数</span>`;
-        };
-        try {
-          const r = await api("/api/parse-request", { method: "POST", body: JSON.stringify({ text }) });
-          const p = r.params || {};
-          const fieldMap = {
-            selection_criteria: "selection_criteria",
-            reference_brand: "reference_brand",
-            target_categories: "target_categories",
-            filter_sales_period: "filter_sales_period",
-            filter_price_range: "filter_price_range",
-            filter_efficacy: "filter_efficacy",
-            filter_min_commission: "filter_min_commission",
-            filter_min_sales: "filter_min_sales",
-            selection_scenario: "selection_scenario",
-            benchmark_1: "benchmark_1",
-            benchmark_2: "benchmark_2",
-            benchmark_3: "benchmark_3",
-            finished_video: "finished_video",
-            product_rank: "product_rank",
-            query_scope: "query_scope",
-            audience_stage: "audience_stage",
-            video_rank: "video_rank",
-            rank_period: "rank_period",
-          };
-          let filled = 0;
-          for (const [key, id] of Object.entries(fieldMap)) {
-            const el = $(id);
-            if (el && p[key] !== undefined && p[key] !== null && p[key] !== "") {
-              el.value = p[key];
-              filled++;
-            }
-          }
-
-          // 类目三选一
-          const explicit = p.category_explicit === "1";
-          const catEl = $("category");
-          if (catEl) {
-            catEl.value = explicit
-              ? (p.category === "彩妆香氛" ? "彩妆香氛" : "美妆护肤")
-              : "美妆全类";
-          }
-
-          subCategory = p.sub_category || "";
-          renderSubCategoryBadge();
-          let priceDefaulted = false;
-          const priceEl = $("filter_price_range");
-          if (priceEl) {
-            if (p.filter_price_range) {
-              priceEl.value = p.filter_price_range;
-              priceDefaulted = p.price_is_default === "1";
-            } else {
-              priceEl.value = "";
-            }
-          }
-          priceIsDefault = priceDefaulted;
-
-          // 更新 6 张槽位确认卡（不伪造来源：用户提及的为 user_override，价格默认档为 system_default，未提及保持 unspecified）
-          slotState.price_range = p.filter_price_range
-            ? { value: p.filter_price_range, source: priceDefaulted ? "system_default" : "user_override" }
-            : { value: null, source: "unspecified" };
-          slotState.category = explicit
-            ? { value: catEl ? catEl.value : p.category, source: "user_override" }
-            : { value: null, source: "unspecified" };
-          slotState.efficacy = p.filter_efficacy
-            ? { value: p.filter_efficacy, source: "user_override" }
-            : { value: null, source: "unspecified" };
-          slotState.min_commission = (p.filter_min_commission !== undefined && p.filter_min_commission !== null && p.filter_min_commission !== "")
-            ? { value: p.filter_min_commission, source: "user_override" }
-            : { value: null, source: "unspecified" };
-          slotState.min_sales = (p.filter_min_sales !== undefined && p.filter_min_sales !== null && p.filter_min_sales !== "")
-            ? { value: p.filter_min_sales, source: "user_override" }
-            : { value: null, source: "unspecified" };
-          slotState.scenario = p.selection_scenario
-            ? { value: p.selection_scenario, source: "user_override" }
-            : { value: null, source: "unspecified" };
-
-          if (r.effective_conditions && typeof r.effective_conditions === "object") {
-            applyEffectiveConditionsToSlots(r.effective_conditions);
-          } else {
-            renderSlotCards();
-          }
-          syncSelectionModeControl();
-          saveDraft();
-
-          const src = r.source === "llm" ? "模型提取" : "本地规则提取";
-          const rankText = {
-            product_rank: { sales: "抖音销量榜", hot: "抖音热推榜", potential: "潜力爆品榜", steady: "持续好货榜", live: "直播商品榜", video: "视频商品榜", card: "商品卡榜" },
-            video_rank: { commerce: "带货视频榜", image: "图文带货榜", ai: "AI带货号", hot_video: "热门视频榜", golden: "黄金3秒台词榜", official_hot: "官方热点榜", topic: "热门话题榜" },
-            rank_period: { day: "日榜", week: "周榜", month: "月榜" },
-          };
-          const locked = ["product_rank", "video_rank", "rank_period"]
-            .filter((k) => p[k] && rankText[k][p[k]])
-            .map((k) => rankText[k][p[k]]);
-
-          const notes = [];
-          notes.push(explicit
-            ? `类目：${p.category === "彩妆香氛" ? "只查彩妆" : "只查护肤"}${subCategory ? `（细分：${subCategory}）` : ""}。`
-            : "类目：未指定，护肤 + 彩妆合并检索。");
-          if (priceDefaulted) {
-            notes.push(`价格未提，已按系统默认档（${p.category === "彩妆香氛" ? "彩妆 39-199 元" : "护肤 59-299 元"}）填好，可随时覆盖。`);
-          } else if (!p.filter_price_range) {
-            notes.push("价格未指定，保持留空。");
-          }
-          if (!p.product_rank) notes.push("商品默认按短视频带货优先排序。");
-          if (!p.filter_sales_period) notes.push("销量周期未提，跟随榜单周期。");
-          if (!p.filter_efficacy) notes.push("功效人群未提，不做限制。");
-
-          if (parseNote) {
-            parseNote.innerHTML = renderNoticeHtml(
-              "ok",
-              `${esc(src)}：已填入 ${filled} 个字段。${esc(notes.join(""))}${locked.length ? `已锁定榜单：${esc(locked.join(" / "))}。` : ""}${esc(r.note || "")}<br>` +
-              `您可以在下方「生成内容」表单中继续核对或补充细节条件，确认无误后再点击「生成内容」。`
-            );
-          }
-        } catch (e) {
-          if (parseNote) parseNote.innerHTML = renderNoticeHtml("err", esc(e.message));
-        } finally {
-          resetParseBtn();
-        }
+      }
+      const resetParseBtn = () => {
+        if (!parseBtn) return;
+        parseBtn.disabled = false;
+        parseBtn.innerHTML = `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg><span>提取参数</span>`;
       };
+      try {
+        const r = await api("/api/parse-request", { method: "POST", body: JSON.stringify({ text }) });
+        const p = r.params || {};
+        const fieldMap = {
+          selection_criteria: "selection_criteria",
+          reference_brand: "reference_brand",
+          target_categories: "target_categories",
+          filter_sales_period: "filter_sales_period",
+          filter_price_range: "filter_price_range",
+          filter_efficacy: "filter_efficacy",
+          filter_min_commission: "filter_min_commission",
+          filter_min_sales: "filter_min_sales",
+          selection_scenario: "selection_scenario",
+          benchmark_1: "benchmark_1",
+          benchmark_2: "benchmark_2",
+          benchmark_3: "benchmark_3",
+          finished_video: "finished_video",
+          product_rank: "product_rank",
+          query_scope: "query_scope",
+          audience_stage: "audience_stage",
+          video_rank: "video_rank",
+          rank_period: "rank_period",
+        };
+        const emptyFallbacks = {
+          target_categories: "美妆护肤, 彩妆香氛",
+          query_scope: "selection",
+          audience_stage: "newbie",
+        };
+        let filled = 0;
+        for (const [key, id] of Object.entries(fieldMap)) {
+          const el = $(id);
+          if (!el) continue;
+          if (p[key] !== undefined && p[key] !== null && p[key] !== "") {
+            el.value = p[key];
+            filled++;
+          } else {
+            el.value = Object.prototype.hasOwnProperty.call(emptyFallbacks, key) ? emptyFallbacks[key] : "";
+          }
+        }
+
+        // 类目三选一
+        const explicit = p.category_explicit === "1";
+        const catEl = $("category");
+        if (catEl) {
+          catEl.value = explicit
+            ? (p.category === "彩妆香氛" ? "彩妆香氛" : "美妆护肤")
+            : "美妆全类";
+        }
+
+        subCategory = p.sub_category || "";
+        renderSubCategoryBadge();
+        let priceDefaulted = false;
+        const priceEl = $("filter_price_range");
+        if (priceEl) {
+          if (p.filter_price_range) {
+            priceEl.value = p.filter_price_range;
+            priceDefaulted = p.price_is_default === "1";
+          } else {
+            priceEl.value = "";
+          }
+        }
+        priceIsDefault = priceDefaulted;
+
+        // 更新 6 张槽位确认卡（不伪造来源：用户提及的为 user_override，价格默认档为 system_default，未提及保持 unspecified）
+        slotState.price_range = p.filter_price_range
+          ? { value: p.filter_price_range, source: priceDefaulted ? "system_default" : "user_override" }
+          : { value: null, source: "unspecified" };
+        slotState.category = explicit
+          ? { value: catEl ? catEl.value : p.category, source: "user_override" }
+          : { value: null, source: "unspecified" };
+        slotState.efficacy = p.filter_efficacy
+          ? { value: p.filter_efficacy, source: "user_override" }
+          : { value: null, source: "unspecified" };
+        slotState.min_commission = (p.filter_min_commission !== undefined && p.filter_min_commission !== null && p.filter_min_commission !== "")
+          ? { value: p.filter_min_commission, source: "user_override" }
+          : { value: null, source: "unspecified" };
+        slotState.min_sales = (p.filter_min_sales !== undefined && p.filter_min_sales !== null && p.filter_min_sales !== "")
+          ? { value: p.filter_min_sales, source: "user_override" }
+          : { value: null, source: "unspecified" };
+        slotState.scenario = p.selection_scenario
+          ? { value: p.selection_scenario, source: "user_override" }
+          : { value: null, source: "unspecified" };
+
+        if (r.effective_conditions && typeof r.effective_conditions === "object") {
+          applyEffectiveConditionsToSlots(r.effective_conditions);
+        } else {
+          renderSlotCards();
+        }
+        syncSelectionModeControl();
+        lastParsedChatText = text;
+        saveDraft();
+
+        const src = r.source === "llm" ? "模型提取" : "本地规则提取";
+        const rankText = {
+          product_rank: { sales: "抖音销量榜", hot: "抖音热推榜", potential: "潜力爆品榜", steady: "持续好货榜", live: "直播商品榜", video: "视频商品榜", card: "商品卡榜" },
+          video_rank: { commerce: "带货视频榜", image: "图文带货榜", ai: "AI带货号", hot_video: "热门视频榜", golden: "黄金3秒台词榜", official_hot: "官方热点榜", topic: "热门话题榜" },
+          rank_period: { day: "日榜", week: "周榜", month: "月榜" },
+        };
+        const locked = ["product_rank", "video_rank", "rank_period"]
+          .filter((k) => p[k] && rankText[k][p[k]])
+          .map((k) => rankText[k][p[k]]);
+
+        const notes = [];
+        notes.push(explicit
+          ? `类目：${p.category === "彩妆香氛" ? "只查彩妆" : "只查护肤"}${subCategory ? `（细分：${subCategory}）` : ""}。`
+          : "类目：未指定，护肤 + 彩妆合并检索。");
+        if (priceDefaulted) {
+          notes.push(`价格未提，已按系统默认档（${p.category === "彩妆香氛" ? "彩妆 39-199 元" : "护肤 59-299 元"}）填好，可随时覆盖。`);
+        } else if (!p.filter_price_range) {
+          notes.push("价格未指定，保持留空。");
+        }
+        if (!p.product_rank) notes.push("商品默认按短视频带货优先排序。");
+        if (!p.filter_sales_period) notes.push("销量周期未提，跟随榜单周期。");
+        if (!p.filter_efficacy) notes.push("功效人群未提，不做限制。");
+
+        if (parseNote) {
+          parseNote.innerHTML = renderNoticeHtml(
+            "ok",
+            `${esc(src)}：已填入 ${filled} 个字段。${esc(notes.join(""))}${locked.length ? `已锁定榜单：${esc(locked.join(" / "))}。` : ""}${esc(r.note || "")}<br>` +
+            `您可以在下方「生成内容」表单中继续核对或补充细节条件，确认无误后再点击「生成内容」。`
+          );
+        }
+        return true;
+      } catch (e) {
+        if (!quiet && parseNote) parseNote.innerHTML = renderNoticeHtml("err", esc(e.message));
+        return false;
+      } finally {
+        resetParseBtn();
+      }
     }
 
-    // 提交生成内容
+    if (parseBtn) {
+      parseBtn.onclick = () => extractChatParams({ quiet: false });
+    }
+
+    // 提交生成内容（若用户改了上方一句话输入框但忘了先点「提取参数」，自动提取后再提交，避免沿用上一轮残留门槛）
     const runBtn = $("runBtn");
-    ["runBtn", "runBtnInner"].forEach((id) => {
-      const btn = $(id);
-      if (btn) btn.onclick = () => startRun(collectForm());
-    });
+    if (runBtn) {
+      runBtn.onclick = async () => {
+        const chatEl = $("chatRequest");
+        const text = chatEl ? chatEl.value.trim() : "";
+        if (text.length >= 2 && text !== lastParsedChatText) {
+          await extractChatParams({ quiet: true });
+        }
+        startRun(collectForm());
+      };
+    }
+    const runBtnInner = $("runBtnInner");
+    if (runBtnInner) {
+      runBtnInner.onclick = () => startRun(collectForm());
+    }
 
     // 单阶段失败重试（两阶段下已隐藏）
     const retryBtn = $("retryBtn");
