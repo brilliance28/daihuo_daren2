@@ -11,14 +11,93 @@ import time
 from fastapi import APIRouter, Depends
 
 from app import deps
+from app.beauty_profile import BEAUTY_BRANCHES, BEAUTY_BRANCH_LEGACY, BEAUTY_ROOT, BEAUTY_ROOT_ID
 from app.chanmama import client as cm
 from app.chanmama.schema import preflight_run_estimate
-from app.chanmama.taxonomy import DEFAULT_PRICE
+from app.chanmama.taxonomy import DEFAULT_PRICE, product_taxonomy
 from app.db.base import connect
 from app.workflow.inputs import RunInput
-from app.workflow.products import public_dict
+from app.workflow.products import parse_candidates, public_dict
 
 router = APIRouter()
+
+
+@router.get("/chanmama/taxonomy")
+def chanmama_taxonomy(user: dict = Depends(deps.require_password_changed)):
+    """返回内置 1 -> 3 -> 29 美妆三级标准类目树及俗称/痛点词库（0 网络请求、0 积分）。"""
+    branches_out = []
+    total_leaves = 0
+    form_cat_map = {
+        "护肤品": "美妆护肤",
+        "彩妆/香水": "彩妆香氛",
+        "美妆工具/美容仪器": "美妆全类",
+    }
+    for branch_name, (official_id, leaves) in BEAUTY_BRANCHES.items():
+        leaf_items = []
+        for leaf in leaves:
+            total_leaves += 1
+            leaf_items.append({
+                "name": leaf.name,
+                "official_id": leaf.official_id,
+                "aliases": list(leaf.aliases),
+                "pain_points": list(leaf.pain_points),
+                "crowd_scenes": list(leaf.crowd_scenes),
+                "compliance_strict": bool(leaf.compliance_strict),
+            })
+        branches_out.append({
+            "name": branch_name,
+            "official_id": official_id,
+            "legacy_category": BEAUTY_BRANCH_LEGACY.get(branch_name, "美妆全类"),
+            "form_category": form_cat_map.get(branch_name, "美妆全类"),
+            "leaf_count": len(leaf_items),
+            "leaves": leaf_items,
+        })
+    return {
+        "root": {"name": BEAUTY_ROOT, "official_id": BEAUTY_ROOT_ID},
+        "total_leaves": total_leaves,
+        "branches": branches_out,
+    }
+
+
+@router.get("/chanmama/pool")
+def chanmama_local_pool(user: dict = Depends(deps.require_password_changed)):
+    """读取本地真实历史缓存商品池供前端 0 积分二次筛洗（绝不发起外部联网请求，绝不混入测试样例）。"""
+    conn = connect()
+    try:
+        pool = cm.read_product_pool(conn)
+        raw_items = pool.get("payload") or []
+        products_out = []
+        if raw_items:
+            try:
+                parsed = parse_candidates(json.dumps(raw_items, ensure_ascii=False))
+            except Exception:
+                parsed = []
+            for p in parsed:
+                d = public_dict(p)
+                branches, leaves, blocked = product_taxonomy(p)
+                if blocked:
+                    continue
+                d["taxonomy_branches"] = sorted(branches)
+                d["taxonomy_leaves"] = sorted(leaves)
+                products_out.append(d)
+        fetched_at = float(pool.get("fetched_at") or 0.0)
+        fetched_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(fetched_at)) if fetched_at > 0 else ""
+        note = (
+            f"本地商品池共沉淀 {len(products_out)} 件真实历史美妆商品（来自 {pool.get('batch_count', 0)} 批缓存，"
+            f"最近抓取 {fetched_str}）· 在此筛选与带入条件全程 0 蝉妈妈积分。"
+            if products_out
+            else "当前本地商品池暂无真实历史缓存记录；完成一次实时选品拉取后，拉回的商品会自动沉淀到此处供 0 积分二次筛洗。"
+        )
+        return {
+            "count": len(products_out),
+            "batch_count": int(pool.get("batch_count") or 0),
+            "fetched_at": fetched_at,
+            "fetched_at_text": fetched_str,
+            "note": note,
+            "products": products_out,
+        }
+    finally:
+        conn.close()
 
 
 def _status_payload(conn) -> dict:

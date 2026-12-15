@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>美妆带货智能体工作台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261212v5">
+  <link rel="stylesheet" href="/static/styles.css?v=20261215v6">
 </head>
 <body>
   <header>
@@ -31,6 +31,10 @@
     <span class="sp"></span>
 
     <div class="nav-actions">
+      <button type="button" class="btn ghost small" id="poolToggleBtn" style="display:none" title="浏览本机已沉淀的真实历史商品池，0 积分二次筛洗">
+        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        <span>本地商品池</span>
+      </button>
       <button type="button" class="btn ghost small" id="historyToggleBtn" style="display:none">
         <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
         <span>历史记录</span>
@@ -155,8 +159,37 @@
 
             <div id="parseNote"></div>
 
+            <!-- 29 个美妆三级细分类目可搜索直达（1 -> 3 -> 29 标准类目树 + 俗称词库） -->
+            <div class="taxonomy-picker" id="taxonomyPickerBox">
+              <div class="taxonomy-head">
+                <div class="taxonomy-title-wrap">
+                  <span class="taxonomy-title">细分类目直达（29 类三级美妆树）</span>
+                  <span id="subCategoryBadge" class="tax-active-badge" style="display:none"></span>
+                </div>
+                <div class="taxonomy-branches" id="taxonomyBranchTabs" role="tablist" aria-label="美妆二级分支筛选">
+                  <button type="button" class="tax-tab is-on" data-tax-branch="">全部 29</button>
+                  <button type="button" class="tax-tab" data-tax-branch="护肤品">护肤品 11</button>
+                  <button type="button" class="tax-tab" data-tax-branch="彩妆/香水">彩妆/香水 9</button>
+                  <button type="button" class="tax-tab" data-tax-branch="美妆工具/美容仪器">工具/仪器 9</button>
+                </div>
+              </div>
+              <div class="taxonomy-search-row">
+                <input id="subCategorySearch" type="text" autocomplete="off" placeholder="搜索 29 个三级类目或俗称（如：贴片面膜、防晒、唇泥、穿戴甲、大排灯、医用敷料）…">
+                <button type="button" class="btn ghost small" id="taxToggleAllBtn">展开类目</button>
+              </div>
+              <div class="taxonomy-grid" id="taxonomyLeafGrid" style="display:none"></div>
+            </div>
+
             <div class="datasource-strip">
-              <div id="chanmamaNote" class="muted">数据源：加载中…</div>
+              <div style="flex:1;min-width:220px">
+                <div id="chanmamaNote" class="muted">数据源：加载中…</div>
+                <div style="margin-top:8px">
+                  <button type="button" class="btn ghost small" id="stage1PoolBtn">
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+                    <span>本地商品池 · 0 积分二次筛洗</span>
+                  </button>
+                </div>
+              </div>
               <label class="cache-toggle">
                 <input type="checkbox" id="reuseCache">
                 <span>
@@ -338,10 +371,15 @@
               <div id="stage2Plan" class="muted"></div>
               <div id="stage2PlanNotice" class="subtle" style="margin-top:4px"></div>
             </div>
-            <button type="button" class="btn ghost small" id="backToStage1From2Btn">
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
-              <span>新建选品需求</span>
-            </button>
+            <div class="row" style="gap:8px">
+              <button type="button" class="btn ghost small" id="stage2PoolBtn">
+                <span>本地商品池 · 0分筛洗</span>
+              </button>
+              <button type="button" class="btn ghost small" id="backToStage1From2Btn">
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                <span>新建选品需求</span>
+              </button>
+            </div>
           </div>
           <div class="cond-pills" id="stage2Conditions"></div>
           <div id="confirmNotice"></div>
@@ -390,17 +428,26 @@
               <button type="button" class="btn ghost small" id="snapshotBtn" style="display:none">保存本轮真实数据为样例快照</button>
             </div>
 
-            <!-- 终态空结果/失败回退到微调条件 -->
+            <!-- 淘汰分布可视化与终态空结果/失败一键放宽回退 -->
+            <div id="rejectionDistBox" style="display:none;margin-top:14px"></div>
             <div id="tuneBackBox" style="display:none;margin-top:16px">
               <div class="glass-l2" style="padding:16px 18px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between">
                 <div>
                   <b>没有找到合适结果？</b>
-                  <p class="subtle" style="margin:4px 0 0">可返回微调筛选条件，放宽门槛或调整描述后再次尝试。</p>
+                  <p class="subtle" style="margin:4px 0 0">可一键放宽门槛并复用本机缓存重筛（0 蝉妈妈积分），或打开本地商品池直接挑品。</p>
                 </div>
-                <button type="button" class="btn" id="tuneBackBtn">
-                  <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 17l-4-4m0 0l4-4m-4 4h14"/></svg>
-                  <span>返回微调条件</span>
-                </button>
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <button type="button" class="btn ghost small" id="stage3PoolBtn">
+                    <span>打开本地商品池（0分）</span>
+                  </button>
+                  <button type="button" class="btn ghost small" id="relaxRerunBtn">
+                    <span>一键放宽门槛 · 0分重筛</span>
+                  </button>
+                  <button type="button" class="btn" id="tuneBackBtn">
+                    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M11 17l-4-4m0 0l4-4m-4 4h14"/></svg>
+                    <span>返回微调条件</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -482,6 +529,32 @@
     <div class="drawer-body" id="historyList">加载中…</div>
   </aside>
 
-  <script src="/static/app.js?v=20261212v5"></script>
+  <!-- 本地商品池（0 积分二次筛洗）滑出抽屉 -->
+  <div class="drawer-backdrop" id="poolBackdrop"></div>
+  <aside class="history-drawer pool-drawer" id="poolDrawer" aria-label="本地商品池零积分筛洗">
+    <div class="drawer-head">
+      <h2>本地商品池 · 0 积分二次筛洗</h2>
+      <div class="row" style="gap:6px">
+        <button type="button" class="btn ghost small" id="poolRefreshBtn">刷新</button>
+        <button type="button" class="btn ghost small" id="poolCloseBtn">关闭</button>
+      </div>
+    </div>
+    <p class="subtle" id="poolMetaHint" style="margin:0 0 10px">仅读取本机已抓取落盘的真实历史商品，筛选与带入全程 0 蝉妈妈积分。</p>
+    <div class="pool-filters">
+      <input id="poolKeywordInput" type="text" placeholder="按品名 / 品牌 / 细分类目搜索…">
+      <div class="pool-filter-row">
+        <select id="poolBranchSelect">
+          <option value="">全部美妆分支</option>
+          <option value="护肤品">护肤品</option>
+          <option value="彩妆/香水">彩妆/香水</option>
+          <option value="美妆工具/美容仪器">美妆工具/美容仪器</option>
+        </select>
+        <input id="poolMinCommInput" type="number" min="0" max="100" step="1" placeholder="最低佣金 %">
+      </div>
+    </div>
+    <div class="drawer-body" id="poolList">加载中…</div>
+  </aside>
+
+  <script src="/static/app.js?v=20261215v6"></script>
 </body>
 </html>

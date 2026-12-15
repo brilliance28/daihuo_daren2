@@ -146,12 +146,32 @@ def evaluate_admission(p, mode: str = "sample", gate_mode: str = "strict",
         conf_rate = qualification._commission_baseline(p)
         if conf_rate is None and mode == "sample" and not p.data_source and not p.search_commission_status:
             conf_rate = qualification._rate(p.commission_rate)
+        # 若商品已确认处于蝉选高佣生效状态（jx_status == 2 / is_chanxuan_high_commission == True），
+        # 且活动/蝉选高佣率满足门槛，则准入闸按生效的蝉选高佣率放行，同时保留常规低佣落差提醒，避免误杀真高佣爆款。
+        is_cx_high = bool(_field(p, "is_chanxuan_high_commission", False)) or str(_field(p, "jx_status", "")).strip() == "2"
+        act_rate = (
+            qualification._rate(_field(p, "activity_commission_rate", ""))
+            or qualification._rate(_field(p, "chanxuan_commission_rate", ""))
+            or qualification._rate(_field(p, "cmm_commission", ""))
+        )
+        eff_floor = min_commission if min_commission is not None else 15.0
+        if is_cx_high and act_rate is not None and act_rate >= eff_floor and conf_rate is not None and conf_rate < eff_floor:
+            v2_reasons.pop("commission_below_minimum", None)
+            v2_nonblocking_notes.append(
+                f"常规公开佣金率仅 {conf_rate:g}%，当前靠蝉选高佣 {act_rate:g}% 达标；开拍前务必核实活动高佣有效期与适用门槛。"
+            )
+            merchant.append("常规公开佣金率低于门槛，开拍前需向商家或蝉选团长确认活动高佣到期时间。")
+            conf_rate = act_rate
+            cx_high_override = True
+        else:
+            cx_high_override = False
     else:
         v2_reasons = {}
         conf_rate = _commission_num(_field(p, "commission_rate", ""))
+        cx_high_override = False
     floor = min_commission if selection_v2 else 15
     too_low = conf_rate is not None and floor is not None and conf_rate < floor
-    rate_basis = "常规公开口径" if selection_v2 else "蝉选口径"
+    rate_basis = ("蝉选高佣生效口径" if cx_high_override else ("常规公开口径" if selection_v2 else "蝉选口径"))
     pub_amt = str(_field(p, "public_commission_amount", "") or "").strip()
     ok_c = conf_rate is not None and not too_low
     checks.append({

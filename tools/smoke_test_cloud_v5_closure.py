@@ -414,6 +414,148 @@ with patch.object(cm, "credit_snapshot", return_value={"total": 200.0}), \
           and video_funnel_calls[0]["key"] == "ak_sub_one_key",
           str(video_funnel_calls))
 
+
+# ============================================================ 5. V6 同步四项增量闭环验证
+from app.chanmama import router as cm_router  # noqa: E402
+from app.workflow import admission  # noqa: E402
+
+# 5.1 视频漏斗四处细节：中文网关键、空周期归一、跨日期窗口缓存命中、Tier 3 回写缓存
+check("V6① 视频网关中文键 data.带货视频列表 兼容解析",
+      len(cm_videos._extract_video_rows({"data": {"带货视频列表": [{"视频ID": "cn1", "视频标题": "修护精华实测"}]}})) == 1
+      and len(cm_videos._extract_video_rows({"data": {"data": {"视频列表": [{"aweme_id": "cn2"}]}}})) == 1)
+
+check("V6① 视频缓存键空周期与 auto 归一化为 week",
+      cm_videos._cache_key("美妆", "commerce", "") == cm_videos._cache_key("美妆", "commerce", "week")
+      and cm_videos._cache_key("美妆", "commerce", "auto") == cm_videos._cache_key("美妆", "commerce", "week"))
+
+conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('chanmama_video_detail_limit', '0')")
+conn.commit()
+
+funnel_api_calls = []
+
+
+def _fake_t3_post(cfg_obj, api_name, query_obj, timeout_s):
+    funnel_api_calls.append(api_name)
+    return {
+        "code": 0,
+        "data": {
+            "带货视频列表": [
+                {"视频ID": "v_t3_1", "视频标题": "换季敏感肌修护精华水乳实测", "达人昵称": "杭州美妆小鹿",
+                 "销售额": "10w~25w", "销量": "1000~2500", "视频时长": 45},
+            ]
+        },
+    }
+
+
+class _FakeVideoClient:
+    def _precise_category_id(self, *a, **kw):
+        return "8"
+
+    def _category_id(self, *a, **kw):
+        return "8"
+
+
+t3_primary = Product("修护精华水乳", brand="珀莱雅", category="美妆护肤")
+t3_cache_key = "vmethod_t3_" + cm_videos._cache_key(cm_videos.video_search_keyword_from_product(t3_primary), "commerce", "week")
+
+with cm.user_key_context(sub1["id"]), \
+     patch.object(cm_videos, "_live_config", return_value={"base_url": "http://127.0.0.1:9", "api_key": "ak_sub_one_key"}):
+    res_t3 = cm_videos.resolve_product_video_funnel(
+        "chanmama",
+        t3_primary,
+        conn,
+        client=_FakeVideoClient(),
+        post_fn=_fake_t3_post,
+        rank="commerce",
+        period="",
+        reuse_cache=False,
+    )
+
+t3_cache_row = cm._read_cache(conn, t3_cache_key)
+check("V6① Tier 3 拉回美妆视频后回写 chanmama_cache 且 video_detail_limit=0 零详情调用",
+      len(res_t3.videos) == 1 and res_t3.videos[0]["video_id"] == "v_t3_1"
+      and t3_cache_row is not None and len(t3_cache_row["payload"]) == 1
+      and cm_videos.VIDEO_DETAIL_API not in funnel_api_calls,
+      f"videos={res_t3.videos} calls={funnel_api_calls}")
+
+# 修改缓存内 stat_window 为历史日期，验证 _read_matching_video_cache 放宽跨日复用（exact=False 而非丢弃）
+stale_win_payload = [dict(t3_cache_row["payload"][0], stat_window="2026-11-01 ~ 2026-11-07")]
+cm.write_json_cache(conn, t3_cache_key, stale_win_payload, time.time(), 60)
+matched_cache = cm_videos._read_matching_video_cache(conn, [t3_cache_key], 0.0, "2026-12-08 ~ 2026-12-14")
+check("V6① 视频缓存跨统计日期窗口仍可复用（exact=False 不误丢）",
+      matched_cache is not None and matched_cache.get("exact") is False and len(matched_cache["payload"]) == 1,
+      str(matched_cache))
+
+# 5.2 后台 videoDetailLimit = 0 零详情积分档位与防 || 2 吞零校验
+admin_html_txt = (ROOT / "app" / "templates" / "admin.html").read_text(encoding="utf-8")
+admin_js_txt = (ROOT / "app" / "static" / "admin.js").read_text(encoding="utf-8")
+check('V6② 后台管理包含 videoDetailLimit=0 档位且 JS 不把 0 吞成 2',
+      '<option value="0">' in admin_html_txt
+      and 'Number($("videoDetailLimit").value || 2)' not in admin_js_txt
+      and '$("videoDetailLimit").value === "" ? 2 : Number($("videoDetailLimit").value)' in admin_js_txt)
+
+# 5.3 蝉选高佣生效态（jx_status==2）在 strict 准入闸下防误杀，同时无高佣低公开佣金仍严格拦截
+p_cx_high = Product(
+    "高佣定向爆款修护面霜", brand="珀莱雅", category="美妆护肤",
+    actual_price=159.0, total_stock=500, search_commission_status="returned",
+    public_commission_rate="5%", commission_rate="35%",
+    activity_commission_rate=35.0, chanxuan_commission_rate="35%",
+    jx_status=2, is_chanxuan_high_commission=True,
+    commission_gap_percentage_points=30.0, commission_gap_risk_level="high",
+    sales_amount_7d="50w~75w", author_channel_sales_7d="25w~50w",
+)
+adm_cx_ok = admission.evaluate_admission(
+    p_cx_high, mode="chanmama", gate_mode="strict", min_commission=20.0, selection_v2=True,
+)
+check("V6③ 公开佣金5%+蝉选高佣35%(jx_status=2)在 strict 闸门放行且保留掉佣提醒",
+      adm_cx_ok["blocked"] is False
+      and any("蝉选高佣生效口径" in str(c.get("value", "")) for c in adm_cx_ok["checks"])
+      and any("当前靠蝉选高佣" in r for r in adm_cx_ok["restrictions"]),
+      str(adm_cx_ok))
+
+p_low_only = Product(
+    "纯低佣普通面霜", brand="某品牌", category="美妆护肤",
+    actual_price=159.0, total_stock=500, search_commission_status="returned",
+    public_commission_rate="5%", commission_rate="5%",
+    jx_status=0, is_chanxuan_high_commission=False,
+    sales_amount_7d="50w~75w", author_channel_sales_7d="25w~50w",
+)
+adm_low_block = admission.evaluate_admission(
+    p_low_only, mode="chanmama", gate_mode="strict", min_commission=20.0, selection_v2=True,
+)
+check("V6③ 无蝉选高佣的5%低公开佣金商品在 strict 闸门仍严格阻断",
+      adm_low_block["blocked"] is True,
+      str(adm_low_block))
+
+# 5.4 前端 29 三级美妆类目树接口 + 本地商品池 0 积分接口 + DOM 钩子校验
+staff_actor = {"id": sub1["id"], "username": "daren_sub1", "role": "staff"}
+tax_res = cm_router.chanmama_taxonomy(staff_actor)
+check("V6④ /api/chanmama/taxonomy 返回 1->3->29 完整三级类目树",
+      tax_res["total_leaves"] == 29
+      and len(tax_res["branches"]) == 3
+      and [b["leaf_count"] for b in tax_res["branches"]] == [11, 9, 9],
+      str(tax_res.get("total_leaves")))
+
+# 写入一条真实美妆商品缓存，验证 /api/chanmama/pool 0 积分读取并附带三级类目归属
+cm._write_cache(conn, "pool_test_batch_1", [
+    Product("韩束环肽修护贴片面膜", brand="韩束", category="美妆护肤-护肤品-面部护肤",
+            product_id="P_POOL_01", promotion_id="M" + "8" * 31,
+            actual_price=89.0, public_commission_rate="20%", activity_commission_rate=30.0,
+            commission_rate="30%", sales_amount_7d="25w~50w", data_source="chanmama"),
+], 60)
+pool_res = cm_router.chanmama_local_pool(staff_actor)
+check("V6④ /api/chanmama/pool 零积分读取真实缓存池并标注三级类目归属",
+      pool_res["count"] >= 1
+      and any(item["product_id"] == "P_POOL_01" and "面部护肤" in item.get("taxonomy_leaves", [])
+              for item in pool_res["products"]),
+      str(pool_res))
+
+idx_html_txt = (ROOT / "app" / "templates" / "index.html").read_text(encoding="utf-8")
+app_js_txt = (ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+check("V6④ 工作台模板与脚本已挂载 29 类目搜索、本地商品池抽屉与 0 分一键放宽重筛",
+      all(hook in idx_html_txt for hook in ("subCategorySearch", "taxonomyLeafGrid", "poolDrawer", "relaxRerunBtn"))
+      and all(fn in app_js_txt for fn in ("/api/chanmama/taxonomy", "/api/chanmama/pool", "relaxAndRerunZeroCredit")))
+
 conn.close()
 print(f"\n通过 {passed} 项，失败 {failed} 项（全离线临时库，0 积分）")
 if failures:

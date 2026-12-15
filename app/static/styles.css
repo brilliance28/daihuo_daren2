@@ -2484,3 +2484,240 @@ tbody tr.step-row-running td:first-child {
     font-size: 18px;
   }
 }
+
+/* ==========================================================================
+   V6 同步｜29 三级美妆类目可搜索选择器 & 本地商品池 0 积分抽屉
+   ========================================================================== */
+.taxonomy-picker {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(142, 123, 181, 0.22);
+}
+
+.taxonomy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.taxonomy-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.taxonomy-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.tax-active-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #FFFFFF;
+  background: linear-gradient(135deg, #C23B6D 0%, #7C44B8 100%);
+}
+
+.tax-active-badge button {
+  border: none;
+  background: transparent;
+  color: #FFFFFF;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.taxonomy-branches {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.tax-tab {
+  border: 1px solid rgba(142, 123, 181, 0.24);
+  background: rgba(255, 255, 255, 0.65);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: all 160ms var(--ease-out);
+}
+
+.tax-tab:hover,
+.tax-tab.is-on {
+  background: linear-gradient(135deg, rgba(194, 59, 109, 0.14) 0%, rgba(124, 68, 184, 0.16) 100%);
+  color: #7C44B8;
+  border-color: rgba(194, 59, 109, 0.42);
+  font-weight: 600;
+}
+
+.taxonomy-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.taxonomy-search-row input {
+  flex: 1;
+  margin: 0;
+  padding: 7px 11px;
+  font-size: 12.5px;
+}
+
+.taxonomy-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+  max-height: 210px;
+  overflow-y: auto;
+  padding-top: 4px;
+}
+
+.tax-leaf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(142, 123, 181, 0.24);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--ink-primary);
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 150ms var(--ease-out);
+}
+
+.tax-leaf-chip:hover,
+.tax-leaf-chip.is-selected {
+  border-color: #C23B6D;
+  background: rgba(247, 233, 240, 0.85);
+  color: #8E234D;
+  font-weight: 600;
+}
+
+.tax-leaf-chip .tax-hit {
+  font-size: 11px;
+  color: #7C44B8;
+  font-weight: 500;
+}
+
+.tax-leaf-chip .tax-strict {
+  font-size: 10.5px;
+  padding: 0 5px;
+  border-radius: 99px;
+  background: var(--risk-bg);
+  color: var(--risk-ink);
+  border: 1px solid var(--risk-bd);
+}
+
+.pool-drawer {
+  width: min(460px, 94vw);
+}
+
+.pool-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(142, 123, 181, 0.14);
+}
+
+.pool-filters input,
+.pool-filters select {
+  margin: 0;
+  padding: 7px 10px;
+  font-size: 12.5px;
+}
+
+.pool-filter-row {
+  display: grid;
+  grid-template-columns: 1.3fr 1fr;
+  gap: 8px;
+}
+
+.pool-card {
+  padding: 11px 13px;
+  margin-bottom: 9px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.68);
+  border: 1px solid rgba(142, 123, 181, 0.18);
+  transition: border-color 160ms var(--ease-out), box-shadow 160ms var(--ease-out);
+}
+
+.pool-card:hover {
+  border-color: rgba(194, 59, 109, 0.42);
+  box-shadow: var(--shadow-l2);
+}
+
+.pool-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  line-height: 1.4;
+}
+
+.pool-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+
+.pool-pill {
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(251, 250, 252, 0.9);
+  border: 1px solid rgba(142, 123, 181, 0.22);
+  color: var(--ink-secondary);
+}
+
+.pool-pill.is-comm {
+  background: rgba(247, 233, 240, 0.78);
+  border-color: rgba(194, 59, 109, 0.34);
+  color: #8E234D;
+  font-weight: 600;
+}
+
+.rej-dist-wrap {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(194, 59, 109, 0.24);
+}
+
+.rej-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.rej-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 12px;
+  background: var(--risk-bg);
+  color: var(--risk-ink);
+  border: 1px solid var(--risk-bd);
+}

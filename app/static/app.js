@@ -37,6 +37,11 @@
   // 阶段 4 复盘回填高亮恢复句柄
   let retroHighlightTimer = null;
   let retroHighlightRestore = null;
+  // V6 同步：29 三级美妆类目树与本地商品池抽屉状态
+  let taxonomyTree = null;
+  let taxSelectedBranch = "";
+  let taxExpanded = false;
+  let poolSnapshot = null;
 
   // 阶段 1 六个核心动态槽位状态（首次进入默认未指定，绝不伪造会议基线或占位值）
   const CORE_SLOTS = [
@@ -347,12 +352,14 @@
   function showLogin(opts = {}) {
     stopPolling();
     closeHistoryDrawer();
+    closePoolDrawer();
     exitBoardFullscreen();
     if (document.body) document.body.classList.add("view-login");
 
     const loginBox = $("loginBox");
     const workbench = $("workbench");
     const stepper = $("stageStepper");
+    const poolBtn = $("poolToggleBtn");
     const historyBtn = $("historyToggleBtn");
     const logoutBtn = $("logoutBtn");
     const adminLink = $("adminLink");
@@ -364,6 +371,7 @@
     if (loginBox) loginBox.style.display = "block";
     if (workbench) workbench.style.display = "none";
     if (stepper) stepper.style.display = "none";
+    if (poolBtn) poolBtn.style.display = "none";
     if (historyBtn) historyBtn.style.display = "none";
     if (logoutBtn) logoutBtn.style.display = "none";
     if (adminLink) adminLink.style.display = "none";
@@ -440,6 +448,7 @@
     const loginBox = $("loginBox");
     const workbench = $("workbench");
     const stepper = $("stageStepper");
+    const poolBtn = $("poolToggleBtn");
     const historyBtn = $("historyToggleBtn");
     const logoutBtn = $("logoutBtn");
     const adminLink = $("adminLink");
@@ -448,15 +457,18 @@
     if (loginBox) loginBox.style.display = "none";
     if (workbench) workbench.style.display = "block";
     if (stepper) stepper.style.display = "flex";
+    if (poolBtn) poolBtn.style.display = "";
     if (historyBtn) historyBtn.style.display = "";
     if (logoutBtn) logoutBtn.style.display = "";
     if (adminLink) adminLink.style.display = isAdmin ? "" : "none";
     if (who) who.textContent = `${me.username}（${isAdmin ? "管理员" : "员工"}）`;
 
     restoreDraft();
+    renderSubCategoryBadge();
     syncSelectionModeControl();
     renderSlotCards();
     switchStage(1);
+    loadTaxonomy();
     loadChanmamaNote();
     loadHistory();
   }
@@ -795,6 +807,10 @@
     setVal("finished_video", body.finished_video);
     const cat = body.category === "美妆护肤" && !body.category_explicit ? "美妆全类" : (body.category || "美妆全类");
     setVal("category", cat);
+    if (typeof body.sub_category === "string") {
+      subCategory = body.sub_category;
+      renderSubCategoryBadge();
+    }
     if (body.selection_criteria && $("chatRequest") && !$("chatRequest").value.trim()) {
       $("chatRequest").value = body.selection_criteria;
     }
@@ -1852,6 +1868,39 @@
         : "一键重试（无快照，会重新取数）";
     }
 
+    // 淘汰原因分布可视化（no_qualified_product 时直观展示卡在哪里）
+    const rejBox = $("rejectionDistBox");
+    if (rejBox) {
+      const dist = res.rejection_distribution && typeof res.rejection_distribution === "object"
+        ? res.rejection_distribution
+        : null;
+      const entries = dist ? Object.entries(dist).filter(([, cnt]) => Number(cnt) > 0) : [];
+      if (entries.length && (run.status === "no_qualified_product" || run.status === "failed")) {
+        const REJ_LABELS = {
+          commission_below_minimum: "佣金低于门槛",
+          sales_below_minimum: "近7日销额未达标",
+          no_video_orders: "缺少短视频带货出单",
+          price_out_of_range: "价格超出设定区间",
+          category_mismatch: "类目或细分词不符",
+          compliance_blocked: "合规硬红线拦截",
+          experience_score_low: "店铺体验分偏低",
+          stock_insufficient: "库存不足",
+        };
+        const pills = entries
+          .sort((a, b) => Number(b[1]) - Number(a[1]))
+          .map(([k, cnt]) => `<span class="rej-pill"><span>${esc(REJ_LABELS[k] || k)}</span><strong class="num">${esc(cnt)} 款</strong></span>`)
+          .join("");
+        rejBox.style.display = "block";
+        rejBox.innerHTML = `<div class="rej-dist-wrap">
+          <div style="font-size:12.5px;font-weight:600;color:var(--ink-primary)">候选池淘汰分布诊断（可针对性放宽对应门槛后 0 积分缓存重筛）</div>
+          <div class="rej-pills">${pills}</div>
+        </div>`;
+      } else {
+        rejBox.style.display = "none";
+        rejBox.innerHTML = "";
+      }
+    }
+
     // 终态空结果/失败：单阶段与两阶段均提供返回微调条件入口（保留当前槽位条件，便于快速调整重跑）
     const tuneBackBox = $("tuneBackBox");
     if (tuneBackBox) {
@@ -2542,6 +2591,308 @@
   }
 
   // =========================================================================
+  // 10b. V6 同步：29 三级美妆类目可搜索直达 & 本地商品池 0 积分抽屉
+  // =========================================================================
+  function renderSubCategoryBadge() {
+    const badge = $("subCategoryBadge");
+    if (!badge) return;
+    if (!subCategory) {
+      badge.style.display = "none";
+      badge.innerHTML = "";
+      return;
+    }
+    badge.style.display = "inline-flex";
+    badge.innerHTML = `<span>已锁细分：${esc(subCategory)}</span><button type="button" id="clearSubCatBtn" title="清除细分锁定" aria-label="清除细分锁定">×</button>`;
+    const clearBtn = $("clearSubCatBtn");
+    if (clearBtn) {
+      clearBtn.onclick = (e) => {
+        e.stopPropagation();
+        subCategory = "";
+        renderSubCategoryBadge();
+        renderTaxonomyGrid();
+        saveDraft();
+      };
+    }
+  }
+
+  async function loadTaxonomy() {
+    if (taxonomyTree) {
+      renderTaxonomyGrid();
+      return;
+    }
+    try {
+      const data = await api("/api/chanmama/taxonomy");
+      if (data && Array.isArray(data.branches)) {
+        taxonomyTree = data;
+        renderTaxonomyGrid();
+      }
+    } catch (_e) {
+      // 静默降级，不影响主流程
+    }
+  }
+
+  function selectTaxonomyTerm(term, branch) {
+    subCategory = String(term || "").trim();
+    const catEl = $("category");
+    if (catEl && branch) {
+      const formCat = branch.form_category || (branch.name === "护肤品" ? "美妆护肤" : branch.name === "彩妆/香水" ? "彩妆香氛" : "美妆全类");
+      catEl.value = formCat;
+      if (formCat !== "美妆全类") {
+        slotState.category = { value: formCat, source: "user_override" };
+      } else {
+        slotState.category = { value: null, source: "unspecified" };
+      }
+      renderSlotCards();
+    }
+    const chatEl = $("chatRequest");
+    if (chatEl && !chatEl.value.trim() && subCategory) {
+      chatEl.value = `想带一款近期好卖的${subCategory}`;
+    }
+    const critEl = $("selection_criteria");
+    if (critEl && !critEl.value.trim() && subCategory) {
+      critEl.value = subCategory;
+    }
+    renderSubCategoryBadge();
+    renderTaxonomyGrid();
+    saveDraft();
+  }
+
+  function renderTaxonomyGrid() {
+    const grid = $("taxonomyLeafGrid");
+    const searchEl = $("subCategorySearch");
+    const toggleBtn = $("taxToggleAllBtn");
+    if (!grid) return;
+
+    const q = searchEl ? searchEl.value.trim().toLowerCase() : "";
+    const shouldShow = Boolean(q) || taxExpanded || Boolean(taxSelectedBranch);
+    if (toggleBtn) {
+      toggleBtn.textContent = shouldShow && !q ? "收起类目" : "展开类目";
+    }
+    if (!shouldShow || !taxonomyTree || !Array.isArray(taxonomyTree.branches)) {
+      grid.style.display = "none";
+      return;
+    }
+
+    const chips = [];
+    for (const branch of taxonomyTree.branches) {
+      if (taxSelectedBranch && branch.name !== taxSelectedBranch) continue;
+      const leaves = Array.isArray(branch.leaves) ? branch.leaves : [];
+      for (const leaf of leaves) {
+        const aliases = Array.isArray(leaf.aliases) ? leaf.aliases : [];
+        const pains = Array.isArray(leaf.pain_points) ? leaf.pain_points : [];
+        const scenes = Array.isArray(leaf.crowd_scenes) ? leaf.crowd_scenes : [];
+        let matchedAlias = "";
+        if (q) {
+          const nameHit = leaf.name.toLowerCase().includes(q) || branch.name.toLowerCase().includes(q);
+          const aliasHit = aliases.find((a) => String(a).toLowerCase().includes(q));
+          const painHit = pains.find((p) => String(p).toLowerCase().includes(q)) || scenes.find((s) => String(s).toLowerCase().includes(q));
+          if (!nameHit && !aliasHit && !painHit) continue;
+          if (aliasHit && aliasHit !== leaf.name) matchedAlias = aliasHit;
+          else if (painHit) matchedAlias = painHit;
+        }
+        const pickTerm = matchedAlias && aliases.includes(matchedAlias) ? matchedAlias : leaf.name;
+        const isSel = subCategory && (subCategory === leaf.name || subCategory === pickTerm);
+        const strictTag = leaf.compliance_strict ? `<span class="tax-strict">严审资质</span>` : "";
+        const hitTag = matchedAlias
+          ? `<span class="tax-hit">· 命中「${esc(matchedAlias)}」</span>`
+          : "";
+        chips.push(
+          `<button type="button" class="tax-leaf-chip ${isSel ? "is-selected" : ""}" data-tax-pick="${esc(pickTerm)}" data-tax-bname="${esc(branch.name)}" title="${esc(branch.name)} → ${esc(leaf.name)}${aliases.length ? "（涵盖：" + esc(aliases.slice(0, 8).join("、")) + "）" : ""}">` +
+          `<span>${esc(leaf.name)}</span>${hitTag}${strictTag}` +
+          `</button>`
+        );
+      }
+    }
+
+    grid.style.display = "flex";
+    if (!chips.length) {
+      grid.innerHTML = `<span class="subtle">未匹配到对应美妆三级类目，可直接输入大白话由系统解析。</span>`;
+      return;
+    }
+    grid.innerHTML = chips.join("");
+    grid.querySelectorAll("[data-tax-pick]").forEach((btn) => {
+      btn.onclick = () => {
+        const term = btn.dataset.taxPick || "";
+        const bname = btn.dataset.taxBname || "";
+        const branch = taxonomyTree.branches.find((b) => b.name === bname) || null;
+        selectTaxonomyTerm(term, branch);
+      };
+    });
+  }
+
+  function openPoolDrawer() {
+    closeHistoryDrawer();
+    const bd = $("poolBackdrop");
+    const dr = $("poolDrawer");
+    if (bd) bd.classList.add("is-open");
+    if (dr) dr.classList.add("is-open");
+    loadLocalPool(false);
+  }
+
+  function closePoolDrawer() {
+    const bd = $("poolBackdrop");
+    const dr = $("poolDrawer");
+    if (bd) bd.classList.remove("is-open");
+    if (dr) dr.classList.remove("is-open");
+  }
+
+  function parseRateNumeric(val) {
+    if (val === null || val === undefined || val === "") return 0;
+    if (typeof val === "number") return val > 0 && val < 1 ? val * 100 : val;
+    const m = String(val).match(/(\d+(?:\.\d+)?)/);
+    if (!m) return 0;
+    const n = Number(m[1]);
+    return String(val).includes("%") ? n : (n > 0 && n < 1 ? n * 100 : n);
+  }
+
+  async function loadLocalPool(force = false) {
+    const listEl = $("poolList");
+    const hintEl = $("poolMetaHint");
+    if (!listEl) return;
+    if (!poolSnapshot || force) {
+      listEl.innerHTML = `<p class="muted">正在读取本机历史缓存商品池（0 积分）…</p>`;
+      try {
+        poolSnapshot = await api("/api/chanmama/pool");
+      } catch (e) {
+        listEl.innerHTML = renderNoticeHtml("warn", "本地商品池读取失败：" + esc(e.message));
+        return;
+      }
+    }
+    if (hintEl && poolSnapshot && poolSnapshot.note) {
+      hintEl.textContent = poolSnapshot.note;
+    }
+    renderPoolList();
+  }
+
+  function renderPoolList() {
+    const listEl = $("poolList");
+    if (!listEl) return;
+    const all = (poolSnapshot && Array.isArray(poolSnapshot.products)) ? poolSnapshot.products : [];
+    if (!all.length) {
+      listEl.innerHTML = `<div class="glass-l2" style="padding:14px"><p class="muted" style="margin:0">${esc((poolSnapshot && poolSnapshot.note) || "暂无本地真实历史商品缓存。")}</p></div>`;
+      return;
+    }
+    const kw = ($("poolKeywordInput") ? $("poolKeywordInput").value.trim().toLowerCase() : "");
+    const branch = ($("poolBranchSelect") ? $("poolBranchSelect").value : "");
+    const minComm = Number($("poolMinCommInput") && $("poolMinCommInput").value ? $("poolMinCommInput").value : 0);
+
+    const filtered = all.filter((p) => {
+      if (branch) {
+        const bList = Array.isArray(p.taxonomy_branches) ? p.taxonomy_branches : [];
+        if (!bList.includes(branch) && !String(p.category || "").includes(branch)) return false;
+      }
+      if (minComm > 0) {
+        const bestRate = Math.max(
+          parseRateNumeric(p.public_commission_rate),
+          parseRateNumeric(p.activity_commission_rate),
+          parseRateNumeric(p.commission_rate)
+        );
+        if (bestRate < minComm) return false;
+      }
+      if (kw) {
+        const hay = [
+          p.title, p.brand, p.shop_name, p.category,
+          ...(Array.isArray(p.taxonomy_leaves) ? p.taxonomy_leaves : []),
+        ].filter(Boolean).join(" ").toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    const summaryHtml = `<div class="subtle num" style="margin-bottom:8px">当前筛出 <b>${filtered.length}</b> / ${all.length} 件真实缓存商品 · 点击「0分带入重筛」自动勾选复用本地缓存</div>`;
+    if (!filtered.length) {
+      listEl.innerHTML = summaryHtml + `<p class="muted">没有命中当前筛选条件的缓存商品，请放宽关键词或最低佣金。</p>`;
+      return;
+    }
+
+    listEl.innerHTML = summaryHtml + filtered.slice(0, 60).map((p, idx) => {
+      const title = p.title || p.full_name || `缓存商品 #${idx + 1}`;
+      const priceVal = hasNonEmptyValue(p.actual_price) ? `¥${p.actual_price}` : (hasNonEmptyValue(p.price) ? `¥${p.price}` : "价格待核");
+      const pubComm = formatRateDisplay(p.public_commission_rate || p.commission_rate);
+      const actComm = hasNonEmptyValue(p.activity_commission_rate) ? formatRateDisplay(p.activity_commission_rate) : "";
+      const sales7d = p.sales_amount_7d || p.period_sales_amount || "—";
+      const leafLabel = (Array.isArray(p.taxonomy_leaves) && p.taxonomy_leaves[0]) || p.category || "美妆";
+      return `<div class="pool-card">
+        <div class="pool-card-title">${esc(title)}</div>
+        <div class="pool-card-badges num">
+          <span class="pool-pill">${esc(leafLabel)}</span>
+          <span class="pool-pill">参考价 ${esc(priceVal)}</span>
+          <span class="pool-pill is-comm">公开佣金 ${esc(pubComm)}</span>
+          ${actComm && actComm !== "—" ? `<span class="pool-pill is-comm">高佣 ${esc(actComm)}</span>` : ""}
+          <span class="pool-pill">销额 ${esc(sales7d)}</span>
+        </div>
+        <div class="row" style="justify-content:space-between;margin-top:8px">
+          <span class="subtle">${esc(p.brand ? "品牌：" + p.brand : (p.shop_name || ""))}</span>
+          <button type="button" class="btn ghost small" data-pool-idx="${idx}">0分带入重筛</button>
+        </div>
+      </div>`;
+    }).join("");
+
+    listEl.querySelectorAll("[data-pool-idx]").forEach((btn) => {
+      btn.onclick = () => {
+        const item = filtered[Number(btn.dataset.poolIdx)];
+        if (!item) return;
+        const leaf = (Array.isArray(item.taxonomy_leaves) && item.taxonomy_leaves[0]) || "";
+        const branchName = (Array.isArray(item.taxonomy_branches) && item.taxonomy_branches[0]) || "";
+        const queryTitle = (item.brand ? item.brand + " " : "") + (leaf || (item.title || "").slice(0, 18));
+        if ($("chatRequest")) $("chatRequest").value = `从本地缓存池挑品：${queryTitle}`;
+        if ($("selection_criteria")) $("selection_criteria").value = item.brand || leaf || (item.title || "").slice(0, 16);
+        if (leaf) subCategory = leaf;
+        if ($("category")) {
+          $("category").value = branchName === "护肤品" ? "美妆护肤" : branchName === "彩妆/香水" ? "彩妆香氛" : "美妆全类";
+        }
+        if ($("reuseCache")) $("reuseCache").checked = true;
+        renderSubCategoryBadge();
+        renderSlotCards();
+        saveDraft();
+        closePoolDrawer();
+        switchStage(1);
+        const parseNote = $("parseNote");
+        if (parseNote) {
+          parseNote.innerHTML = renderNoticeHtml(
+            "ok",
+            `已从本地商品池带入「<b>${esc((item.title || "").slice(0, 28))}</b>」条件，并自动开启<b>复用本地缓存数据（0 蝉妈妈积分）</b>，可直接点击下方「生成内容」进入定品。`
+          );
+        }
+      };
+    });
+  }
+
+  function relaxAndRerunZeroCredit() {
+    try {
+      const bodyMatchesCurrent = Boolean(
+        lastBody && (!currentRun || !lastBodyRunId || String(lastBodyRunId) === String(currentRun.id))
+      );
+      if (bodyMatchesCurrent) restoreBodyToStage1(lastBody);
+      else if (currentRun) restoreRunToStage1(currentRun);
+      else if (lastBody) restoreBodyToStage1(lastBody);
+    } catch (_e) {
+      // 忽略还原异常
+    }
+    const commEl = $("filter_min_commission");
+    if (commEl && commEl.value.trim()) {
+      const cur = Number(commEl.value);
+      commEl.value = Number.isFinite(cur) && cur > 15 ? String(Math.max(10, cur - 5)) : "";
+      syncSlotFromForm("min_commission", commEl.value ? "user_override" : "unspecified");
+    }
+    const salesEl = $("filter_min_sales");
+    if (salesEl && salesEl.value.trim()) {
+      salesEl.value = "";
+      syncSlotFromForm("min_sales", "unspecified");
+    }
+    const priceEl = $("filter_price_range");
+    if (priceEl && priceEl.value.trim()) {
+      priceEl.value = "";
+      priceIsDefault = false;
+      syncSlotFromForm("price_range", "unspecified");
+    }
+    if ($("reuseCache")) $("reuseCache").checked = true;
+    renderSlotCards();
+    saveDraft();
+    startRun(collectForm());
+  }
+
+  // =========================================================================
   // 11. 事件绑定（全部加 DOM 守卫）
   // =========================================================================
   function bindEvents() {
@@ -2587,6 +2938,56 @@
     if (histClose) histClose.onclick = closeHistoryDrawer;
     const histBackdrop = $("historyBackdrop");
     if (histBackdrop) histBackdrop.onclick = closeHistoryDrawer;
+
+    // 本地商品池（0 积分二次筛洗）抽屉开关与筛选联动
+    ["poolToggleBtn", "stage1PoolBtn", "stage2PoolBtn", "stage3PoolBtn"].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.onclick = openPoolDrawer;
+    });
+    const poolClose = $("poolCloseBtn");
+    if (poolClose) poolClose.onclick = closePoolDrawer;
+    const poolBackdrop = $("poolBackdrop");
+    if (poolBackdrop) poolBackdrop.onclick = closePoolDrawer;
+    const poolRefresh = $("poolRefreshBtn");
+    if (poolRefresh) poolRefresh.onclick = () => loadLocalPool(true);
+    ["poolKeywordInput", "poolMinCommInput"].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener("input", renderPoolList);
+    });
+    const poolBranch = $("poolBranchSelect");
+    if (poolBranch) poolBranch.addEventListener("change", renderPoolList);
+
+    // 一键放宽门槛并复用本机缓存重筛（0 蝉妈妈积分）
+    const relaxBtn = $("relaxRerunBtn");
+    if (relaxBtn) relaxBtn.onclick = relaxAndRerunZeroCredit;
+
+    // 29 三级美妆类目可搜索选择器联动
+    const subSearch = $("subCategorySearch");
+    if (subSearch) {
+      subSearch.addEventListener("input", () => renderTaxonomyGrid());
+      subSearch.addEventListener("focus", () => {
+        if (!taxonomyTree) loadTaxonomy();
+      });
+    }
+    const taxToggleAll = $("taxToggleAllBtn");
+    if (taxToggleAll) {
+      taxToggleAll.onclick = () => {
+        taxExpanded = !taxExpanded;
+        if (!taxExpanded && subSearch) subSearch.value = "";
+        renderTaxonomyGrid();
+      };
+    }
+    const taxBranchTabs = $("taxonomyBranchTabs");
+    if (taxBranchTabs) {
+      taxBranchTabs.querySelectorAll("[data-tax-branch]").forEach((btn) => {
+        btn.onclick = () => {
+          taxSelectedBranch = btn.dataset.taxBranch || "";
+          if (taxSelectedBranch) taxExpanded = true;
+          taxBranchTabs.querySelectorAll(".tax-tab").forEach((b) => b.classList.toggle("is-on", b === btn));
+          renderTaxonomyGrid();
+        };
+      });
+    }
 
     // 示例短句胶囊点击填充
     const chips = $("promptChips");
@@ -2691,6 +3092,7 @@
           }
 
           subCategory = p.sub_category || "";
+          renderSubCategoryBadge();
           let priceDefaulted = false;
           const priceEl = $("filter_price_range");
           if (priceEl) {
@@ -2858,6 +3260,7 @@
       if (e.key === "Escape") {
         if (isBoardFullscreen) exitBoardFullscreen();
         closeHistoryDrawer();
+        closePoolDrawer();
       }
     });
 

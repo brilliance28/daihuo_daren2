@@ -148,9 +148,30 @@ def video_search_keyword(inp) -> str:
 
 
 def _cache_key(keyword: str, rank: str = "", period: str = "") -> str:
-    # 不同榜单/周期必须分开缓存：黄金3秒台词榜与带货视频榜不能互相命中
-    raw = "|".join([keyword, rank or "commerce", period or "auto"])
+    # 不同榜单/周期必须分开缓存；空周期或 auto 统一归一到默认 week，避免写 week 读空串造成伪未命中
+    norm_period = "week" if (not period or period == "auto") else period
+    raw = "|".join([keyword, rank or "commerce", norm_period])
     return "vmethod_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _extract_video_rows(res: dict | None) -> list[dict]:
+    """从 execute 响应提取视频列表：同时兼容真实网关中文键 `带货视频列表`/`视频列表` 与 `data.data.list`。"""
+    if not isinstance(res, dict):
+        return []
+    payload = res.get("data")
+    if isinstance(payload, list):
+        return [x for x in payload if isinstance(x, dict)]
+    if not isinstance(payload, dict):
+        return []
+    inner = payload.get("data") if isinstance(payload.get("data"), dict) else {}
+    for container in (inner, payload):
+        if not isinstance(container, dict):
+            continue
+        for key in ("带货视频列表", "视频列表", "热门视频列表", "榜单列表", "list", "items"):
+            val = container.get(key)
+            if isinstance(val, list):
+                return [x for x in val if isinstance(x, dict)]
+    return []
 
 
 def _read_matching_video_cache(conn, keys, min_fetched_at=0.0, stat_window=""):
@@ -162,20 +183,32 @@ def _read_matching_video_cache(conn, keys, min_fetched_at=0.0, stat_window=""):
         f"WHERE cache_key IN ({slots}) AND fetched_at >= ? ORDER BY fetched_at DESC, cache_key",
         (*keys, min_fetched_at),
     )
+    fallback_hit = None
     for row in rows:
         try:
-            videos = filter_beauty_videos(json.loads(row["payload_json"]))
+            all_videos = filter_beauty_videos(json.loads(row["payload_json"]))
         except (ValueError, TypeError):
             continue
+        if not all_videos:
+            continue
+        exact = True
+        videos = all_videos
         if stat_window:
-            # 仅当两个窗口都包含明确日期时比较；各链路的文案前缀可能不同。
+            # 优先精确匹配统计窗口；若商品榜自然周与视频滚动近7天差几天导致无交集，保留样本并标记 exact=False 说明口径。
             dates = re.findall(r"\d{4}-\d{2}-\d{2}", stat_window)
             if len(dates) == 2:
-                videos = [v for v in videos if re.findall(r"\d{4}-\d{2}-\d{2}", str(v.get("stat_window") or "")) == dates]
-        if videos:
-            return {"payload": videos, "fetched_at": float(row["fetched_at"]),
-                    "expires_at": float(row["expires_at"]), "exact": True}
-    return None
+                matched = [v for v in all_videos if re.findall(r"\d{4}-\d{2}-\d{2}", str(v.get("stat_window") or "")) == dates]
+                if matched:
+                    videos = matched
+                else:
+                    exact = False
+        hit = {"payload": videos, "fetched_at": float(row["fetched_at"]),
+               "expires_at": float(row["expires_at"]), "exact": exact}
+        if exact:
+            return hit
+        if fallback_hit is None:
+            fallback_hit = hit
+    return fallback_hit
 
 
 def _no_video_cache():
@@ -721,10 +754,8 @@ def resolve_video_benchmarks(mode: str, products: list | None = None,
                 raise
             _log_call(conn, "video:search", "ok",
                       int((time.perf_counter() - t0) * 1000))
-            payload = res.get("data") or {}
-            inner = payload.get("data") or {}
-            raw_list = inner.get("list") if isinstance(inner, dict) else None
-            if not isinstance(raw_list, list) or not raw_list:
+            raw_list = _extract_video_rows(res)
+            if not raw_list:
                 return VideoBenchmarkResult(
                     source="unavailable",
                     note=f"蝉妈妈{rank_opts['label']}未返回视频（关键词：{kw}；窗口 {window}），不编造数据",
@@ -890,7 +921,8 @@ def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
         return sample_videos()
     if reuse_cache:
         kw = keyword or video_search_keyword_from_product(primary)
-        keys = [_cache_key(kw, rank, period)]
+        base_k = _cache_key(kw, rank, period)
+        keys = [base_k, "vmethod_t3_" + base_k]
         if rank in ("", "commerce") and period in ("", "week") and primary.promotion_id:
             keys.append("v21_same_" + str(primary.promotion_id))
         result = _read_matching_video_cache(conn, keys, min_fetched_at, getattr(primary, "stat_window", ""))
@@ -921,12 +953,8 @@ def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
                 "promotion_id": primary.promotion_id, "start_date": start, "end_date": end,
                 "sort": "volume", "page": 1,
             })
-            payload = res.get("data") or {}
-            inner = payload.get("data") or {}
-            raw_list = inner.get("list") if isinstance(inner, dict) else None
-            if raw_list is None and isinstance(payload, list):
-                raw_list = payload
-            videos = _dedupe_authors(filter_beauty_videos([_funnel_normalize(x) for x in (raw_list or []) if isinstance(x, dict)]))
+            raw_list = _extract_video_rows(res)
+            videos = _dedupe_authors(filter_beauty_videos([_funnel_normalize(x) for x in raw_list if isinstance(x, dict)]))
             for v in videos:
                 v.update(sample_level="同款成交", stat_window=window,
                          source="同款成交（近7天按产生销量，非视频发布日）")
@@ -939,7 +967,8 @@ def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
     if len(videos) < 2:
         competitors = []
         for cached in conn.execute(
-            "SELECT payload_json FROM chanmama_cache WHERE cache_key LIKE 'vmethod_%'"
+            "SELECT payload_json FROM chanmama_cache"
+            " WHERE (cache_key LIKE 'vmethod_%' AND cache_key NOT LIKE 'vmethod_t3_%')"
             " OR cache_key LIKE 'v21_same_%' ORDER BY fetched_at DESC"
         ).fetchall():
             try:
@@ -972,18 +1001,21 @@ def resolve_product_video_funnel(mode: str, primary, conn, *, reuse_cache=False,
                 "create_start_time": start, "create_end_time": end,
                 "category_id": cid, "sort": "product_volume", "page": 1,
             })
-            payload = res.get("data") or {}
-            inner = payload.get("data") or {}
-            raw_list = inner.get("list") if isinstance(inner, dict) else None
+            raw_list = _extract_video_rows(res)
             allowed = filter_beauty_videos([
-                _funnel_normalize(raw) for raw in (raw_list or []) if isinstance(raw, dict)
+                _funnel_normalize(raw) for raw in raw_list if isinstance(raw, dict)
             ], require_beauty=True)
+            tier3_added: list[dict] = []
             for v in _dedupe_authors(allowed):
                 if any(x.get("video_id") and x.get("video_id") == v.get("video_id") for x in videos):
                     continue
                 v.update(sample_level="类目形式兜底", stat_window=window,
                          source="仅作内容形式参考，非同款成交证据")
                 videos.append(v)
+                tier3_added.append(v)
+            if tier3_added:
+                t3_kw = keyword or video_search_keyword_from_product(primary)
+                _write_json_cache(conn, "vmethod_t3_" + _cache_key(t3_kw, rank, period), tier3_added, 60)
             notes.append("Tier 3 类目形式兜底：已按标题/商品名拦截服装鞋袜内衣日百跨类脏样本")
         except Exception as exc:
             notes.append(f"Tier 3 异常降级：{exc}")

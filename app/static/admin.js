@@ -195,7 +195,7 @@ $("saveGuardBtn").onclick = async () => {
     await api("/api/admin/settings", { method: "PATCH", body: JSON.stringify({
       chanmama_cache_ttl_min: Number($("cacheTtl").value || 60),
       chanmama_video_limit: Number($("videoLimit").value || 3),
-      chanmama_video_detail_limit: Number($("videoDetailLimit").value || 2),
+      chanmama_video_detail_limit: $("videoDetailLimit").value === "" ? 2 : Number($("videoDetailLimit").value),
       chanmama_basic_info_limit: Number($("basicInfoLimit").value || 1),
       chanmama_price_default_mode: $("priceDefaultMode").value || "auto",
       chanmama_default_video_cover: $("defaultVideoCover").value.trim(),
