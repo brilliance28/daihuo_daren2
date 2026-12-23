@@ -4,13 +4,26 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>美妆带货智能体工作台</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261215v8">
+  <link rel="stylesheet" href="/static/styles.css?v=20261222v10">
 </head>
 <body>
   <header>
     <div class="brand-wrap">
       <img src="/static/brand-icon.png?v=20261211v4" alt="" class="brand-logo" onerror="this.style.display='none'">
       <h1>美妆带货智能体工作台 <b>· 抖音电商</b></h1>
+    </div>
+
+    <!-- 独创①：双擎无刷新工作舱切换（零跳页保留阶段1-4实时状态） -->
+    <div class="engine-switcher" id="studioEngineSwitch" role="tablist" aria-label="双擎工作舱切换" style="display:none">
+      <button type="button" class="engine-tab is-active" data-engine="create" id="engineTabCreate">
+        <span>智选全案舱</span>
+      </button>
+      <button type="button" class="engine-tab" data-engine="radar" id="engineTabRadar">
+        <span>三榜雷达·拆解舱</span>
+      </button>
+      <button type="button" class="engine-tab" data-engine="guide" id="engineTabGuide">
+        <span>3分钟省分指南</span>
+      </button>
     </div>
 
     <nav class="stepper" id="stageStepper" aria-label="工作台四阶段导航" style="display:none">
@@ -134,9 +147,34 @@
                   <p class="hero-sub" style="margin-bottom:0">自由聊美妆趋势、起号选题或直接提选品要求；命中选品自动展开右侧参数卡（对话全程 0 蝉妈妈积分）。</p>
                 </div>
                 <div class="advisor-top-actions">
+                  <button type="button" class="btn ghost small" id="personaToggleBtn" title="配置当前达人账号专属口播人设声纹（0积分自动记忆）">
+                    <span id="personaCurrentBadge">人设：专业美妆顾问</span>
+                  </button>
                   <button type="button" class="btn ghost small" id="newChatBtn" title="清空当前多轮对话与未锁条件，重新开始">开启新对话</button>
                   <button type="button" class="btn ghost small" id="toggleSplitBtn">展开参数</button>
                 </div>
+              </div>
+
+              <!-- 独创③：达人专属人设声纹记忆舱（每个子账号独立持久化） -->
+              <div class="persona-studio-panel" id="personaStudioPanel" style="display:none">
+                <div class="persona-head">
+                  <strong>达人专属人设声纹记忆（按登录账号独立保存 · 0 积分）</strong>
+                  <span class="subtle">自动注入多轮选品对话与 58s 口播脚本 / 一品三版，不改写商品价格与合规底线</span>
+                </div>
+                <div class="persona-archetypes" id="personaArchetypeRow">
+                  <button type="button" class="persona-chip is-on" data-arch="default">专业美妆顾问</button>
+                  <button type="button" class="persona-chip" data-arch="ingredient">成分配方实测派</button>
+                  <button type="button" class="persona-chip" data-arch="bestie">闺蜜唠嗑种草派</button>
+                  <button type="button" class="persona-chip" data-arch="commuter">早八极简干货派</button>
+                  <button type="button" class="persona-chip" data-arch="counter">犀利专柜避雷派</button>
+                </div>
+                <div class="persona-fields">
+                  <input id="personaSkinInput" placeholder="达人肤质/人设标签（例：混油敏肌 / 黄一白早八党）" maxlength="40">
+                  <input id="personaCatchInput" placeholder="自然口头禅/称呼（例：姐妹们 / 听我一句劝）" maxlength="60">
+                  <input id="personaTabooInput" placeholder="避开场景或忌口（例：不拍素颜淋水 / 不喊家人们）" maxlength="120">
+                  <button type="button" class="btn small" id="personaSaveBtn">保存声纹</button>
+                </div>
+                <div id="personaSaveMsg" class="subtle"></div>
               </div>
 
               <div class="chat-stream" id="chatStream" aria-live="polite"></div>
@@ -493,6 +531,9 @@
 
             <div id="boardActions" class="row">
               <span class="muted" id="guideTip"></span>
+              <button type="button" class="btn ghost small" id="stage4TeleprompterBtn" title="开启全屏实拍滚屏提词器（支持镜面翻转、语速调节与实时景别动作提示）">
+                <span>🎬 实拍提词器</span>
+              </button>
               <button type="button" class="btn ghost small" id="toggleFullscreenBtn">
                 <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                 <span id="fullscreenBtnText">全屏沉浸</span>
@@ -541,6 +582,133 @@
       </section>
 
     </div>
+
+    <!-- ==================== 独创①：三榜雷达·爆款拆解与达人研判舱（同页零跳页双擎联动） ==================== -->
+    <section id="radarWorkspace" class="radar-workspace stage-enter" style="display:none" aria-label="三榜雷达与爆款拆解舱">
+      <div class="card sheen-card radar-hero">
+        <div class="radar-hero-top">
+          <div>
+            <h2 style="margin:0 0 4px">三榜雷达 · 爆款拉片拆解与对标达人研判舱</h2>
+            <p class="subtle" style="margin:0">独立检索蝉妈妈三大实时榜单（自动走您账号绑定的专属子账号 Key + 1小时/7天本地缓存省分），看中任意爆品或爆款视频可<b>一键带入智选全案舱</b>直出 58s 脚本与剪映工程包。</p>
+          </div>
+          <div class="radar-subtabs" id="radarSubTabs" role="tablist">
+            <button type="button" class="radar-subtab is-on" data-rtab="videos">🔥 爆款视频榜</button>
+            <button type="button" class="radar-subtab" data-rtab="products">🛍️ 爆款商品榜</button>
+            <button type="button" class="radar-subtab" data-rtab="authors">👩‍🎤 对标达人榜</button>
+            <button type="button" class="radar-subtab" data-rtab="lab">🎬 单视频深度拉片/仿写</button>
+          </div>
+        </div>
+
+        <!-- 子舱 1：爆款视频榜 -->
+        <div id="radarPane-videos" class="radar-pane">
+          <div class="radar-filter-bar">
+            <select id="rvSource" style="width:auto">
+              <option value="commerce" selected>带货视频榜（按带货销量）</option>
+              <option value="general">热门视频榜（按点赞热度）</option>
+            </select>
+            <select id="rvDays" style="width:auto">
+              <option value="7" selected>近 7 天</option>
+              <option value="30">近 30 天</option>
+            </select>
+            <input id="rvKeyword" placeholder="输入美妆细分词（例：修护面霜、防晒、持妆粉底、唇泥、穿戴甲）…" style="flex:1;min-width:220px">
+            <button type="button" class="btn" id="rvSearchBtn">检索爆款视频</button>
+          </div>
+          <div id="rvMeta" class="subtle" style="margin:8px 0"></div>
+          <div id="rvGrid" class="radar-card-grid"></div>
+        </div>
+
+        <!-- 子舱 2：爆款商品榜 -->
+        <div id="radarPane-products" class="radar-pane" style="display:none">
+          <div class="radar-filter-bar">
+            <select id="rpDays" style="width:auto">
+              <option value="7" selected>近 7 天销额榜</option>
+              <option value="30">近 30 天销额榜</option>
+            </select>
+            <input id="rpKeyword" placeholder="商品关键词（例：次抛精华、贴片面膜、气垫、眼影盘）…" style="flex:1;min-width:180px">
+            <input id="rpPriceMin" type="number" min="0" placeholder="最低价 ¥" style="width:105px">
+            <input id="rpPriceMax" type="number" min="0" placeholder="最高价 ¥" style="width:105px">
+            <input id="rpMinComm" type="number" min="0" max="100" placeholder="最低佣金 %" style="width:118px">
+            <button type="button" class="btn" id="rpSearchBtn">检索高佣商品</button>
+          </div>
+          <div id="rpMeta" class="subtle" style="margin:8px 0"></div>
+          <div id="rpGrid" class="radar-card-grid"></div>
+        </div>
+
+        <!-- 子舱 3：对标达人榜 + AI 5维操盘手报告 -->
+        <div id="radarPane-authors" class="radar-pane" style="display:none">
+          <div class="radar-filter-bar">
+            <select id="raCategory" style="width:auto">
+              <option value="8" selected>美妆全类</option>
+              <option value="176">护肤品</option>
+              <option value="20574">彩妆/香水</option>
+              <option value="20572">美妆工具/美容仪器</option>
+            </select>
+            <select id="raFollowers" style="width:auto">
+              <option value="all">全部粉丝量级</option>
+              <option value="under_10k">1 万以下（素人起号对标）</option>
+              <option value="10k_100k" selected>1 万 - 10 万（新手高可复制）</option>
+              <option value="100k_500k">10 万 - 50 万（腰部进阶）</option>
+              <option value="500k_plus">50 万以上（头部风向）</option>
+            </select>
+            <select id="raMethod" style="width:auto">
+              <option value="video" selected>短视频带货为主</option>
+              <option value="live">直播带货为主</option>
+              <option value="all">不限带货方式</option>
+            </select>
+            <input id="raKeyword" placeholder="或直接搜达人昵称 / 抖音号…" style="flex:1;min-width:180px">
+            <button type="button" class="btn" id="raSearchBtn">搜索对标达人</button>
+          </div>
+          <div id="raMeta" class="subtle" style="margin:8px 0"></div>
+          <div id="raGrid" class="radar-card-grid"></div>
+          <div id="raAnalysisDrawer" class="glass-l2" style="display:none;margin-top:16px;padding:18px 22px"></div>
+        </div>
+
+        <!-- 子舱 4：单视频深度拉片（语音分镜 + AI逐镜画面拆解 + 强制换品合规仿写） -->
+        <div id="radarPane-lab" class="radar-pane" style="display:none">
+          <div class="radar-filter-bar">
+            <input id="rlVideoInput" placeholder="粘贴抖音视频分享链接（https://www.douyin.com/video/...）或从视频榜点「深度拉片」自动带入…" style="flex:1;min-width:260px">
+            <button type="button" class="btn" id="rlStoryboardBtn">① 提取分镜与口播台词</button>
+            <button type="button" class="btn ghost" id="rlUnderstandBtn">② AI 逐镜画面深度拆解</button>
+          </div>
+          <p class="subtle" style="margin:6px 0 12px">提示：同一视频拉取一次后本地缓存 7 天，7 天内反复查看或换品仿写均为 <b>0 蝉妈妈积分</b>。</p>
+          <div id="rlStatusMsg"></div>
+          <div class="radar-lab-split">
+            <div class="glass-l2" style="padding:16px 18px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px">
+                <strong>分镜时间轴与完整口播转录</strong>
+                <button type="button" class="btn ghost small" id="rlImportVideoToCreateBtn" style="display:none">带入全案舱作对标视频 →</button>
+              </div>
+              <div id="rlStoryboardBox" class="muted">尚未加载视频，请在上方粘贴抖音视频链接或从「爆款视频榜」一键点入。</div>
+            </div>
+            <div class="glass-l2" style="padding:16px 18px">
+              <strong>AI 逐镜画面与转化钩子拆解</strong>
+              <div id="rlUnderstandingBox" class="muted" style="margin-top:8px">点击「② AI 逐镜画面深度拆解」可按 00:00–00:03 时间轴还原景别、人物动作、上脸细节与花字转场。</div>
+            </div>
+          </div>
+
+          <div class="glass-l2" style="padding:16px 18px;margin-top:14px">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px">
+              <strong>③ 强制换品合规仿写（仅借爆款骨架，自动剥离原商品名/色号并过违禁词筛查 · 0 蝉妈妈积分）</strong>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label>您的目标带货商品名称（必填则强制彻底换品）</label>
+                <input id="rlTargetProduct" placeholder="例：珀莱雅源力修护次抛精华 1.5ml*30支">
+              </div>
+              <div>
+                <label>核心卖点 / 风格叮嘱（逗号分隔，可空）</label>
+                <input id="rlSellingPoints" placeholder="例：换季泛红维稳, 清爽不黏腻, 早八妆前打底">
+              </div>
+            </div>
+            <div style="margin-top:10px" class="row">
+              <button type="button" class="btn small" id="rlRewriteBtn">生成合规换品仿写稿</button>
+              <button type="button" class="btn ghost small" id="rlCopyRewriteBtn" style="display:none">复制仿写稿</button>
+            </div>
+            <div id="rlRewriteBox" style="margin-top:10px"></div>
+          </div>
+        </div>
+      </div>
+    </section>
   </main>
 
   <!-- 历史记录滑出抽屉 -->
@@ -580,6 +748,78 @@
     <div class="drawer-body" id="poolList">加载中…</div>
   </aside>
 
-  <script src="/static/app.js?v=20261215v8"></script>
+  <!-- 独创④：3分钟上手与 0 积分省钱速查指南抽屉 -->
+  <div class="drawer-backdrop" id="guideBackdrop"></div>
+  <aside class="history-drawer guide-drawer" id="guideDrawer" aria-label="3分钟上手与省分指南">
+    <div class="drawer-head">
+      <h2>3 分钟上手与 0 积分省钱红宝书</h2>
+      <button type="button" class="btn ghost small" id="guideCloseBtn">关闭</button>
+    </div>
+    <div class="drawer-body" id="guideBody"></div>
+  </aside>
+
+  <!-- 抖音商品扫码核价弹窗 -->
+  <div class="studio-modal-backdrop" id="qrModal" style="display:none">
+    <div class="card studio-modal-card" style="max-width:360px;text-align:center">
+      <h3 id="qrModalTitle" style="margin:0 0 6px;font-size:15px">抖音扫码核实实时券后价</h3>
+      <p class="subtle" style="margin:0 0 12px">打开手机抖音扫一扫，1 秒核对实时直播/短视频券后到手价、库存与高佣有效期</p>
+      <div id="qrSvgBox" class="qr-svg-box"></div>
+      <div style="margin-top:12px" class="row" style="justify-content:center">
+        <a id="qrDirectLink" class="btn ghost small" href="#" target="_blank" rel="noopener noreferrer">浏览器打开详情页</a>
+        <button type="button" class="btn small" id="qrCloseBtn">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 工作台全局全屏实拍滚屏提词器（Stage 4 一键唤起全视口提词） -->
+  <div class="studio-tp-overlay" id="studioTpOverlay" style="display:none" role="dialog" aria-label="全屏实拍滚屏提词器">
+    <div class="studio-tp-bar">
+      <div style="font-weight:700" id="studioTpTitle">🎬 实拍滚屏提词器</div>
+      <div class="row" style="gap:10px;flex-wrap:wrap">
+        <button type="button" class="btn small" id="studioTpPlayBtn">▶ 开始滚屏 (Space)</button>
+        <button type="button" class="btn ghost small" id="studioTpResetBtn">↺ 回顶部</button>
+        <label class="studio-tp-ctrl">语速 <input type="range" id="studioTpSpeed" min="0.5" max="2.4" step="0.1" value="1.0"><span id="studioTpSpeedVal">1.0x</span></label>
+        <label class="studio-tp-ctrl">字号 <input type="range" id="studioTpSize" min="28" max="60" step="2" value="40"></label>
+        <button type="button" class="btn ghost small" id="studioTpMirrorBtn">⇄ 镜面翻转</button>
+        <button type="button" class="btn ghost small" id="studioTpCloseBtn">✕ 退出 (Esc)</button>
+      </div>
+    </div>
+    <div class="studio-tp-hud">
+      <span class="badge ok" id="studioTpSegBadge">0-3s · 钩子</span>
+      <span id="studioTpShotCue" style="flex:1;min-width:200px">景别动作：按分镜自然演绎</span>
+      <span class="studio-tp-warn">⚠️ 口播勿报死价格（以小黄车实时页为准）· 严禁医疗与未核实特妆宣称</span>
+    </div>
+    <div class="studio-tp-eyeline" aria-hidden="true"></div>
+    <div class="studio-tp-scroll" id="studioTpScroll"></div>
+  </div>
+
+  <!-- 全局右下角测试问题反馈胶囊（支持 Ctrl+V 粘贴截图） -->
+  <button type="button" class="feedback-fab" id="feedbackFab" style="display:none" title="提交测试反馈或粘贴问题截图">
+    <span>💬 问题反馈</span>
+  </button>
+  <div class="studio-modal-backdrop" id="feedbackModal" style="display:none">
+    <div class="card studio-modal-card" style="max-width:480px">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <h3 style="margin:0">提交问题反馈 / 优化建议</h3>
+        <button type="button" class="btn ghost small" id="fbCloseBtn">关闭</button>
+      </div>
+      <p class="subtle" style="margin:0 0 10px">支持直接按 <b>Ctrl + V</b> 粘贴微信/系统截图，管理员在「后台管理 → 用户反馈」即可查看处理（0 积分）。</p>
+      <textarea id="fbDescInput" rows="3" placeholder="请描述遇到的问题或希望优化的细节…"></textarea>
+      <div class="fb-paste-zone" id="fbPasteZone">
+        <span id="fbPasteHint">在此按 Ctrl+V 粘贴截图，或点击上传图片（可选）</span>
+        <input type="file" id="fbFileInput" accept="image/*" style="display:none">
+        <img id="fbPreviewImg" alt="截图预览" style="display:none;max-height:140px;margin:8px auto 0;border-radius:8px">
+      </div>
+      <div id="fbSubmitMsg" style="margin-top:8px"></div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:12px">
+        <button type="button" class="btn ghost small" id="fbClearImgBtn" style="display:none">清除截图</button>
+        <button type="button" class="btn" id="fbSubmitBtn">提交反馈</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/product-qr.js?v=20261222v10"></script>
+  <script src="/static/app.js?v=20261222v10"></script>
+  <script src="/static/studio-pro.js?v=20261222v10"></script>
 </body>
 </html>

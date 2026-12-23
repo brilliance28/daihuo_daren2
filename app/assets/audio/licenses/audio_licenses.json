@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "defaults": {"source": "仓库内原创程序化合成，无外部采样；生成器 generate_original.py", "author": "本项目原创素材（WorkBuddy 辅助生成）", "license": "CC0-1.0", "license_url": "https://creativecommons.org/publicdomain/zero/1.0/", "commercial_use": true, "redistribution": true, "format": "48 kHz, 16-bit, stereo PCM"},
+  "assets": {
+    "bgm/upbeat/original.wav": {"name": "明快鼓点与和弦", "peak_dbfs": -3},
+    "bgm/premium/original.wav": {"name": "柔和质感律动", "peak_dbfs": -3},
+    "bgm/conversion/original.wav": {"name": "明晰紧凑律动", "peak_dbfs": -3},
+    "sfx/whoosh/original.wav": {"name": "扫切", "peak_dbfs": -1},
+    "sfx/pop/original.wav": {"name": "产品亮相", "peak_dbfs": -1},
+    "sfx/ding/original.wav": {"name": "卖点提示", "peak_dbfs": -1},
+    "sfx/highlight/original.wav": {"name": "收口强调", "peak_dbfs": -1}
+  },
+  "external": {},
+  "professional_defaults": {"license":"CC0-1.0", "commercial_use":true, "modification":true, "redistribution":true, "attribution_required":false},
+  "professional": {
+    "bgm/emotional/stock_sincere.mp3":{"priority":1,"author":"Jolt Eagle","source":"Sincere Redemption Soft","proof":"https://opengameart.org/node/145024","download_url":"https://opengameart.org/sites/default/files/sincere_redemption_soft.mp3","sha256":"500280040b7a5527919b67a2ee3f5eb1f3ae738af71be600a1bd4551901d1c01"},
+    "bgm/premium/stock_royal.mp3":{"priority":20,"author":"Jolt Eagle","source":"Im the Real King Pro Piano","proof":"https://opengameart.org/node/145024","download_url":"https://opengameart.org/sites/default/files/imtherealkingpropiano_0.mp3","sha256":"3de6bb4931b06303ee1e567493e989d12d6b321f40298b12d87b053f17aa26dc"},
+    "bgm/upbeat/stock_vitality.mp3":{"priority":1,"author":"Jolt Eagle","source":"Vitality","proof":"https://opengameart.org/node/145024","download_url":"https://opengameart.org/sites/default/files/vitality.mp3","sha256":"329d4394d49f5d191a9e7f439a0cb585b4dece82cc67101e00abc3337be0d343"},
+    "bgm/emotional/stock_sunset.mp3":{"author":"Jolt Eagle","source":"Beautiful Sunset","proof":"https://opengameart.org/node/145024","download_url":"https://opengameart.org/sites/default/files/beautiful_sunset_2.mp3","sha256":"01ec976d4c3b93ff096fb3fe802f8303f17fa6dfef8bd8cbd3c304d7872635a8"},
+    "bgm/premium/stock_electric.mp3":{"author":"Jolt Eagle","source":"Electric Piano Startup","proof":"https://opengameart.org/node/145024","download_url":"https://opengameart.org/sites/default/files/epianostartup_0.mp3","sha256":"f0a5f088fc925607f3f14592d99ebc179ab35ae38fdd678580107149d423bde8"},
+    "bgm/upbeat/stock_going.mp3":{"author":"Jolt Eagle","source":"Going the Distance","proof":"https://opengameart.org/node/145024","download_url":"https://opengameart.org/sites/default/files/going_the_distance_3.mp3","sha256":"363bbdd5ec538825da64339df7445e7faa93ac97a05ca41e82ddbf2cdf854179"},
+    "sfx/ding/stock_bell.mp3":{"author":"n4","source":"Basic Sound Effects — bell1","proof":"https://opengameart.org/node/150707","download_url":"https://opengameart.org/sites/default/files/bell1_0.mp3","sha256":"140baf920df5dfdb1ba6bf50e0aa21e2b3e94db031d89e14de5b24d1cc95015c"},
+    "sfx/highlight/stock_success.mp3":{"author":"n4","source":"Basic Sound Effects — success","proof":"https://opengameart.org/node/150707","download_url":"https://opengameart.org/sites/default/files/success_0.mp3","sha256":"9011d096437cad55ba4aa591ec10b5658a3b41badf637f7a3f3faaa06f51afd3"},
+    "sfx/pop/stock_button.mp3":{"author":"n4","source":"Basic Sound Effects — button","proof":"https://opengameart.org/node/150707","download_url":"https://opengameart.org/sites/default/files/button_0.mp3","sha256":"a40f47f5d4d589c5b9016f9149b6f9f3b75ec62004969c8c10bcb667f917aab2"},
+    "sfx/spray/stock_spray.mp3":{"author":"JoMungus","source":"Squirt bottle spray bottle (3 squirts), public HQ version","proof":"https://freesound.org/people/JoMungus/sounds/718590/","download_url":"https://cdn.freesound.org/previews/718/718590_11865776-hq.mp3","sha256":"c1d272745a35f7d8d5c3f2b4065328ec157df354de032043fc2582c84850645a"},
+    "sfx/transition/stock_soft.wav":{"author":"fvcalderan","source":"25 sounds from Avalanche minigame — woosh2; converted to WAV","proof":"https://opengameart.org/node/172435","download_url":"https://opengameart.org/sites/default/files/25_sounds_from_avalanche_minigame.zip","sha256":"28832039f1c9e15cc13e33d3f7ce39d9498a13228de0ed5c23f59b393f41d358"},
+    "sfx/water/stock_splash.mp3":{"author":"n4","source":"Basic Sound Effects — splash1","proof":"https://opengameart.org/node/150707","download_url":"https://opengameart.org/sites/default/files/splash1_0.mp3","sha256":"f1d9a724624c8d6fa9ed47d0eb016299648b7eeddb1ee4be9a9cf84a319d5a6c"},
+    "sfx/whoosh/stock_whoosh.wav":{"author":"fvcalderan","source":"25 sounds from Avalanche minigame — woosh0; converted to WAV","proof":"https://opengameart.org/node/172435","download_url":"https://opengameart.org/sites/default/files/25_sounds_from_avalanche_minigame.zip","sha256":"3f5b024a1cf7711ea96af572accfe4ece5c12306c07c18be4375fc6c2e0e2fbe"}
+  }
+}

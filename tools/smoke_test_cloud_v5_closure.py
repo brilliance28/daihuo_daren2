@@ -650,6 +650,154 @@ check("Step2.5B⑤ 前端居中聊天 (.stage1-center) ↔ 左右分屏 (.stage1
       and all(h in js_v25 for h in ("/api/chat", "explore-to-select-btn", "applyIncrementalChatParams", "manualEditedSlots"))
       and ".stage1-shell.stage1-split" in css_v25 and ".slot-card.is-updated" in css_v25)
 
+# ============================================================ 6. V7 双擎融合与四大独创能力闭环验证
+import io  # noqa: E402
+import zipfile  # noqa: E402
+from app.feedback import router as fb_router  # noqa: E402
+from app.history import router as hist_router  # noqa: E402
+from app.toolbox import schemas as tb_schemas  # noqa: E402
+from app.toolbox.service import Toolbox  # noqa: E402
+from app.workflow import persona as wf_persona  # noqa: E402
+
+# 6.1 统一玫瑰紫柔雾毛玻璃看板 + 历史旧看板自动升级 + 离线实拍滚屏提词器
+board_tpl_src = (ROOT / "app" / "board" / "templates" / "board.html.j2").read_text(encoding="utf-8")
+check("V7① 看板模板统一玫瑰紫柔雾主题且内置离线实拍滚屏提词器",
+      "#C23B6D" in board_tpl_src
+      and "#7C44B8" in board_tpl_src
+      and "id=\"tpModal\"" in board_tpl_src
+      and "id=\"teleprompterBtn\"" in board_tpl_src
+      and "is-mirror" in board_tpl_src)
+
+legacy_upgraded = hist_router._upgrade_legacy_board_theme(
+    "<html><head><style>:root{--bg:#F8F7F4;}</style></head><body>ok</body></html>"
+)
+check("V7① 历史旧版看板打开时自动注入玫瑰紫柔雾玻璃主题补丁",
+      "wb-v3-rose-theme" in legacy_upgraded and "#C23B6D" in legacy_upgraded)
+
+# 6.2 独创③：达人专属人设声纹记忆舱（按登录账号独立持久化 + Prompt 注入护栏）
+p_saved = wf_persona.save_user_persona(
+    conn,
+    sub1["id"],
+    wf_persona.PersonaIn(
+        archetype="ingredient",
+        skin_type="混油敏肌",
+        catchphrase="姐妹们先看质地",
+        taboo_scene="不拍素颜淋水",
+    ),
+)
+p_other = wf_persona.load_user_persona(conn, sub2["id"])
+p_prompt = wf_persona.format_persona_prompt_block(p_saved)
+check("V7② 达人专属人设声纹按账号隔离持久化并生成带合规红线护栏的 Prompt 块",
+      p_saved["archetype"] == "ingredient"
+      and p_saved["skin_type"] == "混油敏肌"
+      and p_other["archetype"] == "default"
+      and "成分配方实测派" in p_prompt
+      and "姐妹们先看质地" in p_prompt
+      and "严禁因人设夸大功效或改写价格" in p_prompt,
+      str(p_saved))
+
+# 6.3 三榜雷达后端服务自动绑定当前达人专属子账号 Key + 本地缓存 0 积分复用
+tb_keys_seen = []
+
+
+def _fake_tb_post(self_client, cfg_dict, api_name, query_dict, timeout_s=120, db_c=None):
+    tb_keys_seen.append((api_name, cfg_dict.get("api_key"), cfg_dict.get("single_attempt")))
+    return {
+        "code": 0,
+        "data": {
+            "list": [
+                {
+                    "视频信息": {
+                        "视频ID": "7388123456789012345",
+                        "视频标题": "混油敏肌早八修护精华实测",
+                        "抖音播放地址": "https://www.douyin.com/video/7388123456789012345",
+                        "视频销量": "1000~2500",
+                        "视频销售额": "10w~25w",
+                        "点赞数": "2.3w",
+                    },
+                    "达人信息": {"达人名称": "杭州美妆实测姐"},
+                    "带货商品信息": {"商品标题": "修护次抛精华液"},
+                }
+            ],
+            "has_more": False,
+        },
+    }
+
+
+tb_svc = Toolbox(conn, sub1["id"])
+with patch.object(cm.ChanmamaClient, "_post", new=_fake_tb_post):
+    tb_r1 = tb_svc.search(tb_schemas.VideoSearch(keyword="精华", days=7, source="commerce"))
+    tb_r2 = tb_svc.search(tb_schemas.VideoSearch(keyword="精华", days=7, source="commerce"))
+check("V7③ 三榜雷达使用当前达人专属子账号Key、单次不重试、二次请求 0 积分命中本地缓存",
+      len(tb_keys_seen) == 1
+      and tb_keys_seen[0][1] == "ak_sub_one_key"
+      and tb_keys_seen[0][2] is True
+      and tb_r1["cache_hit"] is False
+      and tb_r2["cache_hit"] is True
+      and tb_r2["estimated_cost"] == 0
+      and len(tb_r2["items"]) == 1,
+      f"calls={tb_keys_seen}, r1={tb_r1}, r2={tb_r2}")
+
+# 6.4 剪映 Pro 导演版 7 轨分镜提词占位卡 + 免版权配乐音效 ZIP 导出（兼容 legacy 骨架版）
+pro_resp = hist_router.download_jianying_pack(
+    rid,
+    plan="A",
+    edition="professional",
+    user={"id": sub1["id"], "username": "daren_sub1", "role": "staff", "must_change_password": False},
+    conn=conn,
+)
+with zipfile.ZipFile(io.BytesIO(pro_resp.body)) as zpro:
+    pro_names = zpro.namelist()
+    pro_draft = json.loads(zpro.read("A/draft_content.json").decode("utf-8"))
+check("V7④ 剪映 Pro 导演版导出含 7 轨时间轴、分镜提词占位卡 PNG、免版权配乐音效与一键导入脚本",
+      pro_resp.status_code == 200
+      and len(pro_draft.get("tracks") or []) == 7
+      and any(n.endswith(".png") for n in pro_names)
+      and any(n.endswith((".mp3", ".wav")) for n in pro_names)
+      and any(n.endswith("一键导入本机剪映.bat") for n in pro_names)
+      and any(n.endswith("镜头替换清单.csv") for n in pro_names),
+      str(pro_names))
+
+# 6.5 全局测试反馈接口（员工提交含截图、管理员查看与解决状态流转）
+fb_created = fb_router.submit_feedback(
+    fb_router.FeedbackIn(
+        page_url="http://127.0.0.1:8765/",
+        page_module="智选全案舱·阶段2",
+        description="扫码核价二维码很清晰，建议支持键盘 Esc 关闭",
+        screenshot_data="data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+        context_json={"stage": 2},
+    ),
+    user={"id": sub1["id"], "username": "daren_sub1", "role": "staff"},
+    conn=conn,
+)
+fb_list = fb_router.list_feedback(page=1, page_size=20, status="open", admin={"id": 1, "role": "admin"}, conn=conn)
+fb_patched = fb_router.patch_feedback_status(
+    fb_created["id"],
+    fb_router.StatusIn(status="resolved"),
+    admin={"id": 1, "role": "admin"},
+    conn=conn,
+)
+check("V7⑤ 全局测试反馈接口支持提交截图、管理员检索与标记已解决",
+      fb_created["ok"] is True
+      and fb_list["total"] >= 1
+      and fb_patched["status"] == "resolved",
+      f"created={fb_created}, list_total={fb_list['total']}, patched={fb_patched}")
+
+# 6.6 前端双擎顶栏、三榜雷达舱、达人声纹舱、省分指南抽屉、扫码核价与全视口提词器钩子完备
+studio_js = (ROOT / "app" / "static" / "studio-pro.js").read_text(encoding="utf-8")
+qr_js = (ROOT / "app" / "static" / "product-qr.js").read_text(encoding="utf-8")
+check("V7⑥ 前端双擎切换、三榜雷达、达人声纹、提词器、省分指南与扫码核价脚本钩子完备",
+      all(h in idx_v25 for h in (
+          "studioEngineSwitch", "radarWorkspace", "personaStudioPanel",
+          "stage4TeleprompterBtn", "guideDrawer", "qrModal", "feedbackFab", "studio-pro.js", "product-qr.js",
+      ))
+      and all(h in studio_js for h in (
+          "/api/toolbox/search/videos", "/api/toolbox/search/products", "/api/toolbox/authors/search",
+          "/api/toolbox/authors/analyze", "/api/toolbox/video/storyboard", "/api/toolbox/video/rewrite",
+          "/api/persona", "/api/feedback", "importFromRadar", "openStudioTeleprompter",
+      ))
+      and "WorkbenchProductQR" in qr_js)
+
 conn.close()
 print(f"\n通过 {passed} 项，失败 {failed} 项（全离线临时库，0 积分）")
 if failures:

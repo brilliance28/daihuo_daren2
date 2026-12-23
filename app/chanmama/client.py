@@ -889,9 +889,9 @@ def stored_key_masked(conn: sqlite3.Connection, user_id: int | None = None) -> s
     return ""
 
 
-def _live_config(conn: sqlite3.Connection) -> dict:
+def _live_config(conn: sqlite3.Connection, user_id: int | None = None) -> dict:
     """读实时接口配置。密钥缺失即报错，不用样例数据冒充实时。"""
-    api_key, key_source = resolve_key(conn)
+    api_key, key_source = resolve_key(conn, user_id=user_id)
     base_url = (_setting(conn, "chanmama_base_url", "") or DEFAULT_BASE_URL).rstrip("/")
     return {"base_url": base_url, "api_key": api_key, "key_source": key_source}
 
@@ -1526,7 +1526,7 @@ class ChanmamaClient:
         try:
             resp = _request_with_retry(
                 httpx.post, cfg["base_url"] + EXECUTE_PATH,
-                max_retries=0 if api in DETAIL_SINGLE_ATTEMPT_APIS else DEFAULT_MAX_RETRIES,
+                max_retries=0 if (api in DETAIL_SINGLE_ATTEMPT_APIS or cfg.get("single_attempt")) else DEFAULT_MAX_RETRIES,
                 json={"api": api, "query": query},
                 headers={
                     "Content-Type": "application/json; charset=utf-8",

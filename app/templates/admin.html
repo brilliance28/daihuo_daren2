@@ -12,6 +12,7 @@
     <button data-tab="data">数据源</button>
     <button data-tab="process">流程与运行记录</button>
     <button data-tab="users">账号</button>
+    <button data-tab="feedback">用户反馈</button>
     <button data-tab="audit">审计日志</button>
   </div>
   <div id="tab-llm" class="card">
@@ -165,6 +166,25 @@
     <label>专属蝉妈妈子账号 API Key（可选，留空则共用全局主 Key）</label><input id="newUserCmmKey" type="password" autocomplete="off" placeholder="从子账号 ai.chanmama.com/setting 复制（自动剥离 CMM_API_KEY= 前缀）">
     <div style="margin-top:10px"><button class="btn" id="userAddBtn">新增账号</button></div>
     <div id="userMsg"></div>
+  </div>
+  <div id="tab-feedback" class="card" style="display:none">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px">
+      <div>
+        <h2 style="margin:0">测试与日常用户反馈收集</h2>
+        <p class="muted" style="margin:4px 0 0">达人与运营在工作台任意阶段可通过右下角「问题反馈」提交描述或 Ctrl+V 粘贴截图，全部保存在本机 SQLite 数据库。</p>
+      </div>
+      <div class="row" style="gap:8px">
+        <select id="fbStatusFilter" style="width:auto">
+          <option value="">全部状态</option>
+          <option value="open">待处理</option>
+          <option value="resolved">已解决</option>
+        </select>
+        <button type="button" class="btn ghost small" id="fbToggleWidgetBtn">切换悬浮球开关</button>
+        <button type="button" class="btn ghost small" id="fbRefreshBtn">刷新</button>
+      </div>
+    </div>
+    <div id="fbWidgetState" class="muted" style="margin-bottom:10px"></div>
+    <div id="feedbackList" class="muted">加载中…</div>
   </div>
   <div id="tab-audit" class="card" style="display:none">
     <h2>审计日志</h2>

@@ -45,6 +45,11 @@ from app.chanmama.client import (
 
 VIDEO_SEARCH_API = "video_commerce_video_library_custom_search_top_selling_video"
 VIDEO_DETAIL_API = "video_detail_info"
+_VIDEO_ID_KEYS = ("视频ID", "视频id", "视频Id", "aweme_id", "video_id", "item_id", "itemId")
+_AUTHOR_NAME_KEYS = (
+    "达人名称", "达人昵称", "博主昵称", "博主名称", "作者昵称",
+    "作者名称", "昵称", "author_name", "authorName", "nickname",
+)
 MAX_VIDEOS = 3          # 默认值（可被 settings.chanmama_video_limit 覆盖）
 DETAIL_TOP_N = 2        # 默认值（可被 settings.chanmama_video_detail_limit 覆盖）
 HARD_MAX_VIDEOS = 6

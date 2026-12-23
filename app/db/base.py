@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_active INTEGER NOT NULL DEFAULT 1,
     must_change_password INTEGER NOT NULL DEFAULT 0,
     chanmama_key_encrypted TEXT NOT NULL DEFAULT '',
+    persona_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     last_login_at TEXT
 );
@@ -131,6 +132,29 @@ CREATE TABLE IF NOT EXISTS credits_log (
     note TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS toolbox_cache (
+    cache_type TEXT NOT NULL,
+    cache_key TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    PRIMARY KEY (cache_type, cache_key)
+);
+
+CREATE TABLE IF NOT EXISTS user_feedback (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    page_url TEXT NOT NULL DEFAULT '',
+    page_module TEXT NOT NULL DEFAULT '',
+    description TEXT NOT NULL DEFAULT '',
+    screenshot_data TEXT NOT NULL DEFAULT '',
+    context_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'resolved')),
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
 """
 
 
@@ -157,6 +181,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                 "is_active": "INTEGER NOT NULL DEFAULT 1",
                 "must_change_password": "INTEGER NOT NULL DEFAULT 0",
                 "chanmama_key_encrypted": "TEXT NOT NULL DEFAULT ''",
+                "persona_json": "TEXT NOT NULL DEFAULT '{}'",
                 "created_at": "TEXT",
                 "last_login_at": "TEXT",
             },

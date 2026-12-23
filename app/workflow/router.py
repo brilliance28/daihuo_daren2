@@ -23,6 +23,7 @@ from app.workflow.chat import ChatRequestIn, run_advisor_chat
 from app.workflow.inputs import RunInput
 from app.workflow.parse_request import parse_request
 from app.workflow.partial_edit import PartialEditIn, run_partial_edit
+from app.workflow.persona import PersonaIn, load_user_persona, save_user_persona
 from app.workflow.run import load_pull_snapshot, start_confirmed_run, start_run
 
 router = APIRouter()
@@ -176,4 +177,23 @@ async def advisor_chat_endpoint(
     user: dict = Depends(deps.require_password_changed),
 ):
     """Step 2.5A：无状态美妆带货选品顾问多轮对话（最近 10 轮截断、三档意图、0 蝉妈妈积分）。"""
-    return await run_advisor_chat(body)
+    return await run_advisor_chat(body, user_id=user["id"])
+
+
+@router.get("/persona")
+def get_persona_endpoint(
+    user: dict = Depends(deps.require_password_changed),
+    conn=Depends(deps.get_db),
+):
+    """读取当前达人账号专属人设声纹记忆（0 积分）。"""
+    return load_user_persona(conn, user["id"])
+
+
+@router.put("/persona")
+def update_persona_endpoint(
+    body: PersonaIn,
+    user: dict = Depends(deps.require_password_changed),
+    conn=Depends(deps.get_db),
+):
+    """保存当前达人账号专属人设声纹记忆（0 积分）。"""
+    return save_user_persona(conn, user["id"], body)

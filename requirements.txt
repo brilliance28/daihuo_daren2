@@ -5,3 +5,5 @@ httpx>=0.27,<1
 jinja2>=3.1,<4
 python-dotenv>=1.0,<2
 cryptography>=42,<46
+Pillow>=10.0
+pyJianYingDraft>=0.3.0

@@ -397,6 +397,7 @@
         ? renderNoticeHtml(opts.noticeType || "warn", esc(opts.noticeText))
         : "";
     }
+    window.dispatchEvent(new CustomEvent("wb:auth", { detail: { loggedIn: false, user: null } }));
   }
 
   function saveDraft() {
@@ -494,6 +495,7 @@
     loadTaxonomy();
     loadChanmamaNote();
     loadHistory();
+    window.dispatchEvent(new CustomEvent("wb:auth", { detail: { loggedIn: true, user: me } }));
   }
 
   function canOpenBoard(run) {
@@ -1416,7 +1418,8 @@
           <div class="core-metric-label">商品详情页直链</div>
           <div class="core-link-slot">
             ${validLink
-              ? `<a class="btn ghost small cand-detail-link" href="${esc(c.detail_url)}" target="_blank" rel="noopener noreferrer">${iconSvg("link")}<span>查看商品详情页</span></a>`
+              ? `<a class="btn ghost small cand-detail-link" href="${esc(c.detail_url)}" target="_blank" rel="noopener noreferrer">${iconSvg("link")}<span>查看商品详情页</span></a>
+                 <button type="button" class="btn ghost small cand-qr-btn" data-qr-url="${esc(c.detail_url)}" data-qr-title="${esc(c.title || c.full_name || "商品直链")}"><span>抖音扫码核价</span></button>`
               : `<span class="no-link-pill" aria-disabled="true">${iconSvg("nolink")}<span>无可用直链</span></span>`}
           </div>
           <div class="core-metric-sub">${validLink ? "核对到手价、库存与备案资质" : "接口未提供真实链接，禁止拼接"}</div>
@@ -1512,6 +1515,14 @@
     // 绑定「选定为主推」按钮
     gridEl.querySelectorAll("[data-confirm-cid]").forEach((btn) => {
       btn.onclick = () => handleConfirmSelection(run.id, btn.dataset.confirmCid);
+    });
+    // 绑定「抖音扫码核价」二维码弹窗
+    gridEl.querySelectorAll("[data-qr-url]").forEach((btn) => {
+      btn.onclick = () => {
+        if (window.__WB_OPEN_QR__) {
+          window.__WB_OPEN_QR__(btn.dataset.qrUrl, btn.dataset.qrTitle);
+        }
+      };
     });
   }
 
@@ -2268,7 +2279,7 @@
     });
   }
 
-  async function downloadJianyingPack(notice) {
+  async function downloadJianyingPack(notice, plan = "all", edition = "professional") {
     const btn = $("downloadJianyingBtn");
     if (!btn || btn.disabled) return;
     const runId = currentRunId;
@@ -2282,8 +2293,9 @@
     btn.disabled = true;
     label.textContent = "打包中…";
     try {
-      notice.innerHTML = renderNoticeHtml("info", "正在打包 A/B/C 三套剪映工程，请稍候。");
-      const res = await fetch(`/api/runs/${runId}/jianying-pack?plan=all`, {
+      const edLabel = edition === "professional" ? "Pro 导演版（含免版权配乐音效 + 分镜提词占位卡）" : "极简骨架版";
+      notice.innerHTML = renderNoticeHtml("info", `正在打包 ${esc(plan === "all" ? "A/B/C 三套" : ("方案 " + plan))} · ${edLabel}，请稍候…`);
+      const res = await fetch(`/api/runs/${runId}/jianying-pack?plan=${encodeURIComponent(plan)}&edition=${encodeURIComponent(edition)}`, {
         headers: token ? { Authorization: "Bearer " + token } : {},
       });
       if (res.status === 401) {
@@ -2301,7 +2313,7 @@
         notice.innerHTML = renderNoticeHtml("err", message);
         return;
       }
-      let fname = `jianying-run-${runId}-all.zip`;
+      let fname = `jianying-run-${runId}-${plan}.zip`;
       const cd = res.headers.get("Content-Disposition") || "";
       const m = /filename\*=UTF-8''([^;]+)/i.exec(cd);
       if (m) {
@@ -2314,7 +2326,12 @@
       a.download = fname;
       setTimeout(() => URL.revokeObjectURL(a.href), 1500);
       a.click();
-      notice.innerHTML = renderNoticeHtml("ok", "已发起 A/B/C 三套剪映工程包下载，解压后请查看各方案的 README.md。");
+      notice.innerHTML = renderNoticeHtml(
+        "ok",
+        edition === "professional"
+          ? "已下载 Pro 导演版剪映工程包！解压到桌面后双击「一键导入本机剪映.bat」，在剪映中右键分镜提词卡点「替换素材」即可成片。"
+          : "已下载极简剪映骨架包，解压后请查看各方案的 README.md。"
+      );
     } catch (_e) {
       if (currentRunId === runId) {
         notice.innerHTML = renderNoticeHtml("err", "剪映工程包下载失败，请检查网络或浏览器下载设置后重试。");
@@ -2425,7 +2442,40 @@
         `<b>合规核对（当前展示后端终检结果）</b>：${summary}<br><span class="subtle">独立人工复核抽屉即将开放，前端不改写后端终检判定。</span>`
       );
     } else if (action === "jianying_export") {
-      return downloadJianyingPack(notice);
+      if (!currentRunId || !canOpenBoard(currentRun)) {
+        notice.innerHTML = renderNoticeHtml("warn", "请先打开已通过终检的全案执行看板，再导出剪映工程包。");
+        return;
+      }
+      notice.innerHTML = `
+        <div class="glass-l2" style="padding:14px 16px;margin-top:10px;text-align:left">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+            <strong>选择剪映工程包规格（0 积分本地合成）</strong>
+            <button type="button" class="btn ghost small" id="jyPanelCloseBtn">收起</button>
+          </div>
+          <p class="subtle" style="margin:0 0 10px">Pro 导演版内置 -15.5dB 免版权铺底配乐、卡点音效、防遮挡三轨花字字幕与分镜提词占位图，解压双击「一键导入本机剪映.bat」后右键替换实拍素材即可出片。</p>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <select id="jyEditionSelect" style="width:auto">
+              <option value="professional" selected>Pro 导演填空版（含配乐音效 + 分镜提词卡 · 推荐）</option>
+              <option value="legacy">极简无媒体骨架版（纯字幕时间轴）</option>
+            </select>
+            <select id="jyPlanSelect" style="width:auto">
+              <option value="all" selected>一次导出 A + B + C 三套方案</option>
+              <option value="A">仅方案 A（强钩子·痛点对比）</option>
+              <option value="B">仅方案 B（成分质地测评）</option>
+              <option value="C">仅方案 C（情绪故事·日常陪伴）</option>
+            </select>
+            <button type="button" class="btn small" id="jyConfirmExportBtn">立即打包下载 ZIP</button>
+          </div>
+        </div>`;
+      if ($("jyPanelCloseBtn")) $("jyPanelCloseBtn").onclick = () => { notice.innerHTML = ""; };
+      if ($("jyConfirmExportBtn")) {
+        $("jyConfirmExportBtn").onclick = () => {
+          const ed = $("jyEditionSelect") ? $("jyEditionSelect").value : "professional";
+          const pl = $("jyPlanSelect") ? $("jyPlanSelect").value : "all";
+          downloadJianyingPack(notice, pl, ed);
+        };
+      }
+      return;
     } else if (action === "retro_fill") {
       jumpToBoardRetroFill();
     }
@@ -3754,8 +3804,45 @@
   }
 
   // =========================================================================
-  // 12. 启动入口
+  // 12. 双擎协同桥与启动入口
   // =========================================================================
+  window.__WB_STUDIO_BRIDGE__ = {
+    api,
+    getToken: () => token,
+    getCurrentUser: () => currentUser,
+    getCurrentStage: () => currentStage,
+    getCurrentRun: () => currentRun,
+    switchStage,
+    sendChatPrompt: (text) => {
+      switchStage(1);
+      sendChatMessage(text);
+    },
+    importFromRadar: (payload = {}) => {
+      switchStage(1);
+      setStage1Split(true);
+      const inc = {};
+      if (payload.category) inc.category = payload.category;
+      if (payload.category_explicit) inc.category_explicit = "1";
+      if (payload.sub_category) inc.sub_category = payload.sub_category;
+      if (payload.price_range) inc.filter_price_range = payload.price_range;
+      if (payload.min_commission) inc.filter_min_commission = String(payload.min_commission);
+      if (payload.video_url) inc.benchmark_1 = payload.video_url;
+      if (payload.brand) inc.reference_brand = payload.brand;
+      if (payload.criteria) inc.selection_criteria = payload.criteria;
+      applyIncrementalChatParams(inc, { respectManualLock: false });
+      if (payload.chatNote) {
+        chatHistory.push({
+          role: "assistant",
+          content: payload.chatNote,
+          intent: "select",
+          params: inc,
+        });
+        renderChatStream();
+        saveDraft();
+      }
+    },
+  };
+
   bindEvents();
 
   (async () => {

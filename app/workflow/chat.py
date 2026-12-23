@@ -37,6 +37,7 @@ class ChatRequestIn(BaseModel):
     messages: list[ChatMessageIn] = Field(min_length=1, max_length=40)
     current_params: dict[str, object] = Field(default_factory=dict)
     in_split_mode: bool = False
+    persona: dict[str, object] | None = None
 
 
 _CHAT_GREET_RE = re.compile(
@@ -242,8 +243,9 @@ def _fallback_advisor_reply(text: str, intent: str, inc: dict, in_split_mode: bo
     return f"{prefix}{joined}。您还可以继续跟我补话微调，核对右侧无误后点「生成内容」即可开始初筛（本轮对话 0 积分）。"
 
 
-async def run_advisor_chat(body: ChatRequestIn, *, chat_fn=None) -> dict:
+async def run_advisor_chat(body: ChatRequestIn, *, chat_fn=None, user_id: int | None = None) -> dict:
     """执行无状态多轮顾问对话（严格截断最近 10 轮 = 20 条消息，严格 0 蝉妈妈积分）。"""
+    from app.workflow.persona import format_persona_prompt_block, load_user_persona
     from app.workflow.run import get_model_chain, get_setting
 
     trimmed = list(body.messages)[-MAX_MESSAGES:]
@@ -257,15 +259,20 @@ async def run_advisor_chat(body: ChatRequestIn, *, chat_fn=None) -> dict:
             "truncated_messages": len(trimmed),
         }
 
+    persona_note = ""
     try:
         with closing(connect()) as conn:
             profile_name = get_setting(conn, "industry_profile", "beauty")
+            p_raw = body.persona if isinstance(body.persona, dict) else load_user_persona(conn, user_id)
+            persona_note = format_persona_prompt_block(p_raw)
             try:
                 chain = get_model_chain(conn)
             except llm_client.LLMError:
                 chain = ()
     except Exception:
         profile_name, chain = "beauty", ()
+        if isinstance(body.persona, dict):
+            persona_note = format_persona_prompt_block(body.persona)
 
     with use_profile(profile_name):
         # 优先路由模型池中的轻量/低延迟模型（若有多把可用配置则仍走标准 failover 链）
@@ -298,7 +305,7 @@ async def run_advisor_chat(body: ChatRequestIn, *, chat_fn=None) -> dict:
                 if active_pairs:
                     ctx_note = f"\n（当前右侧面板已激活条件：{', '.join(active_pairs)}；分屏状态={body.in_split_mode}）"
 
-            llm_messages = [{"role": "system", "content": _ADVISOR_SYSTEM_PROMPT + ctx_note}]
+            llm_messages = [{"role": "system", "content": _ADVISOR_SYSTEM_PROMPT + ctx_note + persona_note}]
             for m in trimmed:
                 llm_messages.append({"role": m.role, "content": m.content})
 

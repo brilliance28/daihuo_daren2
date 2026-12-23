@@ -1014,6 +1014,17 @@ async def execute_run(
         outputs["selection"]["commission_conflicts"] = biz_rules.commission_conflicts(sel.primary)
         outputs["selection"]["author_gate"] = primary_gate["author"]
 
+        from app.workflow.persona import format_persona_prompt_block, load_user_persona
+
+        user_persona = load_user_persona(conn, user_id)
+        persona_facts = format_persona_prompt_block(user_persona)
+        outputs["creator_persona"] = {
+            "archetype": user_persona["archetype"],
+            "label": user_persona["meta"]["label"],
+            "skin_type": user_persona["skin_type"],
+            "catchphrase": user_persona["catchphrase"],
+        }
+
         facts = step_select.selection_facts(
             sel,
             extra_rules=(
@@ -1025,6 +1036,7 @@ async def execute_run(
                 )
                 + "。凡 D 类无注册证必删；E 类无报告只留“用着舒服、不紧绷、摸着软、上妆服帖、凉凉的”体感。"
                 + admission_facts
+                + persona_facts
             ),
         )
         all_products = [sel.primary, *sel.backups]

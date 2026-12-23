@@ -15,9 +15,37 @@
 """
 import ast
 import re
+import unicodedata
+from difflib import SequenceMatcher
 
 from app.board import md as MD
 from app.workflow.validate import SEGMENT_LABELS
+
+_AUDIO_NOTE_RE = re.compile(
+    r"(?:【\s*(?:音效|配乐|BGM)(?:说明)?\s*】|(?:音效|配乐|BGM)(?:说明)?\s*[:：])[^；;。！？!?\n【]*",
+    re.I,
+)
+
+
+def strip_audio_notes(value: object) -> str:
+    return _AUDIO_NOTE_RE.sub("", str(value or "")).strip(" \t\r\n；;，,")
+
+
+def assign_material_times(rows: list[dict], shots: list[dict], script: list[dict], plans: list[dict]) -> None:
+    """为拍摄素材清单匹配 5 段口播时间归属，供剪映 Pro 结构化工程包对齐镜头。"""
+    if not rows:
+        return
+    seg_pat = re.compile(r"\b(\d{1,2}-\d{1,2}s)\b")
+    for idx, row in enumerate(rows):
+        if not isinstance(row, dict):
+            continue
+        blob = " ".join(str(row.get(k) or "") for k in ("time", "content", "tpl", "use"))
+        found = [t for t in SEGMENT_LABELS if t in blob]
+        if not found:
+            found = [m.group(1) for m in seg_pat.finditer(blob) if m.group(1) in SEGMENT_LABELS]
+        if not found and idx < len(SEGMENT_LABELS):
+            found = [SEGMENT_LABELS[idx]]
+        row["segments"] = found
 
 SEG_TITLES = {
     "0-3s": "钩子",

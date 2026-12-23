@@ -16,7 +16,9 @@ from app import deps
 from app.admin.router import auth_router, router as admin_router
 from app.chanmama.router import router as chanmama_router
 from app.chanxuan.router import public_router as chanxuan_public_router, router as chanxuan_router
+from app.feedback.router import router as feedback_router
 from app.history.router import router as history_router
+from app.toolbox.router import router as toolbox_router
 from app.workflow.router import router as workflow_router
 
 from app.config import ROOT
@@ -45,6 +47,8 @@ app.include_router(workflow_router, prefix="/api", dependencies=[Depends(deps.re
 app.include_router(chanmama_router, prefix="/api", dependencies=[Depends(deps.require_password_changed)])
 app.include_router(chanxuan_public_router, prefix="/api")
 app.include_router(chanxuan_router, prefix="/api", dependencies=[Depends(deps.require_admin)])
+app.include_router(toolbox_router, prefix="/api", dependencies=[Depends(deps.require_password_changed)])
+app.include_router(feedback_router, prefix="/api")
 
 app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="static")
 templates = Jinja2Templates(directory=ROOT / "app" / "templates")
@@ -56,6 +60,8 @@ def health():
 
 
 @app.get("/", response_class=HTMLResponse)
+@app.get("/hub", response_class=HTMLResponse)
+@app.get("/toolbox", response_class=HTMLResponse)
 def index(request: Request):
     return templates.TemplateResponse(request, "index.html")
 

@@ -19,10 +19,11 @@ $("adminTabs").querySelectorAll("button").forEach((b) => {
   b.onclick = () => {
     $("adminTabs").querySelectorAll("button").forEach((x) => x.classList.remove("on"));
     b.classList.add("on");
-    ["llm", "words", "data", "process", "users", "audit"].forEach((t) => { $("tab-" + t).style.display = t === b.dataset.tab ? "block" : "none"; });
+    ["llm", "words", "data", "process", "users", "feedback", "audit"].forEach((t) => { const el = $("tab-" + t); if (el) el.style.display = t === b.dataset.tab ? "block" : "none"; });
     if (b.dataset.tab === "audit") loadAudit();
     if (b.dataset.tab === "data") { loadChanmama(); loadChanxuan(); }
     if (b.dataset.tab === "process") loadProcessLogs();
+    if (b.dataset.tab === "feedback") loadFeedbackAdmin();
   };
 });
 
@@ -515,6 +516,58 @@ async function loadProcessLogs() {
   }
 }
 if ($("refreshProcessBtn")) $("refreshProcessBtn").onclick = loadProcessLogs;
+
+let fbWidgetEnabled = true;
+async function loadFeedbackAdmin() {
+  const box = $("feedbackList");
+  if (!box) return;
+  const st = $("fbStatusFilter") ? $("fbStatusFilter").value : "";
+  try {
+    const q = st ? `?status=${encodeURIComponent(st)}&page_size=50` : "?page_size=50";
+    const data = await api("/api/admin/feedback" + q);
+    fbWidgetEnabled = Boolean(data.enabled);
+    if ($("fbWidgetState")) {
+      $("fbWidgetState").innerHTML = `右下角反馈入口当前状态：<span class="badge ${fbWidgetEnabled ? "ok" : "neu"}">${fbWidgetEnabled ? "已开启（达人可见）" : "已隐藏"}</span> · 共 ${data.total || 0} 条记录`;
+    }
+    const items = data.items || [];
+    if (!items.length) {
+      box.innerHTML = `<div class="muted">暂无用户提交的反馈记录。</div>`;
+      return;
+    }
+    box.innerHTML = `<div class="admin-table-wrap"><table class="admin-table"><thead><tr><th>#</th><th>提交人</th><th>所在模块</th><th>反馈描述</th><th>截图</th><th>状态</th><th>时间</th><th class="col-actions">操作</th></tr></thead><tbody>${
+      items.map((r) => `<tr>
+        <td>#${r.id}</td>
+        <td>${esc(r.username || ("用户" + r.user_id))}</td>
+        <td>${esc(r.page_module || "工作台")}</td>
+        <td style="max-width:340px;white-space:pre-wrap;word-break:break-word">${esc(r.description || "（仅截图）")}</td>
+        <td>${r.screenshot_data ? `<a href="${esc(r.screenshot_data)}" target="_blank" rel="noopener"><img src="${esc(r.screenshot_data)}" alt="截图" style="max-height:48px;max-width:84px;border-radius:6px;border:1px solid var(--line)"></a>` : "<span class='muted'>无</span>"}</td>
+        <td><span class="badge ${r.status === "resolved" ? "ok" : "warn"}">${r.status === "resolved" ? "已解决" : "待处理"}</span></td>
+        <td>${esc((r.created_at || "").slice(0, 19))}</td>
+        <td class="col-actions"><button type="button" class="btn ghost small" onclick="toggleFeedbackStatus(${r.id}, '${r.status === "resolved" ? "open" : "resolved"}')">${r.status === "resolved" ? "重开" : "标为已解决"}</button></td>
+      </tr>`).join("")
+    }</tbody></table></div>`;
+  } catch (e) {
+    box.innerHTML = `<div class="err">加载反馈失败：${esc(e.message)}</div>`;
+  }
+}
+async function toggleFeedbackStatus(id, nextStatus) {
+  try {
+    await api("/api/admin/feedback/" + id, { method: "PATCH", body: JSON.stringify({ status: nextStatus }) });
+    loadFeedbackAdmin();
+  } catch (e) {
+    alert("更新失败：" + e.message);
+  }
+}
+if ($("fbRefreshBtn")) $("fbRefreshBtn").onclick = loadFeedbackAdmin;
+if ($("fbStatusFilter")) $("fbStatusFilter").onchange = loadFeedbackAdmin;
+if ($("fbToggleWidgetBtn")) $("fbToggleWidgetBtn").onclick = async () => {
+  try {
+    await api("/api/admin/feedback/widget-enabled", { method: "PATCH", body: JSON.stringify({ enabled: !fbWidgetEnabled }) });
+    loadFeedbackAdmin();
+  } catch (e) {
+    alert("切换开关失败：" + e.message);
+  }
+};
 
 async function loadAudit() {
   try {

@@ -6,9 +6,12 @@ import sqlite3
 import urllib.parse
 from datetime import datetime
 
+from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 
 from app import deps
+from app.board.editing_source import EditDataError
+from app.export.jianying_pro import build_professional_zip
 from app.export.jianying_zip import Plan, build_jianying_zip
 from app.workflow.confirmation import AWAITING, TWO_STAGE
 
@@ -51,6 +54,25 @@ def list_runs(
     return [dict(r) for r in rows]
 
 
+_LEGACY_BOARD_THEME_PATCH = """<style id="wb-v3-rose-theme">
+:root{--bg:#FAF4F8;--card:rgba(255,255,255,.82);--line:rgba(142,123,181,.20);--ink:#2D1F2B;--mut:#6D5E6B;--rose:#C23B6D;--rose-soft:rgba(253,238,244,.88);--rose-line:rgba(194,59,109,.28);--ok:#1E614D;--ok-bg:rgba(232,246,241,.92);--warn:#925B24;--warn-bg:rgba(253,245,232,.94);--bad:#B02B5B;--bad-bg:rgba(253,238,244,.94);--neu:#5E4F5C;--neu-bg:rgba(243,238,248,.86);--radius:16px;--shadow:0 12px 32px -12px rgba(96,52,108,.12),0 2px 10px -2px rgba(96,52,108,.05)}
+body{background-color:var(--bg);background-image:radial-gradient(circle at 8% 6%,rgba(247,206,221,.62) 0%,transparent 42%),radial-gradient(circle at 92% 14%,rgba(214,202,250,.56) 0%,transparent 45%),radial-gradient(circle at 52% 96%,rgba(252,226,208,.52) 0%,transparent 48%),linear-gradient(135deg,#FAF3F6 0%,#F3EFFA 46%,#FBF6F1 100%);background-attachment:fixed}
+.side{background:rgba(255,255,255,.74);backdrop-filter:blur(22px) saturate(145%);-webkit-backdrop-filter:blur(22px) saturate(145%);border-right:1px solid rgba(255,255,255,.84)}
+.brand .dot,.sec-head .n,.view-switch button.active,.good .flag:not(.alt),.btn.solid,.bars .fill:not(.alt),.must .mc .no,.tab.on{background:linear-gradient(135deg,#C23B6D 0%,#7C44B8 100%) !important;color:#fff !important;border-color:transparent !important}
+.card,.kpi,.good,.vcard,.mcard,.tseg .tbody{backdrop-filter:blur(16px) saturate(140%);-webkit-backdrop-filter:blur(16px) saturate(140%);border-color:rgba(255,255,255,.86)}
+table.md-table thead th{background:rgba(243,236,253,.66);color:var(--ink)}
+@media print{html,body{background:#fff !important;background-image:none !important}}
+</style>"""
+
+
+def _upgrade_legacy_board_theme(html_str: str) -> str:
+    if not html_str or "--bg:#F8F7F4" not in html_str or "wb-v3-rose-theme" in html_str:
+        return html_str
+    if "</head>" in html_str:
+        return html_str.replace("</head>", _LEGACY_BOARD_THEME_PATCH + "</head>", 1)
+    return html_str + _LEGACY_BOARD_THEME_PATCH
+
+
 @router.get("/runs/{run_id}")
 def get_run(
     run_id: int,
@@ -87,6 +109,8 @@ def get_run(
     d.pop("selection_checkpoint_json", None)
     d["inputs"] = json.loads(d.pop("inputs_json") or "{}")
     d["result"] = json.loads(d.pop("result_json") or "{}")
+    if isinstance(d["result"], dict) and d["result"].get("dashboard_html"):
+        d["result"]["dashboard_html"] = _upgrade_legacy_board_theme(d["result"]["dashboard_html"])
     d["steps"] = []
     for row in steps:
         step = dict(row)
@@ -147,6 +171,8 @@ def get_result(
     elif is_two_stage:
         fields = ("query_scope", "suggestions")
     result = {key: data[key] for key in fields if key in data} if data else None
+    if isinstance(result, dict) and result.get("dashboard_html"):
+        result["dashboard_html"] = _upgrade_legacy_board_theme(result["dashboard_html"])
     if is_two_stage and not result:
         result = None
     return {"run_id": run_id, "status": status, "duration_ms": row["duration_ms"],
@@ -177,10 +203,11 @@ def snapshot_run(
 def download_jianying_pack(
     run_id: int,
     plan: Plan = "A",
+    edition: Literal["legacy", "professional"] = "legacy",
     user: dict = Depends(deps.require_password_changed),
     conn: sqlite3.Connection = Depends(deps.get_db),
 ):
-    """只读单次运行结果，下载指定方案的剪映工程骨架包。"""
+    """只读单次运行结果，下载指定方案的剪映工程包（legacy=极简骨架包；professional=含配乐音效与分镜提词占位卡）。"""
     row = visible_run(conn, run_id, user)
     if _is_two_stage(row) and row["status"] != "success":
         raise deps.api_error(404, "JIANYING_PACK_NOT_AVAILABLE", "本次运行还没有通过终检的剪映工程包")
@@ -192,9 +219,18 @@ def download_jianying_pack(
     primary = primary if isinstance(primary, dict) else {}
     name = re.sub(r"\s+", " ", str(primary.get("title") or primary.get("full_name") or "")).strip()
     name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", name)[:24].strip(" ._、，,") or f"run-{run_id}"
-    filename = f"剪映工程包-{name}-{datetime.now():%Y%m%d}.zip"
+    suffix = "-Pro导演版" if edition == "professional" else ""
+    filename = f"剪映工程包{suffix}-{name}-{datetime.now():%Y%m%d}.zip"
+    if edition == "professional":
+        try:
+            content = build_professional_zip(result, plan, created_at=row["created_at"], run_id=run_id)
+        except EditDataError:
+            from app.export.jianying_media import build_jianying_zip as build_media_zip
+            content = build_media_zip(result, plan, created_at=row["created_at"])
+    else:
+        content = build_jianying_zip(result, plan, created_at=row["created_at"])
     return Response(
-        content=build_jianying_zip(result, plan, created_at=row["created_at"]),
+        content=content,
         media_type="application/zip",
         headers={
             "Content-Disposition": (
@@ -219,7 +255,7 @@ def download_board(
     if _is_two_stage(row) and row["status"] != "success":
         raise deps.api_error(404, "BOARD_NOT_AVAILABLE", "本次运行还没有通过终检的看板")
     result = json.loads(row["result_json"] or "{}")
-    html = result.get("dashboard_html", "")
+    html = _upgrade_legacy_board_theme(result.get("dashboard_html", ""))
     if not html:
         raise deps.api_error(404, "BOARD_NOT_AVAILABLE", "本次运行没有看板")
     return HTMLResponse(
