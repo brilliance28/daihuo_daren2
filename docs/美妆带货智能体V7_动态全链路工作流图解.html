@@ -7,8 +7,8 @@
   <style>
     :root {
       --bg: #FAF4F8;
-      --content: rgba(255,255,255,.74);
-      --card: rgba(255,255,255,.92);
+      --content: rgba(255,255,255,.76);
+      --card: rgba(255,255,255,.94);
       --border: rgba(142,123,181,.24);
       --ink: #2D1F2B;
       --mut: #6D5E6B;
@@ -16,7 +16,7 @@
       --iris: #7C44B8;
       --ok: #1E614D;
       --warn: #B4691E;
-      --soft: rgba(253,238,244,.94);
+      --soft: rgba(253,238,244,.96);
     }
     * { box-sizing: border-box; }
     body {
@@ -30,35 +30,37 @@
         linear-gradient(135deg, #FAF3F6 0%, #F3EFFA 50%, #FBF6F1 100%);
       background-attachment: fixed;
     }
-    .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 16px 36px; display: flex; flex-direction: column; gap: 16px; }
-    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 18px 20px; box-shadow: 0 12px 32px -12px rgba(96,52,108,.12); backdrop-filter: blur(14px); }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 18px 16px 34px; display: flex; flex-direction: column; gap: 14px; }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 16px 20px; box-shadow: 0 12px 32px -12px rgba(96,52,108,.12); backdrop-filter: blur(14px); }
     .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
     .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--soft); color: #8E234D; }
-    h1 { margin: 8px 0 4px; font-size: 21px; }
-    .sub { margin: 0; font-size: 13px; color: var(--mut); }
-    .btn { border: 1px solid var(--border); background: #fff; color: var(--ink); border-radius: 999px; padding: 8px 16px; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all .18s; }
+    h1 { margin: 6px 0 2px; font-size: 20px; }
+    .btn { border: 1px solid var(--border); background: #fff; color: var(--ink); border-radius: 999px; padding: 7px 15px; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all .18s; }
+    .btn:hover { border-color: var(--rose); color: var(--rose); }
     .btn.primary { background: linear-gradient(135deg, var(--rose), var(--iris)); color: #fff; border-color: transparent; box-shadow: 0 6px 16px -6px rgba(194,59,109,.45); }
-    .routes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+    .btn.soft { background: var(--soft); color: #8E234D; border-color: rgba(194,59,109,.42); }
+    .routes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 12px; }
     @media (max-width: 760px) { .routes { grid-template-columns: 1fr; } }
-    .route-btn { text-align: left; padding: 12px 14px; border-radius: 14px; border: 1.5px solid var(--border); background: var(--content); color: var(--ink); cursor: pointer; transition: all .18s; }
-    .route-btn strong { display: block; font-size: 13px; margin-bottom: 4px; }
-    .route-btn span { font-size: 12px; opacity: .84; line-height: 1.45; display: block; }
+    .route-btn { text-align: left; padding: 10px 14px; border-radius: 14px; border: 1.5px solid var(--border); background: var(--content); color: var(--ink); cursor: pointer; transition: all .18s; }
+    .route-btn strong { display: block; font-size: 13px; margin-bottom: 3px; }
+    .route-btn span { font-size: 12px; opacity: .85; line-height: 1.4; display: block; }
     .route-btn.is-on { background: linear-gradient(135deg, var(--rose), var(--iris)); color: #fff; border-color: transparent; box-shadow: 0 8px 20px -8px rgba(194,59,109,.48); }
-    .svg-box { overflow-x: auto; }
-    .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
+    .live-banner { margin-top: 12px; padding: 14px 16px; border-radius: 16px; background: linear-gradient(135deg, rgba(253,242,247,.88), rgba(244,238,252,.88)); border: 1.5px solid rgba(194,59,109,.36); }
+    .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
     @media (max-width: 760px) { .grid3 { grid-template-columns: 1fr; } }
-    .mini { background: var(--content); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; }
-    .mini h4 { margin: 0 0 6px; font-size: 12px; color: var(--mut); }
-    .mini p { margin: 0; font-size: 13px; line-height: 1.65; }
-    .steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+    .mini { background: rgba(255,255,255,.92); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
+    .mini h4 { margin: 0 0 4px; font-size: 12px; color: var(--mut); }
+    .mini p { margin: 0; font-size: 12.5px; line-height: 1.6; }
+    .steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px dashed rgba(142,123,181,.24); }
+    .svg-box { overflow-x: auto; }
     @keyframes flowDash { from { stroke-dashoffset: 40; } to { stroke-dashoffset: 0; } }
-    @keyframes nodePulse { 0% { transform: scale(1); opacity: .72; } 75% { transform: scale(1.045); opacity: .1; } 100% { transform: scale(1.06); opacity: 0; } }
+    @keyframes nodePulse { 0% { transform: scale(1); opacity: .8; } 75% { transform: scale(1.045); opacity: .12; } 100% { transform: scale(1.06); opacity: 0; } }
     .edge { fill: none; stroke-linecap: round; stroke-linejoin: round; transition: opacity .25s; }
     .edge.is-flow { stroke-dasharray: 9 11; animation: flowDash 1.1s linear infinite; }
     .edge.is-dim { opacity: .14; animation: none; }
     .node { cursor: pointer; transition: opacity .25s; }
-    .node.is-dim { opacity: .24; }
-    .node-pulse { transform-box: fill-box; transform-origin: center; animation: nodePulse 1.8s ease-out infinite; }
+    .node.is-dim { opacity: .22; }
+    .node-pulse { transform-box: fill-box; transform-origin: center; animation: nodePulse 1.6s ease-out infinite; }
   </style>
 </head>
 <body>
@@ -68,11 +70,11 @@
         <div>
           <span class="pill">达人与运营上手指南 · 0 技术术语</span>
           <h1>登录后看到两个工作台：怎么选？怎么交叉联动？</h1>
-          <p class="sub">切换下方 3 条真实使用路线看动态光点怎么流动；点击图中任意卡片查看「我要做什么」与「是否消耗积分」。</p>
         </div>
-        <div class="row">
-          <button id="playBtn" type="button" class="btn primary">▶ 逐步演示当前路线</button>
-          <button id="nextStepBtn" type="button" class="btn">下一步 →</button>
+        <div class="row" style="gap:8px">
+          <button id="playBtn" type="button" class="btn primary">▶ 逐步演示</button>
+          <button id="prevStepBtn" type="button" class="btn">← 上一步</button>
+          <button id="nextStepBtn" type="button" class="btn soft">下一步 →</button>
         </div>
       </div>
 
@@ -89,6 +91,24 @@
           <strong>🔍 路线三：单用「三榜雷达舱」</strong>
           <span>纯刷爆款榜 / 研判对标达人 / 粘贴抖音链接直接换品仿写</span>
         </button>
+      </div>
+
+      <!-- 实时步骤讲解条紧贴按钮下方，点击「下一步」无需滚动即可立刻看到变化 -->
+      <div class="live-banner">
+        <div class="row">
+          <div class="row" style="gap:8px">
+            <span id="stepCounter" class="pill" style="background:linear-gradient(135deg,#C23B6D,#7C44B8);color:#fff">第 1 / 8 步</span>
+            <span id="dTag" class="pill">统一入口</span>
+            <h2 id="dTitle" style="margin:0;font-size:15.5px"></h2>
+          </div>
+          <span id="dCost" class="pill" style="background:#fff;border:1px solid var(--border);color:var(--ok)"></span>
+        </div>
+        <div class="grid3">
+          <div class="mini"><h4>👉 这一步我只需要做什么</h4><p id="dDo"></p></div>
+          <div class="mini"><h4>✨ 系统帮我做好了什么</h4><p id="dAuto"></p></div>
+          <div class="mini"><h4>🔗 下一步去哪 / 跨台怎么连</h4><p id="dNext"></p></div>
+        </div>
+        <div id="routeStepsBar" class="steps"></div>
       </div>
     </div>
 
@@ -158,38 +178,27 @@
         <g class="node" data-id="b3"><rect class="n-box" x="580" y="518" width="376" height="110" rx="14" fill="#fff" stroke="#7C44B8" stroke-width="2"/><text x="598" y="544" font-size="13" font-weight="700" fill="#2D1F2B">③ 留在雷达舱直接出稿：强制换品合规仿写</text><text x="598" y="566" font-size="12" fill="#6D5E6B">只想快速借这条爆款的节奏写个新口播？填上你的商品名即可！</text><text x="598" y="588" font-size="12" fill="#6D5E6B">自动清空原视频商品名与色号，只保留爆款钩子与节奏结构</text><text x="598" y="610" font-size="12" font-weight="600" fill="#1E614D">自动过违禁词筛查 · 复制即可拍（严格 0 积分）</text></g>
 
         <g class="node" data-id="shared"><rect class="n-box" x="40" y="670" width="920" height="60" rx="12" fill="#fff" stroke="#1E614D" stroke-width="1.6"/><text x="500" y="694" text-anchor="middle" font-size="13" font-weight="700" fill="#2D1F2B">🤝 两个工作台共同享用的 2 大隐形助手（设一次两边都生效）</text><text x="500" y="716" text-anchor="middle" font-size="12" fill="#6D5E6B">1. 🎭 你的专属「口播人设声纹」（全案舱写脚本 &amp; 雷达舱换品仿写都会用你的语气）　｜　2. 💰 团队共享缓存 &amp; 本地商品池（拉过的品全员 0 积分反复用）</text></g>
-      </svg>
-    </div>
 
-    <div class="panel">
-      <div class="row">
-        <div class="row" style="gap:10px">
-          <span id="dTag" class="pill" style="background:#C23B6D;color:#fff"></span>
-          <h2 id="dTitle" style="margin:0;font-size:16px"></h2>
-        </div>
-        <span id="dCost" class="pill"></span>
-      </div>
-      <p id="dSummary" style="margin:10px 0 0;font-size:13.5px;line-height:1.7"></p>
-      <div class="grid3">
-        <div class="mini"><h4>👉 这一步我只需要做什么</h4><p id="dDo"></p></div>
-        <div class="mini"><h4>✨ 系统帮我做好了什么</h4><p id="dAuto"></p></div>
-        <div class="mini"><h4>🔗 下一步去哪 / 跨台怎么连</h4><p id="dNext"></p></div>
-      </div>
-      <div id="routeStepsBar" class="steps"></div>
+        <!-- 动态移动角标：一眼锁定当前正在演示的步骤 -->
+        <g id="activeMarker" pointer-events="none">
+          <rect id="activeMarkerBg" x="0" y="0" width="118" height="24" rx="12" fill="#C23B6D" />
+          <text id="activeMarkerTxt" x="59" y="16" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">📍 当前步骤</text>
+        </g>
+      </svg>
     </div>
   </div>
   <script>
     (() => {
       const INFO = {
-        login: { tag:"统一入口", title:"登录后：顶部直接看到两个工作台，怎么选？", cost:"0 积分", summary:"登录账号后，顶部导航栏最显眼的位置就是「智选全案舱」和「三榜雷达·拆解舱」。两个工作台就像一对黄金搭档，可以随时无刷新切换，正在填的内容和进度都不会丢失。", do:"心里已有大概品类方向，直接留在左边「智选全案舱」；还没灵感或想先看近期爆款/研究同行，点顶部切到右边「三榜雷达·拆解舱」。", auto:"自动绑定你当前登录账号的专属额度与个人口播人设声纹，无需每次重新配置。", next:"选左边走「聊选品→锁品→出全案」；选右边先刷榜单，看中后随时可以「✨ 一键带入」回左边！" },
-        a1: { tag:"智选全案舱 ①", title:"跟顾问聊天定方向（边聊边自动填好筛选条件）", cost:"全程 0 积分", summary:"像发微信一样和专属选品搭档聊选题、定预算、定佣金，不需要背专业词。", do:"输入需求（如「100元以内敏感肌修护面膜，佣金25%+」），右侧自动填表；想微调直接补一句「不要面膜改看次抛精华」。", auto:"自动识别真实品类与否定换品意图，保护手改项；若从右边雷达「一键带入」，这里会自动填好商品与对标链接。", next:"核对右侧条件无误后，点「生成内容」进入第二步人工定品（点击前全程 0 积分）。" },
-        a2: { tag:"智选全案舱 ②", title:"人工核对并锁定主推品（先定品，再写全案）", cost:"首次筛品计费 · 本地商品池 0 积分", summary:"先把达标的高佣美妆商品摆在你眼前，挑中真想拍的那一款再让 AI 写整套脚本。", do:"看佣金、销量和风险提醒；用手机抖音扫「抖音扫码核价」1 秒确认实时券后价与库存；选中心仪品点「选定为主推」。", auto:"自动过滤不合规/非美妆杂项并补齐双佣金提醒；锁定后品名与价格锁死，AI 绝不乱改。", next:"点「选定为主推」后，后台开始为你制作整套 58 秒拍片方案。" },
-        a3: { tag:"智选全案舱 ③", title:"全自动生成 58 秒合规全案（脚本 + 拍摄 + 剪辑）", cost:"脚本/合规/拍摄 0 积分", summary:"喝杯咖啡等 1~2 分钟，一次把口播文案、拍摄表和剪辑方案全部配套写齐。", do:"等待进度完成即可，期间切去右边雷达逛榜单也不会中断生成。", auto:"对标爆款拍法（只学结构不照搬别人品名），结合你的口播声纹写出 58s 五段口播、一品三版、五类违禁词终检与逐镜拍摄表。", next:"生成完毕自动打开第四步执行看板，直接准备开拍和剪映出片。" },
-        a4: { tag:"智选全案舱 ④", title:"执行看板 → 实拍滚屏提词器 & 一键导剪映出片", cost:"严格 0 积分", summary:"直接让你架起手机就能念词开拍、拍完素材进剪映右键替换素材就能导出成片。", do:"点「🎬 实拍提词器」开拍（支持镜面翻转）；想改哪句点「局部改稿」；点「剪映工程 ZIP 导出」选 Pro 导演版导入剪映替换素材。", auto:"自动打包 7 条剪映轨道（免版权配乐、卡点音效、花字、字幕与提词占位卡）；离线下载看板不联网也能用提词器。", next:"拍完发片后可在看板里填复盘数据并导出表格，形成完整带货闭环。" },
-        b1: { tag:"三榜雷达舱 ①", title:"先刷三大实时榜单：找爆款视频、高佣商品或对标同行", cost:"首次检索计费 · 1小时内复看 0 积分", summary:"今天不知道拍什么时先来这里逛一圈，看全网近期真正在出单的美妆爆品、爆款视频和同量级达人。", do:"在「爆款视频榜 / 爆款商品榜 / 对标达人榜」搜关键词或选粉丝量级（推荐 1-10 万粉账号）。", auto:"按出单热度排好序，商品卡支持「抖音扫码核价」；1 小时内重复查看同一榜单直接 0 积分复用。", next:"① 点「深度拉片」或「AI 操盘手研判」深挖；② 看中爆品/视频直接点「✨ 带入全案舱」跨台一条龙出片！" },
-        b2: { tag:"三榜雷达舱 ②", title:"单视频深度拉片拆解 & AI 达人 5 维操盘手研判", cost:"首次拆解计费 · 7天内反复看 0 积分", summary:"不用人工反复暂停手抄文案，系统直接把爆款视频的口播和每镜画面动作拆给你看。", do:"点入榜单视频或粘贴任意抖音链接，提取口播台词与 AI 逐镜画面拆解；在达人榜点「AI 操盘手研判」看值不值得学。", auto:"按时间轴还原景别、动作与花字；拆过的视频缓存 7 天，7 天内反复看或换品仿写全部 0 积分。", next:"① 点「带入全案舱作对标 →」去左边出完整拍摄单与剪映包；② 留在下方直接快速换品仿写。" },
-        b3: { tag:"三榜雷达舱 ③", title:"留在雷达舱直接出稿：强制换品合规仿写", cost:"严格 0 积分", summary:"手头已有固定商品、只想借这条爆款节奏 10 秒改出一条新口播，直接在这里搞定！", do:"输入你的目标商品名称和 2~3 个卖点，点击「生成合规换品仿写稿」，复制即可开拍。", auto:"自动带入你的口播声纹，强制清空原视频品名与色号残留，并过美妆违禁词筛查。", next:"如需完整逐镜拍摄清单、实拍提词器与剪映 Pro 工程包，随时点「带入全案舱」升级全案！" },
-        shared: { tag:"双台共享", title:"两个工作台底层互通：人设统一 + 省钱缓存全员共享", cost:"严格 0 积分", summary:"左右两个工作台共享你的口播人设与团队数据池，设一次两边生效、拉过的品全员省积分。", do:"设一次「达人声纹」；随时点顶部「本地商品池」0 积分挑团队拉过的好品。", auto:"全案舱写脚本与雷达舱换品仿写统一用你的口吻；团队已拉取的货盘与视频全员共享缓存。", next:"随时点顶部「3分钟省分指南」查技巧，或点右下角「问题反馈」粘贴截图。" }
+        login: { tag:"统一入口", title:"登录后：顶部直接看到两个工作台，怎么选？", cost:"0 积分", do:"心里已有品类方向，留在左边「智选全案舱」；还没灵感或想先看爆款/同行，点顶部切到右边「三榜雷达·拆解舱」。", auto:"自动绑定你当前登录账号的专属额度与口播人设声纹，切来切去不刷新网页、不丢进度。", next:"选左边走「聊选品→锁品→出全案」；选右边先刷榜单，看中后随时可以「✨ 一键带入」回左边！" },
+        a1: { tag:"智选全案舱 ①", title:"跟顾问聊天定方向（边聊边自动填好筛选条件）", cost:"全程 0 积分", do:"直接打大白话聊需求（如「100元以内敏感肌修护面膜，佣金25%+」），想改随时补一句「不要面膜改看次抛精华」。", auto:"自动识别品类与否定换品意图并高亮变动项；若从右边雷达「一键带入」，这里会自动填好商品与对标链接。", next:"核对右侧条件无误后，点「生成内容」进入第二步人工定品（点击前全程 0 积分）。" },
+        a2: { tag:"智选全案舱 ②", title:"人工核对并锁定主推品（先定品，再写全案）", cost:"首次筛品计费 · 本地池 0 积分", do:"看佣金、销量和风险提醒；用手机抖音扫「抖音扫码核价」1 秒确认实时券后价与库存；选中心仪品点「选定为主推」。", auto:"自动过滤不合规/非美妆杂项并补齐双佣金提醒；锁定后品名与价格锁死，AI 绝不乱改。", next:"点「选定为主推」后，后台开始为你制作整套 58 秒拍片方案。" },
+        a3: { tag:"智选全案舱 ③", title:"全自动生成 58 秒合规全案（脚本 + 拍摄 + 剪辑）", cost:"脚本/合规/拍摄 0 积分", do:"等待 1~2 分钟即可，期间切去右边雷达逛榜单也不会中断生成。", auto:"对标爆款拍法（只学结构不照搬别人品名），结合你的口播声纹写出 58s 五段口播、一品三版、五类违禁词终检与逐镜拍摄表。", next:"生成完毕自动打开第四步执行看板，直接准备开拍和剪映出片。" },
+        a4: { tag:"智选全案舱 ④", title:"执行看板 → 实拍滚屏提词器 & 一键导剪映出片", cost:"严格 0 积分", do:"点「🎬 实拍提词器」开拍（支持镜面翻转）；想改哪句点「局部改稿」；点「剪映工程 ZIP 导出」选 Pro 导演版导入剪映替换素材。", auto:"自动打包 7 条剪映轨道（免版权配乐、卡点音效、花字、字幕与提词占位卡）；离线下载看板不联网也能用提词器。", next:"拍完发片后可在看板里填复盘数据并导出表格，形成完整带货闭环。" },
+        b1: { tag:"三榜雷达舱 ①", title:"先刷三大实时榜单：找爆款视频、高佣商品或对标同行", cost:"首次检索计费 · 1小时内复看 0 积分", do:"在「爆款视频榜 / 爆款商品榜 / 对标达人榜」搜关键词或选 1-10 万粉高可复制账号一键检索。", auto:"按出单热度排好序，商品卡支持「抖音扫码核价」；1 小时内重复查看同一榜单直接 0 积分复用。", next:"① 点「深度拉片」或「AI 操盘手研判」深挖；② 看中爆品/视频直接点「✨ 带入全案舱」跨台一条龙出片！" },
+        b2: { tag:"三榜雷达舱 ②", title:"单视频深度拉片拆解 & AI 达人 5 维操盘手研判", cost:"首次拆解计费 · 7天内反复看 0 积分", do:"点入榜单视频或粘贴任意抖音链接，提取口播台词与 AI 逐镜画面拆解；在达人榜点「AI 操盘手研判」看值不值得学。", auto:"按时间轴还原景别、动作与花字；拆过的视频缓存 7 天，7 天内反复看或换品仿写全部 0 积分。", next:"① 点「带入全案舱作对标 →」去左边出完整拍摄单与剪映包；② 留在下方直接快速换品仿写。" },
+        b3: { tag:"三榜雷达舱 ③", title:"留在雷达舱直接出稿：强制换品合规仿写", cost:"严格 0 积分", do:"输入你的目标商品名称和 2~3 个卖点，点击「生成合规换品仿写稿」，复制即可开拍。", auto:"自动带入你的口播声纹，强制清空原视频品名与色号残留，并过美妆违禁词筛查。", next:"如需完整逐镜拍摄清单、实拍提词器与剪映 Pro 工程包，随时点「带入全案舱」升级全案！" },
+        shared: { tag:"双台共享", title:"两个工作台底层互通：人设统一 + 省钱缓存全员共享", cost:"严格 0 积分", do:"设一次「达人声纹」；随时点顶部「本地商品池」0 积分挑团队拉过的好品。", auto:"全案舱写脚本与雷达舱换品仿写统一用你的口吻；团队已拉取的货盘与视频全员共享缓存。", next:"随时点顶部「3分钟省分指南」查技巧，或点右下角「问题反馈」粘贴截图。" }
       };
       const ROUTES = {
         cross: { seq:["login","b1","b2","a1","a2","a3","a4","shared"], dot:"dotCross" },
@@ -208,39 +217,57 @@
       }
       function focusNode(id) {
         curNode = id;
+        const seq = ROUTES[curRoute].seq;
+        const idx = Math.max(0, seq.indexOf(id));
         const d = INFO[id];
+        document.getElementById("stepCounter").textContent = `第 ${idx + 1} / ${seq.length} 步`;
         document.getElementById("dTag").textContent = d.tag;
         document.getElementById("dTitle").textContent = d.title;
         document.getElementById("dCost").textContent = d.cost;
-        document.getElementById("dSummary").textContent = d.summary;
         document.getElementById("dDo").textContent = d.do;
         document.getElementById("dAuto").textContent = d.auto;
         document.getElementById("dNext").textContent = d.next;
+
+        const marker = document.getElementById("activeMarker");
+        const markerBg = document.getElementById("activeMarkerBg");
+        const markerTxt = document.getElementById("activeMarkerTxt");
+
         document.querySelectorAll(".node").forEach((el) => {
           const box = el.querySelector(".n-box");
           const on = el.dataset.id === id;
-          if (box) box.setAttribute("stroke-width", on ? "3.4" : "2");
+          if (box) {
+            box.setAttribute("stroke-width", on ? "3.8" : "2");
+            box.setAttribute("fill", on ? (id.startsWith("b") ? "#F5EFFC" : "#FDEEF4") : "#fff");
+          }
           const prev = el.querySelector(".node-pulse");
           if (prev) prev.remove();
           if (on && box) {
             const p = box.cloneNode(false);
             p.setAttribute("class", "node-pulse");
             p.setAttribute("fill", "none");
-            p.setAttribute("stroke-width", "3");
+            p.setAttribute("stroke-width", "3.5");
             p.setAttribute("stroke", id.startsWith("b") ? "#7C44B8" : "#C23B6D");
             el.insertBefore(p, box);
+
+            const bx = Number(box.getAttribute("x") || 0);
+            const by = Number(box.getAttribute("y") || 0);
+            const bw = Number(box.getAttribute("width") || 0);
+            marker.setAttribute("transform", `translate(${bx + bw - 122}, ${by - 12})`);
+            markerBg.setAttribute("fill", id.startsWith("b") ? "#7C44B8" : "#C23B6D");
+            markerTxt.textContent = `📍 第 ${idx + 1} 步在此`;
           }
         });
-        const seq = ROUTES[curRoute].seq;
+
         const bar = document.getElementById("routeStepsBar");
-        bar.innerHTML = `<span style="font-size:12px;color:#6D5E6B;margin-right:4px">当前路线顺序：</span>` +
-          seq.map((nid, i) => `<button type="button" data-step="${nid}" class="btn ${nid === id ? "primary" : ""}" style="padding:5px 11px;font-size:12px">${i + 1}. ${INFO[nid].tag}</button>`).join(`<span style="font-size:12px;color:#6D5E6B">→</span>`);
+        bar.innerHTML = `<span style="font-size:12px;color:#6D5E6B;margin-right:4px">路线进度：</span>` +
+          seq.map((nid, i) => `<button type="button" data-step="${nid}" class="btn ${nid === id ? "primary" : ""}" style="padding:4px 10px;font-size:12px">${i + 1}. ${INFO[nid].tag}</button>`).join(`<span style="font-size:12px;color:#6D5E6B">→</span>`);
         bar.querySelectorAll("[data-step]").forEach((b) => { b.onclick = () => { stop(); focusNode(b.dataset.step); }; });
       }
-      function next() { const s = ROUTES[curRoute].seq; focusNode(s[(s.indexOf(curNode) + 1) % s.length]); }
-      function stop() { if (timer) { clearInterval(timer); timer = null; } document.getElementById("playBtn").textContent = "▶ 逐步演示当前路线"; }
-      document.getElementById("playBtn").onclick = () => { if (timer) return stop(); document.getElementById("playBtn").textContent = "⏸ 暂停演示"; next(); timer = setInterval(next, 3000); };
-      document.getElementById("nextStepBtn").onclick = () => { stop(); next(); };
+      function stepDelta(d) { const s = ROUTES[curRoute].seq; const i = s.indexOf(curNode); focusNode(s[(i + d + s.length) % s.length]); }
+      function stop() { if (timer) { clearInterval(timer); timer = null; } document.getElementById("playBtn").textContent = "▶ 逐步演示"; }
+      document.getElementById("playBtn").onclick = () => { if (timer) return stop(); document.getElementById("playBtn").textContent = "⏸ 暂停演示"; stepDelta(1); timer = setInterval(() => stepDelta(1), 2800); };
+      document.getElementById("prevStepBtn").onclick = () => { stop(); stepDelta(-1); };
+      document.getElementById("nextStepBtn").onclick = () => { stop(); stepDelta(1); };
       document.querySelectorAll(".route-btn").forEach((b) => { b.onclick = () => { stop(); curRoute = b.dataset.route; curNode = ROUTES[curRoute].seq[0]; applyRoute(); }; });
       document.querySelectorAll(".node").forEach((n) => { n.onclick = () => { stop(); focusNode(n.dataset.id); }; });
       applyRoute();
