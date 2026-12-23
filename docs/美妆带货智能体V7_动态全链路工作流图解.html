@@ -3,61 +3,62 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>美妆带货智能体工作台 V7 · 动态全链路工作流图解（离线可分享版）</title>
+  <title>美妆带货智能体 · 达人双工作台使用流程图</title>
   <style>
     :root {
-      --background: #FAF4F8;
-      --content: rgba(255, 255, 255, 0.72);
-      --card: rgba(255, 255, 255, 0.90);
-      --border: rgba(142, 123, 181, 0.24);
-      --foreground: #2D1F2B;
-      --muted-foreground: #6D5E6B;
-      --primary: #C23B6D;
-      --primary-foreground: #FFFFFF;
-      --secondary: rgba(253, 238, 244, 0.92);
-      --secondary-foreground: #8E234D;
-      --success: #1E614D;
-      --warning: #B4691E;
-      --chart-2: #7C44B8;
+      --bg: #FAF4F8;
+      --content: rgba(255,255,255,.74);
+      --card: rgba(255,255,255,.92);
+      --border: rgba(142,123,181,.24);
+      --ink: #2D1F2B;
+      --mut: #6D5E6B;
+      --rose: #C23B6D;
+      --iris: #7C44B8;
+      --ok: #1E614D;
+      --warn: #B4691E;
+      --soft: rgba(253,238,244,.94);
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-      color: var(--foreground);
-      background-color: var(--background);
+      color: var(--ink);
+      background-color: var(--bg);
       background-image:
-        radial-gradient(circle at 8% 6%, rgba(247,206,221,.62) 0%, transparent 42%),
+        radial-gradient(circle at 8% 6%, rgba(247,206,221,.64) 0%, transparent 42%),
         radial-gradient(circle at 92% 14%, rgba(214,202,250,.56) 0%, transparent 45%),
         linear-gradient(135deg, #FAF3F6 0%, #F3EFFA 50%, #FBF6F1 100%);
       background-attachment: fixed;
     }
-    .wrap { max-width: 1180px; margin: 0 auto; padding: 20px 16px 32px; display: flex; flex-direction: column; gap: 16px; }
-    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 18px; padding: 18px 20px; box-shadow: 0 12px 32px -12px rgba(96,52,108,.12); backdrop-filter: blur(14px); }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 20px 16px 36px; display: flex; flex-direction: column; gap: 16px; }
+    .panel { background: var(--card); border: 1px solid var(--border); border-radius: 20px; padding: 18px 20px; box-shadow: 0 12px 32px -12px rgba(96,52,108,.12); backdrop-filter: blur(14px); }
     .row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
-    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--secondary); color: var(--secondary-foreground); }
-    h1 { margin: 8px 0 4px; font-size: 20px; }
-    .sub { margin: 0; font-size: 13px; color: var(--muted-foreground); }
-    .btn { border: 1px solid var(--border); background: #fff; color: var(--foreground); border-radius: 999px; padding: 7px 14px; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all .18s; }
-    .btn.primary { background: linear-gradient(135deg, #C23B6D, #7C44B8); color: #fff; border-color: transparent; }
-    .tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-    .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-foreground); }
-    .legend span { display: inline-flex; align-items: center; gap: 6px; }
-    .legend i { display: inline-block; width: 16px; height: 3px; border-radius: 2px; }
+    .pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-size: 12px; font-weight: 700; background: var(--soft); color: #8E234D; }
+    h1 { margin: 8px 0 4px; font-size: 21px; }
+    .sub { margin: 0; font-size: 13px; color: var(--mut); }
+    .btn { border: 1px solid var(--border); background: #fff; color: var(--ink); border-radius: 999px; padding: 8px 16px; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all .18s; }
+    .btn.primary { background: linear-gradient(135deg, var(--rose), var(--iris)); color: #fff; border-color: transparent; box-shadow: 0 6px 16px -6px rgba(194,59,109,.45); }
+    .routes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+    @media (max-width: 760px) { .routes { grid-template-columns: 1fr; } }
+    .route-btn { text-align: left; padding: 12px 14px; border-radius: 14px; border: 1.5px solid var(--border); background: var(--content); color: var(--ink); cursor: pointer; transition: all .18s; }
+    .route-btn strong { display: block; font-size: 13px; margin-bottom: 4px; }
+    .route-btn span { font-size: 12px; opacity: .84; line-height: 1.45; display: block; }
+    .route-btn.is-on { background: linear-gradient(135deg, var(--rose), var(--iris)); color: #fff; border-color: transparent; box-shadow: 0 8px 20px -8px rgba(194,59,109,.48); }
     .svg-box { overflow-x: auto; }
     .grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-top: 12px; }
-    @media (max-width: 780px) { .grid3 { grid-template-columns: 1fr; } }
-    .mini { background: var(--content); border: 1px solid var(--border); border-radius: 12px; padding: 12px 14px; }
-    .mini h4 { margin: 0 0 6px; font-size: 12px; color: var(--muted-foreground); }
+    @media (max-width: 760px) { .grid3 { grid-template-columns: 1fr; } }
+    .mini { background: var(--content); border: 1px solid var(--border); border-radius: 14px; padding: 12px 14px; }
+    .mini h4 { margin: 0 0 6px; font-size: 12px; color: var(--mut); }
     .mini p { margin: 0; font-size: 13px; line-height: 1.65; }
-    @keyframes dashFlow { from { stroke-dashoffset: 36; } to { stroke-dashoffset: 0; } }
-    @keyframes pulseRing { 0% { transform: scale(1); opacity: .72; } 70% { transform: scale(1.06); opacity: .12; } 100% { transform: scale(1.08); opacity: 0; } }
-    .flow-edge { fill: none; stroke-linecap: round; stroke-linejoin: round; transition: opacity .24s; }
-    .flow-edge.is-animated { stroke-dasharray: 8 10; animation: dashFlow 1.15s linear infinite; }
-    .flow-edge.is-dim { opacity: .15; }
-    .wf-node { cursor: pointer; transition: opacity .24s; }
-    .wf-node.is-dim { opacity: .26; }
-    .wf-node-active-ring { transform-box: fill-box; transform-origin: center; animation: pulseRing 1.8s ease-out infinite; }
+    .steps { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+    @keyframes flowDash { from { stroke-dashoffset: 40; } to { stroke-dashoffset: 0; } }
+    @keyframes nodePulse { 0% { transform: scale(1); opacity: .72; } 75% { transform: scale(1.045); opacity: .1; } 100% { transform: scale(1.06); opacity: 0; } }
+    .edge { fill: none; stroke-linecap: round; stroke-linejoin: round; transition: opacity .25s; }
+    .edge.is-flow { stroke-dasharray: 9 11; animation: flowDash 1.1s linear infinite; }
+    .edge.is-dim { opacity: .14; animation: none; }
+    .node { cursor: pointer; transition: opacity .25s; }
+    .node.is-dim { opacity: .24; }
+    .node-pulse { transform-box: fill-box; transform-origin: center; animation: nodePulse 1.8s ease-out infinite; }
   </style>
 </head>
 <body>
@@ -65,162 +66,184 @@
     <div class="panel">
       <div class="row">
         <div>
-          <span class="pill">Antigravity 独立架构 V7 · daihuo_daren2 · 离线可分享版</span>
-          <h1>美妆带货智能体工作台 · 动态全链路工作流图解</h1>
-          <p class="sub">切换场景或点击任意节点，直观理解「达人怎么用、数据怎么流动、哪些环节 0 积分、如何双源互补与安全隔离」。</p>
+          <span class="pill">达人与运营上手指南 · 0 技术术语</span>
+          <h1>登录后看到两个工作台：怎么选？怎么交叉联动？</h1>
+          <p class="sub">切换下方 3 条真实使用路线看动态光点怎么流动；点击图中任意卡片查看「我要做什么」与「是否消耗积分」。</p>
         </div>
         <div class="row">
-          <button id="tourBtn" type="button" class="btn primary">▶ 自动演练全流程</button>
-          <button id="prevBtn" type="button" class="btn">← 上一步</button>
-          <button id="nextBtn" type="button" class="btn">下一步 →</button>
+          <button id="playBtn" type="button" class="btn primary">▶ 逐步演示当前路线</button>
+          <button id="nextStepBtn" type="button" class="btn">下一步 →</button>
         </div>
       </div>
-      <div class="tabs">
-        <button type="button" data-scene="main" class="btn scene-btn">① 全链路主流程（两阶段人工定品）</button>
-        <button type="button" data-scene="zero" class="btn scene-btn">② 0 积分省钱路线（全员共享缓存）</button>
-        <button type="button" data-scene="radar" class="btn scene-btn">③ 三榜雷达跨舱联动（拆解→一键带入）</button>
-        <button type="button" data-scene="infra" class="btn scene-btn">④ 1主6子隔离与零服务器公网架构</button>
-      </div>
-      <div class="legend">
-        <span><i style="background:var(--primary)"></i>核心业务主数据流</span>
-        <span><i style="background:var(--success)"></i>0 蝉妈妈积分本地流 / 缓存复用</span>
-        <span><i style="background:var(--warning)"></i>实时外网接口（受单飞锁/缓存/熔断保护）</span>
-        <span><i style="background:var(--chart-2)"></i>跨舱一键带入 &amp; 闭环回流</span>
+
+      <div class="routes">
+        <button type="button" data-route="cross" class="route-btn is-on">
+          <strong>⚡ 路线一：双台交叉联动（最推荐）</strong>
+          <span>先去右边雷达找爆款 → 点「一键带入」进左边全案舱直接出片</span>
+        </button>
+        <button type="button" data-route="create" class="route-btn">
+          <strong>🚀 路线二：直奔「智选全案舱」</strong>
+          <span>心里已有品类方向，直接聊需求 → 锁品 → 实拍提词 &amp; 导剪映</span>
+        </button>
+        <button type="button" data-route="radar" class="route-btn">
+          <strong>🔍 路线三：单用「三榜雷达舱」</strong>
+          <span>纯刷爆款榜 / 研判对标达人 / 粘贴抖音链接直接换品仿写</span>
+        </button>
       </div>
     </div>
 
     <div class="panel svg-box">
-      <svg id="flowSvg" viewBox="0 0 1120 620" style="width:100%;min-width:880px;height:auto;display:block">
+      <svg id="svgMap" viewBox="0 0 1000 760" style="width:100%;min-width:820px;height:auto;display:block">
         <defs>
-          <marker id="arrPrimary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#C23B6D"/></marker>
-          <marker id="arrSuccess" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#1E614D"/></marker>
-          <marker id="arrWarn" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#B4691E"/></marker>
-          <marker id="arrBridge" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#7C44B8"/></marker>
+          <marker id="mPrimary" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#C23B6D"/></marker>
+          <marker id="mBridge" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#7C44B8"/></marker>
+          <marker id="mSuccess" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 1L10 5L0 9z" fill="#1E614D"/></marker>
         </defs>
-        <rect x="14" y="14" width="1092" height="148" rx="16" fill="rgba(255,255,255,.55)" stroke="rgba(142,123,181,.24)" stroke-dasharray="4 4"/>
-        <text x="30" y="38" font-size="12" font-weight="700" fill="#6D5E6B">顶栏双擎入口层（同页无刷新切换 · 状态永不丢失）</text>
-        <rect x="14" y="178" width="1092" height="232" rx="16" fill="rgba(255,255,255,.65)" stroke="rgba(142,123,181,.24)"/>
-        <text x="30" y="202" font-size="12" font-weight="700" fill="#6D5E6B">核心引擎：智选全案创作舱（阶段 ① 对话定方向 → 阶段 ② 人工核对锁品 → 阶段 ③ 合规编排生成 → 阶段 ④ 交付与实拍成片）</text>
-        <rect x="14" y="426" width="1092" height="180" rx="16" fill="rgba(255,255,255,.55)" stroke="rgba(142,123,181,.24)" stroke-dasharray="4 4"/>
-        <text x="30" y="450" font-size="12" font-weight="700" fill="#6D5E6B">底层双源数据、省分护栏与部署底座（本机 8765 + cpolar 公网穿透 · 独立仓库 daihuo_daren2）</text>
 
-        <path class="flow-edge is-animated" data-scenes="main,radar" d="M 410 144 C 410 185, 165 168, 165 224" stroke-width="2.6" stroke="#7C44B8" marker-end="url(#arrBridge)"/>
-        <path class="flow-edge is-animated" data-scenes="main,zero" d="M 165 144 L 165 224" stroke-width="2.4" stroke="#1E614D" marker-end="url(#arrSuccess)"/>
-        <path class="flow-edge is-animated" data-scenes="zero,infra" d="M 940 144 C 940 180, 960 180, 960 224" stroke-width="2" stroke="#1E614D" marker-end="url(#arrSuccess)"/>
-        <path class="flow-edge is-animated" data-scenes="main,radar" d="M 276 304 L 328 304" stroke-width="3" stroke="#C23B6D" marker-end="url(#arrPrimary)"/>
-        <path class="flow-edge is-animated" data-scenes="main,zero" d="M 556 304 L 606 304" stroke-width="3" stroke="#C23B6D" marker-end="url(#arrPrimary)"/>
-        <path class="flow-edge is-animated" data-scenes="main,zero" d="M 834 304 L 882 304" stroke-width="3" stroke="#C23B6D" marker-end="url(#arrPrimary)"/>
-        <path class="flow-edge is-animated" data-scenes="main,zero,infra" d="M 442 472 L 442 388" stroke-width="2.6" stroke="#1E614D" marker-end="url(#arrSuccess)"/>
-        <path class="flow-edge is-animated" data-scenes="main,infra" d="M 185 472 C 185 425, 385 425, 385 388" stroke-width="2.4" stroke="#B4691E" marker-end="url(#arrWarn)"/>
-        <path class="flow-edge is-animated" data-scenes="radar,infra" d="M 105 472 C 44 430, 44 120, 300 96" stroke-width="2.2" stroke="#B4691E" marker-end="url(#arrWarn)"/>
-        <path class="flow-edge is-animated" data-scenes="main,zero,infra" d="M 700 472 C 700 432, 498 432, 498 388" stroke-width="2.4" stroke="#1E614D" marker-end="url(#arrSuccess)"/>
-        <path class="flow-edge is-animated" data-scenes="main,zero,radar" d="M 720 472 L 720 388" stroke-width="2.4" stroke="#C23B6D" marker-end="url(#arrPrimary)"/>
-        <path class="flow-edge is-animated" data-scenes="main,zero" d="M 960 388 C 960 416, 720 416, 720 388" stroke-width="2.2" stroke="#7C44B8" marker-end="url(#arrBridge)"/>
-        <path class="flow-edge is-animated" data-scenes="infra" d="M 965 472 L 965 388" stroke-width="2.6" stroke="#7C44B8" marker-end="url(#arrBridge)"/>
+        <rect x="24" y="176" width="416" height="464" rx="20" fill="rgba(255,255,255,.62)" stroke="rgba(194,59,109,.45)" stroke-width="1.5"/>
+        <rect x="42" y="190" width="166" height="26" rx="13" fill="#C23B6D"/>
+        <text x="125" y="207" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">工作台 A · 智选全案舱</text>
+        <text x="220" y="207" font-size="12" font-weight="600" fill="#6D5E6B">目标：从选品到开拍出片一条龙</text>
 
-        <circle id="packetMain" r="5" fill="#C23B6D"><animateMotion dur="5.2s" repeatCount="indefinite" path="M 165 304 L 442 304 L 720 304 L 988 304"/></circle>
-        <circle id="packetRadar" r="4.5" fill="#7C44B8"><animateMotion dur="4.2s" repeatCount="indefinite" path="M 410 144 C 410 185, 165 168, 165 224"/></circle>
-        <circle id="packetPool" r="4.5" fill="#1E614D"><animateMotion dur="3.4s" repeatCount="indefinite" path="M 442 472 L 442 388"/></circle>
+        <rect x="560" y="176" width="416" height="464" rx="20" fill="rgba(255,255,255,.62)" stroke="rgba(124,68,184,.45)" stroke-width="1.5"/>
+        <rect x="578" y="190" width="186" height="26" rx="13" fill="#7C44B8"/>
+        <text x="671" y="207" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">工作台 B · 三榜雷达拆解舱</text>
+        <text x="774" y="207" font-size="12" font-weight="600" fill="#6D5E6B">目标：找爆款灵感 &amp; 拆同行</text>
 
-        <g class="wf-node" data-node="persona"><rect class="wf-ring" x="42" y="54" width="246" height="90" rx="14" fill="#fff" stroke="#1E614D" stroke-width="1.8"/><text x="58" y="80" font-size="13" font-weight="700" fill="#2D1F2B">🎭 达人专属人设声纹舱</text><text x="58" y="100" font-size="12" fill="#6D5E6B">5 大口播原型 + 肤质/口头禅/忌口</text><text x="58" y="122" font-size="12" font-weight="600" fill="#1E614D">按子账号持久化 · 严格 0 积分</text></g>
-        <g class="wf-node" data-node="radar"><rect class="wf-ring" x="304" y="54" width="496" height="90" rx="14" fill="#fff" stroke="#7C44B8" stroke-width="1.8"/><text x="320" y="80" font-size="13" font-weight="700" fill="#2D1F2B">📡 三榜雷达 · 爆款拉片与对标达人研判舱（独创双擎联动）</text><text x="320" y="100" font-size="12" fill="#6D5E6B">爆款视频榜 · 爆款商品榜 · 1-10万粉达人 5 维操盘手报告 · 逐镜拆解 &amp; 强制换品仿写</text><text x="320" y="122" font-size="12" font-weight="600" fill="#7C44B8">7天缓存0分复查 · 任意商品/视频「✨ 一键带入智选全案舱」</text></g>
-        <g class="wf-node" data-node="guide"><rect class="wf-ring" x="816" y="54" width="272" height="90" rx="14" fill="#fff" stroke="rgba(142,123,181,.35)" stroke-width="1.6"/><text x="832" y="80" font-size="13" font-weight="700" fill="#2D1F2B">📘 3分钟指南 &amp; 截图反馈</text><text x="832" y="100" font-size="12" fill="#6D5E6B">内置省分红宝书 + 一键试聊示例</text><text x="832" y="122" font-size="12" fill="#6D5E6B">Ctrl+V 截图反馈直达 /admin 后台</text></g>
+        <rect x="454" y="286" width="92" height="156" rx="14" fill="rgba(253,238,244,.94)" stroke="#7C44B8" stroke-width="1.2" stroke-dasharray="4 4"/>
+        <text x="500" y="310" text-anchor="middle" font-size="12" font-weight="700" fill="#8E234D">双台交叉</text>
+        <text x="500" y="328" text-anchor="middle" font-size="12" font-weight="700" fill="#8E234D">联动通道</text>
+        <text x="500" y="424" text-anchor="middle" font-size="12" font-weight="600" fill="#6D5E6B">不跳页不丢数据</text>
 
-        <g class="wf-node" data-node="s1"><rect class="wf-ring" x="42" y="224" width="234" height="164" rx="16" fill="#fff" stroke="#C23B6D" stroke-width="2.2"/><rect x="56" y="238" width="54" height="22" rx="11" fill="#C23B6D"/><text x="83" y="253" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">阶段 1</text><text x="118" y="254" font-size="13" font-weight="700" fill="#2D1F2B">多轮顾问 &amp; 分屏</text><text x="56" y="280" font-size="12" fill="#6D5E6B">• 居中闲聊/咨询 → 自动分屏</text><text x="56" y="300" font-size="12" fill="#6D5E6B">• 10 轮记忆 + 否定换品纠偏</text><text x="56" y="320" font-size="12" fill="#6D5E6B">• 166 个四级词 → 29 类目树</text><text x="56" y="340" font-size="12" fill="#6D5E6B">• 6 张槽位卡手改锁 + 杂项拦截</text><text x="56" y="368" font-size="12" font-weight="700" fill="#1E614D">未点「生成内容」全程 0 积分</text></g>
-        <g class="wf-node" data-node="s2"><rect class="wf-ring" x="330" y="224" width="226" height="164" rx="16" fill="#fff" stroke="#C23B6D" stroke-width="2.2"/><rect x="344" y="238" width="54" height="22" rx="11" fill="#C23B6D"/><text x="371" y="253" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">阶段 2</text><text x="406" y="254" font-size="13" font-weight="700" fill="#2D1F2B">人工定品卡点</text><text x="344" y="280" font-size="12" fill="#6D5E6B">• 四关筛洗 + 医用敷料隔离</text><text x="344" y="300" font-size="12" fill="#6D5E6B">• 蝉选自动补齐券后价与双佣</text><text x="344" y="320" font-size="12" fill="#6D5E6B">• 抖音扫码 1 秒核价与库存</text><text x="344" y="340" font-size="12" fill="#6D5E6B">• 零手填确认锁品 / 0分放宽</text><text x="344" y="368" font-size="12" font-weight="700" fill="#B4691E">结构化硬绑定 · 禁大模型改价</text></g>
-        <g class="wf-node" data-node="s3"><rect class="wf-ring" x="608" y="224" width="226" height="164" rx="16" fill="#fff" stroke="#C23B6D" stroke-width="2.2"/><rect x="622" y="238" width="54" height="22" rx="11" fill="#C23B6D"/><text x="649" y="253" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">阶段 3</text><text x="684" y="254" font-size="13" font-weight="700" fill="#2D1F2B">多 Agent 全案编排</text><text x="622" y="280" font-size="12" fill="#6D5E6B">• 四级视频漏斗拆手法不换品</text><text x="622" y="300" font-size="12" fill="#6D5E6B">• 58s 固定五段口播 + 一品三版</text><text x="622" y="320" font-size="12" fill="#6D5E6B">• 五类违禁词初筛 + 润色终检</text><text x="622" y="340" font-size="12" fill="#6D5E6B">• 三套剪辑骨架先行 → 拍摄清单</text><text x="622" y="368" font-size="12" font-weight="700" fill="#1E614D">无报告自动降级只留体感</text></g>
-        <g class="wf-node" data-node="s4"><rect class="wf-ring" x="884" y="224" width="204" height="164" rx="16" fill="#fff" stroke="#C23B6D" stroke-width="2.2"/><rect x="898" y="238" width="54" height="22" rx="11" fill="#C23B6D"/><text x="925" y="253" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">阶段 4</text><text x="960" y="254" font-size="13" font-weight="700" fill="#2D1F2B">看板·提词·剪映</text><text x="898" y="280" font-size="12" fill="#6D5E6B">• 玫瑰紫双视图独立 HTML</text><text x="898" y="300" font-size="12" fill="#6D5E6B">• 🎬 实拍滚屏提词器(镜面)</text><text x="898" y="320" font-size="12" fill="#6D5E6B">• ✂️ 剪映 Pro 7轨占位卡包</text><text x="898" y="340" font-size="12" fill="#6D5E6B">• 局部改稿 + 运营复盘 CSV</text><text x="898" y="368" font-size="12" font-weight="700" fill="#1E614D">全部本地合成 · 严格 0 积分</text></g>
+        <rect x="24" y="658" width="952" height="84" rx="16" fill="rgba(255,255,255,.62)" stroke="#1E614D" stroke-width="1.5" stroke-dasharray="5 5"/>
 
-        <g class="wf-node" data-node="cmm"><rect class="wf-ring" x="42" y="472" width="268" height="114" rx="14" fill="#fff" stroke="#B4691E" stroke-width="1.8"/><text x="58" y="498" font-size="13" font-weight="700" fill="#2D1F2B">🔑 蝉妈妈 1主+6子独立 Key</text><text x="58" y="519" font-size="12" fill="#6D5E6B">• 每账号独立 Fernet 加密存储</text><text x="58" y="539" font-size="12" fill="#6D5E6B">• Schema 参数守卫 + 单飞锁节流</text><text x="58" y="559" font-size="12" font-weight="600" fill="#B4691E">• 余额低阈值确认 + 单轮积分熔断</text></g>
-        <g class="wf-node" data-node="pool"><rect class="wf-ring" x="328" y="472" width="234" height="114" rx="14" fill="#fff" stroke="#1E614D" stroke-width="1.8"/><text x="344" y="498" font-size="13" font-weight="700" fill="#2D1F2B">💾 SQLite 共享商品池缓存</text><text x="344" y="519" font-size="12" fill="#6D5E6B">• 商品 60m~7d / 视频 7d 落盘</text><text x="344" y="539" font-size="12" fill="#6D5E6B">• 任一达人拉过 → 全团队 0 分复筛</text><text x="344" y="559" font-size="12" font-weight="600" fill="#1E614D">• 断点快照续跑，永不重复扣分</text></g>
-        <g class="wf-node" data-node="cx_llm"><rect class="wf-ring" x="580" y="472" width="268" height="114" rx="14" fill="#fff" stroke="#C23B6D" stroke-width="1.8"/><text x="596" y="498" font-size="13" font-weight="700" fill="#2D1F2B">⚡ 蝉选 MCP + 模型故障转移池</text><text x="596" y="519" font-size="12" fill="#6D5E6B">• 蝉选 OAuth 2.1 自动补价补双佣(0分)</text><text x="596" y="539" font-size="12" fill="#6D5E6B">• 管理员锁定主模型 + 备选顺延</text><text x="596" y="559" font-size="12" fill="#6D5E6B">• 豆包 / DeepSeek / 天翼星辰无缝切</text></g>
-        <g class="wf-node" data-node="infra"><rect class="wf-ring" x="866" y="472" width="222" height="114" rx="14" fill="#fff" stroke="#7C44B8" stroke-width="1.8"/><text x="882" y="498" font-size="13" font-weight="700" fill="#2D1F2B">🌐 零服务器公网 &amp; 安全隔离</text><text x="882" y="519" font-size="12" fill="#6D5E6B">• 本机 8765 + cpolar HTTPS 穿透</text><text x="882" y="539" font-size="12" fill="#6D5E6B">• 独立仓库 daihuo_daren2.git</text><text x="882" y="559" font-size="12" font-weight="600" fill="#7C44B8">• 与阿里云 WorkBuddy 100% 隔离</text></g>
+        <path class="edge is-flow" data-routes="create" d="M 412 96 C 232 96, 232 132, 232 232" stroke-width="3" stroke="#C23B6D" marker-end="url(#mPrimary)"/>
+        <rect x="220" y="120" width="166" height="24" rx="12" fill="#fff" stroke="#C23B6D"/>
+        <text x="303" y="136" text-anchor="middle" font-size="12" font-weight="600" fill="#2D1F2B">已有品类方向 → 直接开做</text>
+
+        <path class="edge is-flow" data-routes="radar,cross" d="M 588 96 C 768 96, 768 132, 768 232" stroke-width="3" stroke="#7C44B8" marker-end="url(#mBridge)"/>
+        <rect x="612" y="120" width="168" height="24" rx="12" fill="#fff" stroke="#7C44B8"/>
+        <text x="696" y="136" text-anchor="middle" font-size="12" font-weight="600" fill="#2D1F2B">还没灵感 → 先刷爆款/同行</text>
+
+        <path class="edge is-flow" data-routes="create,cross" d="M 232 320 L 232 344" stroke-width="3" stroke="#C23B6D" marker-end="url(#mPrimary)"/>
+        <path class="edge is-flow" data-routes="create,cross" d="M 232 430 L 232 454" stroke-width="3" stroke="#C23B6D" marker-end="url(#mPrimary)"/>
+        <path class="edge is-flow" data-routes="create,cross" d="M 232 540 L 232 560" stroke-width="3" stroke="#C23B6D" marker-end="url(#mPrimary)"/>
+
+        <path class="edge is-flow" data-routes="radar,cross" d="M 768 320 L 768 362" stroke-width="3" stroke="#7C44B8" marker-end="url(#mBridge)"/>
+        <path class="edge is-flow" data-routes="radar" d="M 768 468 L 768 516" stroke-width="3" stroke="#7C44B8" marker-end="url(#mBridge)"/>
+
+        <path class="edge is-flow" data-routes="cross" d="M 580 288 C 516 288, 504 274, 424 274" stroke-width="3.6" stroke="#7C44B8" marker-end="url(#mBridge)"/>
+        <path class="edge is-flow" data-routes="cross" d="M 580 412 C 500 412, 504 294, 424 294" stroke-width="3.6" stroke="#7C44B8" marker-end="url(#mBridge)"/>
+
+        <rect x="444" y="346" width="112" height="24" rx="12" fill="#7C44B8"/>
+        <text x="500" y="362" text-anchor="middle" font-size="12" font-weight="700" fill="#fff">✨ 一键带入全案</text>
+        <text x="500" y="392" text-anchor="middle" font-size="12" font-weight="600" fill="#2D1F2B">自动填品/对标链接</text>
+
+        <path class="edge is-flow" data-routes="create,cross" d="M 232 658 L 232 640" stroke-width="2.4" stroke="#1E614D" marker-end="url(#mSuccess)"/>
+        <path class="edge is-flow" data-routes="radar,cross" d="M 768 658 L 768 640" stroke-width="2.4" stroke="#1E614D" marker-end="url(#mSuccess)"/>
+
+        <circle id="dotCreate" r="6" fill="#C23B6D"><animateMotion dur="5.6s" repeatCount="indefinite" path="M 412 96 C 232 96, 232 132, 232 276 L 232 390 L 232 496 L 232 596"/></circle>
+        <circle id="dotRadar" r="6" fill="#7C44B8"><animateMotion dur="4.8s" repeatCount="indefinite" path="M 588 96 C 768 96, 768 132, 768 276 L 768 416 L 768 566"/></circle>
+        <circle id="dotCross" r="6.5" fill="#7C44B8"><animateMotion dur="6.8s" repeatCount="indefinite" path="M 588 96 C 768 96, 768 132, 768 276 L 768 412 C 500 412, 504 294, 232 294 L 232 390 L 232 496 L 232 596"/></circle>
+
+        <g class="node" data-id="login"><rect class="n-box" x="346" y="20" width="308" height="82" rx="16" fill="#fff" stroke="#C23B6D" stroke-width="2.2"/><text x="500" y="48" text-anchor="middle" font-size="14" font-weight="700" fill="#2D1F2B">🔐 达人登录工作台（顶部随时切换双舱）</text><text x="500" y="70" text-anchor="middle" font-size="12" fill="#6D5E6B">自动绑定你的专属子账号额度 · 顶部直接选左边或右边工作台</text><text x="500" y="90" text-anchor="middle" font-size="12" font-weight="600" fill="#1E614D">切来切去不刷新网页，正在做的进度不会丢</text></g>
+
+        <g class="node" data-id="a1"><rect class="n-box" x="44" y="232" width="376" height="88" rx="14" fill="#fff" stroke="#C23B6D" stroke-width="2"/><text x="62" y="258" font-size="13" font-weight="700" fill="#2D1F2B">① 自由聊天定方向（聊着聊着自动填表）</text><text x="62" y="280" font-size="12" fill="#6D5E6B">像发微信一样说想带什么品/预算/佣金，随时补话改条件</text><text x="62" y="302" font-size="12" font-weight="600" fill="#1E614D">✨ 没点「生成内容」之前，怎么聊都是 0 积分</text></g>
+        <g class="node" data-id="a2"><rect class="n-box" x="44" y="346" width="376" height="84" rx="14" fill="#fff" stroke="#C23B6D" stroke-width="2"/><text x="62" y="372" font-size="13" font-weight="700" fill="#2D1F2B">② 人工核对并锁品（不怕 AI 挑错货）</text><text x="62" y="394" font-size="12" fill="#6D5E6B">看筛选出的候选商品、高佣提醒；点「抖音扫码核价」1秒看实时价</text><text x="62" y="416" font-size="12" font-weight="600" fill="#B4691E">确认选定主推后，商品名和价格锁死，AI 绝不乱改</text></g>
+        <g class="node" data-id="a3"><rect class="n-box" x="44" y="456" width="376" height="84" rx="14" fill="#fff" stroke="#C23B6D" stroke-width="2"/><text x="62" y="482" font-size="13" font-weight="700" fill="#2D1F2B">③ 一键生成 58 秒全案（喝杯咖啡等 1~2 分钟）</text><text x="62" y="504" font-size="12" fill="#6D5E6B">自动对标爆款拍法 → 写 58s 口播 + 3版脚本 + 拍摄表 + 3套剪辑方案</text><text x="62" y="526" font-size="12" font-weight="600" fill="#1E614D">自动过五类美妆违禁词终检，无报告功效自动柔化为体感</text></g>
+        <g class="node" data-id="a4"><rect class="n-box" x="44" y="562" width="376" height="66" rx="14" fill="#fff" stroke="#C23B6D" stroke-width="2"/><text x="62" y="587" font-size="13" font-weight="700" fill="#2D1F2B">④ 拿到看板 → 架手机直接拍 &amp; 导入剪映出片</text><text x="62" y="611" font-size="12" font-weight="600" fill="#C23B6D">🎬 镜面实拍提词器 · ✂️ 剪映 Pro 填空包 · ✏️ 局部改稿（全 0 积分）</text></g>
+
+        <g class="node" data-id="b1"><rect class="n-box" x="580" y="232" width="376" height="88" rx="14" fill="#fff" stroke="#7C44B8" stroke-width="2"/><text x="598" y="258" font-size="13" font-weight="700" fill="#2D1F2B">① 逛三大实时榜单（找爆款商品、视频与同行）</text><text x="598" y="280" font-size="12" fill="#6D5E6B">🔥 爆款视频榜 · 🛍️ 高佣商品榜 · 👩‍🎤 1-10万粉高转化对标达人榜</text><text x="598" y="302" font-size="12" font-weight="600" fill="#7C44B8">看中任意商品/视频 → 可直接点「✨ 带入全案舱」跨台联动</text></g>
+        <g class="node" data-id="b2"><rect class="n-box" x="580" y="364" width="376" height="104" rx="14" fill="#fff" stroke="#7C44B8" stroke-width="2"/><text x="598" y="390" font-size="13" font-weight="700" fill="#2D1F2B">② 深度拉片拆解 &amp; AI 达人操盘手研判</text><text x="598" y="412" font-size="12" fill="#6D5E6B">• 粘贴抖音视频链接 → 提取逐句口播稿 + AI 逐镜拆解画面动作</text><text x="598" y="432" font-size="12" fill="#6D5E6B">• 看同行达人 5 维研判报告（能不能学、怎么谈佣、主带什么品）</text><text x="598" y="454" font-size="12" font-weight="600" fill="#1E614D">同一条视频 7 天内反复看、反复仿写全都是 0 积分</text></g>
+        <g class="node" data-id="b3"><rect class="n-box" x="580" y="518" width="376" height="110" rx="14" fill="#fff" stroke="#7C44B8" stroke-width="2"/><text x="598" y="544" font-size="13" font-weight="700" fill="#2D1F2B">③ 留在雷达舱直接出稿：强制换品合规仿写</text><text x="598" y="566" font-size="12" fill="#6D5E6B">只想快速借这条爆款的节奏写个新口播？填上你的商品名即可！</text><text x="598" y="588" font-size="12" fill="#6D5E6B">自动清空原视频商品名与色号，只保留爆款钩子与节奏结构</text><text x="598" y="610" font-size="12" font-weight="600" fill="#1E614D">自动过违禁词筛查 · 复制即可拍（严格 0 积分）</text></g>
+
+        <g class="node" data-id="shared"><rect class="n-box" x="40" y="670" width="920" height="60" rx="12" fill="#fff" stroke="#1E614D" stroke-width="1.6"/><text x="500" y="694" text-anchor="middle" font-size="13" font-weight="700" fill="#2D1F2B">🤝 两个工作台共同享用的 2 大隐形助手（设一次两边都生效）</text><text x="500" y="716" text-anchor="middle" font-size="12" fill="#6D5E6B">1. 🎭 你的专属「口播人设声纹」（全案舱写脚本 &amp; 雷达舱换品仿写都会用你的语气）　｜　2. 💰 团队共享缓存 &amp; 本地商品池（拉过的品全员 0 积分反复用）</text></g>
       </svg>
     </div>
 
     <div class="panel">
       <div class="row">
         <div class="row" style="gap:10px">
-          <span id="insBadge" class="pill" style="background:#C23B6D;color:#fff">阶段 1</span>
-          <h2 id="insTitle" style="margin:0;font-size:16px"></h2>
+          <span id="dTag" class="pill" style="background:#C23B6D;color:#fff"></span>
+          <h2 id="dTitle" style="margin:0;font-size:16px"></h2>
         </div>
-        <span id="insCost" class="pill"></span>
+        <span id="dCost" class="pill"></span>
       </div>
-      <p id="insSummary" style="margin:10px 0 0;font-size:13.5px;line-height:1.7"></p>
+      <p id="dSummary" style="margin:10px 0 0;font-size:13.5px;line-height:1.7"></p>
       <div class="grid3">
-        <div class="mini"><h4>👤 达人 / 运营做什么</h4><p id="insUser"></p></div>
-        <div class="mini"><h4>⚙️ 智能体后台怎么算</h4><p id="insEngine"></p></div>
-        <div class="mini"><h4>🛡️ 守住什么业务/省分红线</h4><p id="insGuard"></p></div>
+        <div class="mini"><h4>👉 这一步我只需要做什么</h4><p id="dDo"></p></div>
+        <div class="mini"><h4>✨ 系统帮我做好了什么</h4><p id="dAuto"></p></div>
+        <div class="mini"><h4>🔗 下一步去哪 / 跨台怎么连</h4><p id="dNext"></p></div>
       </div>
-      <div id="stepDots" class="tabs" style="padding-top:12px;border-top:1px solid var(--border)"></div>
+      <div id="routeStepsBar" class="steps"></div>
     </div>
   </div>
   <script>
     (() => {
-      const NODES = {
-        persona: { badge:"独创 ③", title:"达人专属人设声纹记忆舱（Per-Creator Persona Studio）", cost:"严格 0 积分", summary:"解决「6 个达人用同一套工具，写出来的脚本像同一个人」的痛点。每位达人登录后选一次口播人设与肤质/口头禅，系统按账号永久记住。", user:"在阶段 1 对话框顶部点「声纹」胶囊，选 5 种杭州美妆原型并填肤质/口头禅/忌口。", engine:"按 user_id 存入 SQLite users.persona_json；自动注入多轮对话、58s 口播、一品三版及三榜换品仿写。", guard:"人设仅调语气节奏；商品品名、到手价、佣金与五类广告合规红线 100% 不可越界。" },
-        radar: { badge:"独创 ①", title:"三榜雷达 · 爆款拉片拆解与对标达人研判舱", cost:"首次拉取计费 · 缓存期内 0 积分", summary:"顶栏无刷新切换三榜雷达，直刷爆款视频/爆款商品/1-10万粉高转化对标达人，看中一键带入智选全案舱。", user:"刷三大榜单、生成 AI 5 维达人操盘手报告，或粘贴抖音链接提取口播分镜、逐镜画面拆解与强制换品仿写。", engine:"自动走当前账号子账号 Key；视频拆解缓存 7 天、榜单缓存 1 小时；一键带入直接回填阶段 1 槽位。", guard:"强制换品自动拦原商品词与色号残留并过违禁词库；网关请求禁自动重试防误扣。" },
-        guide: { badge:"独创 ④", title:"内置 3 分钟省分红宝书 & 全局 Ctrl+V 截图反馈", cost:"严格 0 积分", summary:"把操作手册浓缩为随手可开的侧边抽屉，并内置右下角截图反馈球，方便三城测试期快速收集问题。", user:"点顶栏「3分钟省分指南」一键试聊；点右下角「问题反馈」按 Ctrl+V 粘贴截图直发管理员。", engine:"前端 Canvas 自动压缩截图入库 user_feedback，管理员在 /admin「用户反馈」页闭环跟踪。", guard:"零第三方云存储，全部反馈与截图留存本机 SQLite。" },
-        s1: { badge:"阶段 1", title:"多轮选品顾问聊天 ↔ 左右分屏条件确认", cost:"严格 0 蝉妈妈积分", summary:"自然对话聊大盘或选品需求，聊到选品自动展开「左聊右配」分屏，支持否定句换品微调。", user:"像微信聊选题一样说话，分屏后可继续补话「不要面霜要防晒」，或在 29 类目树直点细分词。", engine:"/api/chat 截断近 10 轮控制成本，166 个四级美妆词映射到 29 三级类目，精准增量高亮卡片。", guard:"手改槽位自动加锁保护；6 类非美妆美容电器硬拦截；未点「生成内容」全程 0 积分。" },
-        s2: { badge:"阶段 2", title:"四关初筛 + 蝉选补价 + 人工定品核对卡点", cost:"首次初筛计费 · 本地池/缓存 0 积分", summary:"先筛出达标好品让人核对定品，再花大模型写全案，杜绝白写没库存或掉佣商品。", user:"核对候选卡四关评分、用「抖音扫码核价」手机 1 秒核实时券后价，零手填点「选定为主推」。", engine:"当前达人专属 Key 拉取 50 品沉淀本地池，蝉选 MCP 自动补齐券后价与公开/高佣双比例。", guard:"医用敷料默认隔离；品名/价格/佣金由结构化真值硬绑定，禁止大模型擅自改价。" },
-        s3: { badge:"阶段 3", title:"四级视频漏斗 + 58s 合规口播 + 骨架先行拍摄清单", cost:"视频按配置封顶 · 脚本合规 0 蝉妈妈积分", summary:"锁定主推后后台多 Agent 自动拆爆款手法、写五段 58 秒口播、过违禁词终检、定三套剪辑骨架与拍摄单。", user:"等待约 1~2 分钟即可直达看板；管理员在后台可看全过程耗时、Token 与实耗积分。", engine:"L1→L4 视频漏斗只拆钩子节奏不借它品事实；先定 A/B/C 三套剪辑骨架再反推一次拍齐的拍摄表。", guard:"五类违禁词双道审查，无检测报告自动降级只留纯体感表达。" },
-        s4: { badge:"阶段 4", title:"统一玫瑰紫执行看板 · 实拍滚屏提词器 · Pro 剪映工程包", cost:"严格 0 积分（全本地合成）", summary:"集「达人/运营双视图看板 + 全屏镜面提词器 + 7 轨填空式剪映工程包 + 局部改稿」于一体。", user:"点「🎬 实拍提词器」架手机直接拍；点「局部改稿」微调某句；点「Pro 导演版 ZIP」导入剪映右键替换素材。", engine:"提词器带实时景别动作 HUD；剪映 Pro 本地合成 -15.5dB 免版权配乐、卡点音效与分镜占位卡 PNG。", guard:"局部改稿自动重跑终检；离线下载的独立 HTML 看板不联网也能用提词器和复盘 CSV。" },
-        cmm: { badge:"底层 ①", title:"蝉妈妈企业版 1主+6子独立 Key 与积分护栏", cost:"独立计费 · 多重防超支", summary:"每位达人用各自子账号 Key 独立扣费，配合 Schema 守卫、单飞锁与熔断上限杜绝烧分。", user:"管理员在后台「账号」页绑定各子账号 Key，界面仅掩码显示。", engine:"本机 Fernet 加密存储；发送前经 7DEC26 契约校验 + 5 秒节流 + 单飞锁。", guard:"低余额弹窗确认 + 单轮积分熔断上限 + 全库 0 明文密钥。" },
-        pool: { badge:"底层 ②", title:"本机 SQLite 共享商品池 & 断点快照续跑", cost:"复用全程 0 积分", summary:"一人拉取、全队共享本地货盘缓存，越用越省积分。", user:"顶栏「本地商品池」0 分二次筛洗；大模型异常点「一键重试」0 分断点续跑。", engine:"chanmama_cache + toolbox_cache 持久化落盘 data/workbench.db。", guard:"勾选「复用本地缓存数据」绝不偷发外网请求。" },
-        cx_llm: { badge:"底层 ③", title:"蝉选 MCP 双佣自动补全 & 大模型故障转移池", cost:"蝉选补价 0 蝉妈妈积分", summary:"蝉选自动补齐券后价与双佣金，大模型池支持管理员锁模型与自动故障顺延。", user:"管理员一次扫码连蝉选、按价格波动随时更换全员主模型。", engine:"OAuth 2.1 自动续期；豆包/DeepSeek/天翼星辰无缝热切。", guard:"员工看不到后台模型配置，全员统一可控成本。" },
-        infra: { badge:"底层 ④", title:"零服务器跨城公网穿透 & 独立仓库物理隔离", cost:"0 服务器费用", summary:"本机 8765 + cpolar 即可三城异地公网即点即测，修 Bug 热更新不换网址。", user:"分享 HTTPS 公网网址即可测试；修完代码双击「热更新重启服务_网址不变.bat」。", engine:"FastAPI 跑在本机 8765，代码推送独立私有仓库 daihuo_daren2.git。", guard:"与 WorkBuddy 阿里云部署及 daihuo_daren 仓库 100% 物理隔离。" }
+      const INFO = {
+        login: { tag:"统一入口", title:"登录后：顶部直接看到两个工作台，怎么选？", cost:"0 积分", summary:"登录账号后，顶部导航栏最显眼的位置就是「智选全案舱」和「三榜雷达·拆解舱」。两个工作台就像一对黄金搭档，可以随时无刷新切换，正在填的内容和进度都不会丢失。", do:"心里已有大概品类方向，直接留在左边「智选全案舱」；还没灵感或想先看近期爆款/研究同行，点顶部切到右边「三榜雷达·拆解舱」。", auto:"自动绑定你当前登录账号的专属额度与个人口播人设声纹，无需每次重新配置。", next:"选左边走「聊选品→锁品→出全案」；选右边先刷榜单，看中后随时可以「✨ 一键带入」回左边！" },
+        a1: { tag:"智选全案舱 ①", title:"跟顾问聊天定方向（边聊边自动填好筛选条件）", cost:"全程 0 积分", summary:"像发微信一样和专属选品搭档聊选题、定预算、定佣金，不需要背专业词。", do:"输入需求（如「100元以内敏感肌修护面膜，佣金25%+」），右侧自动填表；想微调直接补一句「不要面膜改看次抛精华」。", auto:"自动识别真实品类与否定换品意图，保护手改项；若从右边雷达「一键带入」，这里会自动填好商品与对标链接。", next:"核对右侧条件无误后，点「生成内容」进入第二步人工定品（点击前全程 0 积分）。" },
+        a2: { tag:"智选全案舱 ②", title:"人工核对并锁定主推品（先定品，再写全案）", cost:"首次筛品计费 · 本地商品池 0 积分", summary:"先把达标的高佣美妆商品摆在你眼前，挑中真想拍的那一款再让 AI 写整套脚本。", do:"看佣金、销量和风险提醒；用手机抖音扫「抖音扫码核价」1 秒确认实时券后价与库存；选中心仪品点「选定为主推」。", auto:"自动过滤不合规/非美妆杂项并补齐双佣金提醒；锁定后品名与价格锁死，AI 绝不乱改。", next:"点「选定为主推」后，后台开始为你制作整套 58 秒拍片方案。" },
+        a3: { tag:"智选全案舱 ③", title:"全自动生成 58 秒合规全案（脚本 + 拍摄 + 剪辑）", cost:"脚本/合规/拍摄 0 积分", summary:"喝杯咖啡等 1~2 分钟，一次把口播文案、拍摄表和剪辑方案全部配套写齐。", do:"等待进度完成即可，期间切去右边雷达逛榜单也不会中断生成。", auto:"对标爆款拍法（只学结构不照搬别人品名），结合你的口播声纹写出 58s 五段口播、一品三版、五类违禁词终检与逐镜拍摄表。", next:"生成完毕自动打开第四步执行看板，直接准备开拍和剪映出片。" },
+        a4: { tag:"智选全案舱 ④", title:"执行看板 → 实拍滚屏提词器 & 一键导剪映出片", cost:"严格 0 积分", summary:"直接让你架起手机就能念词开拍、拍完素材进剪映右键替换素材就能导出成片。", do:"点「🎬 实拍提词器」开拍（支持镜面翻转）；想改哪句点「局部改稿」；点「剪映工程 ZIP 导出」选 Pro 导演版导入剪映替换素材。", auto:"自动打包 7 条剪映轨道（免版权配乐、卡点音效、花字、字幕与提词占位卡）；离线下载看板不联网也能用提词器。", next:"拍完发片后可在看板里填复盘数据并导出表格，形成完整带货闭环。" },
+        b1: { tag:"三榜雷达舱 ①", title:"先刷三大实时榜单：找爆款视频、高佣商品或对标同行", cost:"首次检索计费 · 1小时内复看 0 积分", summary:"今天不知道拍什么时先来这里逛一圈，看全网近期真正在出单的美妆爆品、爆款视频和同量级达人。", do:"在「爆款视频榜 / 爆款商品榜 / 对标达人榜」搜关键词或选粉丝量级（推荐 1-10 万粉账号）。", auto:"按出单热度排好序，商品卡支持「抖音扫码核价」；1 小时内重复查看同一榜单直接 0 积分复用。", next:"① 点「深度拉片」或「AI 操盘手研判」深挖；② 看中爆品/视频直接点「✨ 带入全案舱」跨台一条龙出片！" },
+        b2: { tag:"三榜雷达舱 ②", title:"单视频深度拉片拆解 & AI 达人 5 维操盘手研判", cost:"首次拆解计费 · 7天内反复看 0 积分", summary:"不用人工反复暂停手抄文案，系统直接把爆款视频的口播和每镜画面动作拆给你看。", do:"点入榜单视频或粘贴任意抖音链接，提取口播台词与 AI 逐镜画面拆解；在达人榜点「AI 操盘手研判」看值不值得学。", auto:"按时间轴还原景别、动作与花字；拆过的视频缓存 7 天，7 天内反复看或换品仿写全部 0 积分。", next:"① 点「带入全案舱作对标 →」去左边出完整拍摄单与剪映包；② 留在下方直接快速换品仿写。" },
+        b3: { tag:"三榜雷达舱 ③", title:"留在雷达舱直接出稿：强制换品合规仿写", cost:"严格 0 积分", summary:"手头已有固定商品、只想借这条爆款节奏 10 秒改出一条新口播，直接在这里搞定！", do:"输入你的目标商品名称和 2~3 个卖点，点击「生成合规换品仿写稿」，复制即可开拍。", auto:"自动带入你的口播声纹，强制清空原视频品名与色号残留，并过美妆违禁词筛查。", next:"如需完整逐镜拍摄清单、实拍提词器与剪映 Pro 工程包，随时点「带入全案舱」升级全案！" },
+        shared: { tag:"双台共享", title:"两个工作台底层互通：人设统一 + 省钱缓存全员共享", cost:"严格 0 积分", summary:"左右两个工作台共享你的口播人设与团队数据池，设一次两边生效、拉过的品全员省积分。", do:"设一次「达人声纹」；随时点顶部「本地商品池」0 积分挑团队拉过的好品。", auto:"全案舱写脚本与雷达舱换品仿写统一用你的口吻；团队已拉取的货盘与视频全员共享缓存。", next:"随时点顶部「3分钟省分指南」查技巧，或点右下角「问题反馈」粘贴截图。" }
       };
-      const SCENES = { main:["persona","s1","s2","s3","s4","cmm","pool","cx_llm"], zero:["persona","s1","pool","cx_llm","s2","s3","s4","guide"], radar:["cmm","radar","s1","s2","cx_llm"], infra:["cmm","pool","cx_llm","infra","s2","s4","guide"] };
-      let currentScene = "main", currentNode = "s1", timer = null;
-      function renderScene() {
-        document.querySelectorAll(".scene-btn").forEach((b) => b.classList.toggle("primary", b.dataset.scene === currentScene));
-        const active = new Set(SCENES[currentScene]);
-        document.querySelectorAll(".wf-node").forEach((el) => el.classList.toggle("is-dim", !active.has(el.dataset.node)));
-        document.querySelectorAll(".flow-edge").forEach((el) => el.classList.toggle("is-dim", !(el.dataset.scenes || "").split(",").includes(currentScene)));
-        document.getElementById("packetMain").style.display = (currentScene === "main" || currentScene === "zero") ? "" : "none";
-        document.getElementById("packetRadar").style.display = (currentScene === "main" || currentScene === "radar") ? "" : "none";
-        document.getElementById("packetPool").style.display = (currentScene === "main" || currentScene === "zero" || currentScene === "infra") ? "" : "none";
-        if (!active.has(currentNode)) currentNode = SCENES[currentScene][0];
-        renderNode(currentNode);
+      const ROUTES = {
+        cross: { seq:["login","b1","b2","a1","a2","a3","a4","shared"], dot:"dotCross" },
+        create: { seq:["login","a1","a2","a3","a4","shared"], dot:"dotCreate" },
+        radar: { seq:["login","b1","b2","b3","shared"], dot:"dotRadar" }
+      };
+      let curRoute = "cross", curNode = "login", timer = null;
+      function applyRoute() {
+        document.querySelectorAll(".route-btn").forEach((b) => b.classList.toggle("is-on", b.dataset.route === curRoute));
+        const active = new Set(ROUTES[curRoute].seq);
+        document.querySelectorAll(".node").forEach((n) => n.classList.toggle("is-dim", !active.has(n.dataset.id)));
+        document.querySelectorAll(".edge").forEach((e) => e.classList.toggle("is-dim", !(e.dataset.routes || "").split(",").includes(curRoute)));
+        ["dotCreate","dotRadar","dotCross"].forEach((id) => { document.getElementById(id).style.display = id === ROUTES[curRoute].dot ? "" : "none"; });
+        if (!active.has(curNode)) curNode = ROUTES[curRoute].seq[0];
+        focusNode(curNode);
       }
-      function renderNode(id) {
-        currentNode = id;
-        const n = NODES[id];
-        document.getElementById("insBadge").textContent = n.badge;
-        document.getElementById("insTitle").textContent = n.title;
-        document.getElementById("insCost").textContent = n.cost;
-        document.getElementById("insSummary").textContent = n.summary;
-        document.getElementById("insUser").textContent = n.user;
-        document.getElementById("insEngine").textContent = n.engine;
-        document.getElementById("insGuard").textContent = n.guard;
-        document.querySelectorAll(".wf-node").forEach((el) => {
-          const rect = el.querySelector(".wf-ring");
-          const on = el.dataset.node === id;
-          if (rect) rect.setAttribute("stroke-width", on ? "3.4" : "1.8");
-          const old = el.querySelector(".wf-node-active-ring");
-          if (old) old.remove();
-          if (on && rect) {
-            const c = rect.cloneNode(false);
-            c.setAttribute("class", "wf-node-active-ring");
-            c.setAttribute("fill", "none");
-            c.setAttribute("stroke", "#C23B6D");
-            c.setAttribute("stroke-width", "3");
-            el.insertBefore(c, rect);
+      function focusNode(id) {
+        curNode = id;
+        const d = INFO[id];
+        document.getElementById("dTag").textContent = d.tag;
+        document.getElementById("dTitle").textContent = d.title;
+        document.getElementById("dCost").textContent = d.cost;
+        document.getElementById("dSummary").textContent = d.summary;
+        document.getElementById("dDo").textContent = d.do;
+        document.getElementById("dAuto").textContent = d.auto;
+        document.getElementById("dNext").textContent = d.next;
+        document.querySelectorAll(".node").forEach((el) => {
+          const box = el.querySelector(".n-box");
+          const on = el.dataset.id === id;
+          if (box) box.setAttribute("stroke-width", on ? "3.4" : "2");
+          const prev = el.querySelector(".node-pulse");
+          if (prev) prev.remove();
+          if (on && box) {
+            const p = box.cloneNode(false);
+            p.setAttribute("class", "node-pulse");
+            p.setAttribute("fill", "none");
+            p.setAttribute("stroke-width", "3");
+            p.setAttribute("stroke", id.startsWith("b") ? "#7C44B8" : "#C23B6D");
+            el.insertBefore(p, box);
           }
         });
-        const seq = SCENES[currentScene];
-        const dots = document.getElementById("stepDots");
-        dots.innerHTML = seq.map((nid, i) => `<button type="button" data-jump="${nid}" class="btn ${nid === id ? "primary" : ""}" style="padding:5px 11px;font-size:12px">${i + 1}. ${NODES[nid].badge}</button>`).join("");
-        dots.querySelectorAll("[data-jump]").forEach((b) => { b.onclick = () => { stop(); renderNode(b.dataset.jump); }; });
+        const seq = ROUTES[curRoute].seq;
+        const bar = document.getElementById("routeStepsBar");
+        bar.innerHTML = `<span style="font-size:12px;color:#6D5E6B;margin-right:4px">当前路线顺序：</span>` +
+          seq.map((nid, i) => `<button type="button" data-step="${nid}" class="btn ${nid === id ? "primary" : ""}" style="padding:5px 11px;font-size:12px">${i + 1}. ${INFO[nid].tag}</button>`).join(`<span style="font-size:12px;color:#6D5E6B">→</span>`);
+        bar.querySelectorAll("[data-step]").forEach((b) => { b.onclick = () => { stop(); focusNode(b.dataset.step); }; });
       }
-      function step(d) { const s = SCENES[currentScene]; renderNode(s[(s.indexOf(currentNode) + d + s.length) % s.length]); }
-      function stop() { if (timer) { clearInterval(timer); timer = null; } document.getElementById("tourBtn").textContent = "▶ 自动演练全流程"; }
-      document.getElementById("tourBtn").onclick = () => { if (timer) return stop(); document.getElementById("tourBtn").textContent = "⏸ 暂停演练"; step(1); timer = setInterval(() => step(1), 2800); };
-      document.getElementById("prevBtn").onclick = () => { stop(); step(-1); };
-      document.getElementById("nextBtn").onclick = () => { stop(); step(1); };
-      document.querySelectorAll(".scene-btn").forEach((b) => { b.onclick = () => { stop(); currentScene = b.dataset.scene; currentNode = SCENES[currentScene][0]; renderScene(); }; });
-      document.querySelectorAll(".wf-node").forEach((el) => { el.onclick = () => { stop(); renderNode(el.dataset.node); }; });
-      renderScene();
+      function next() { const s = ROUTES[curRoute].seq; focusNode(s[(s.indexOf(curNode) + 1) % s.length]); }
+      function stop() { if (timer) { clearInterval(timer); timer = null; } document.getElementById("playBtn").textContent = "▶ 逐步演示当前路线"; }
+      document.getElementById("playBtn").onclick = () => { if (timer) return stop(); document.getElementById("playBtn").textContent = "⏸ 暂停演示"; next(); timer = setInterval(next, 3000); };
+      document.getElementById("nextStepBtn").onclick = () => { stop(); next(); };
+      document.querySelectorAll(".route-btn").forEach((b) => { b.onclick = () => { stop(); curRoute = b.dataset.route; curNode = ROUTES[curRoute].seq[0]; applyRoute(); }; });
+      document.querySelectorAll(".node").forEach((n) => { n.onclick = () => { stop(); focusNode(n.dataset.id); }; });
+      applyRoute();
     })();
   </script>
 </body>
